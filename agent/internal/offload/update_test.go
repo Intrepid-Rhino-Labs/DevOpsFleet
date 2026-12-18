@@ -6,37 +6,57 @@ import (
 	"encoding/hex"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
 
-// gitEntry is offload/entry.py as it was in commit c.
-func gitEntry(t *testing.T, c string) []byte {
+// keptEntry is an entry script an earlier Fleet installed, kept in testdata/past-entries by its SHA-256.
+func keptEntry(t *testing.T, sha string) []byte {
 	t.Helper()
-	out, err := exec.Command("git", "-C", "../../..", "show", c+":offload/entry.py").Output()
+	b, err := os.ReadFile(filepath.Join("testdata", "past-entries", sha+".py"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return out
+	return b
 }
 
-func TestPastEntrySHAsAreEveryEarlierEntryScript(t *testing.T) {
-	out, err := exec.Command("git", "-C", "../../..", "log", "--format=%H", "--", "offload/entry.py").Output()
+// firstEntry is the entry script of Fleet's first offload pairs.
+const firstEntry = "09741b44923c538bdbbae933bf1032c5b44a943ba82e1e58593903ca78c925b8"
+
+// pastEntrySHAs is exactly the scripts kept in testdata/past-entries, each named by its own SHA-256, and
+// never today's. Changing offload/entry.py means keeping the old one there and adding its SHA.
+func TestPastEntrySHAsAreTheKeptEarlierEntryScripts(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join("testdata", "past-entries", "*.py"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var past []string
-	for _, c := range strings.Fields(string(out)) {
-		sum := sha256.Sum256(gitEntry(t, c))
-		if s := hex.EncodeToString(sum[:]); s != EntrySHA && !slices.Contains(past, s) {
-			past = append(past, s)
+	var kept []string
+	for _, f := range files {
+		b, _ := os.ReadFile(f)
+		sum := sha256.Sum256(b)
+		s := hex.EncodeToString(sum[:])
+		if s+".py" != filepath.Base(f) {
+			t.Fatalf("%s holds %s", f, s)
 		}
+		if s == EntrySHA {
+			t.Fatalf("%s is today's entry script", f)
+		}
+		kept = append(kept, s)
 	}
-	if !slices.Equal(past, pastEntrySHAs) {
-		t.Fatalf("pastEntrySHAs is out of date: %q", past)
+	want := slices.Clone(pastEntrySHAs)
+	slices.Sort(want)
+	slices.Sort(kept)
+	if !slices.Equal(kept, want) {
+		t.Fatalf("pastEntrySHAs %q, kept %q", want, kept)
+	}
+	today, err := os.ReadFile("../../../offload/entry.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(today); hex.EncodeToString(sum[:]) != EntrySHA {
+		t.Fatal("offload/entry.py changed: keep the old one in testdata/past-entries, add its SHA to pastEntrySHAs, and update EntrySHA")
 	}
 }
 
@@ -59,7 +79,7 @@ func TestStaleIsAnEarlierFleetsOffloadOrEntry(t *testing.T) {
 		t.Fatal("an earlier tree isn't stale")
 	}
 	h = home(t)
-	put(t, filepath.Join(h, "offload/entry.py"), string(gitEntry(t, "fedfe5c")), 0o644)
+	put(t, filepath.Join(h, "offload/entry.py"), string(keptEntry(t, firstEntry)), 0o644)
 	if !Stale(h) {
 		t.Fatal("an earlier entry isn't stale")
 	}
@@ -118,7 +138,7 @@ func TestTheFollowersUpdateReplacesOnlyAnEarlierFleetsEntry(t *testing.T) {
 	if p := UpdatePlan(h, tk); len(p.Steps) != 0 || len(p.Problems) != 0 {
 		t.Fatal(p)
 	}
-	os.WriteFile(entry, gitEntry(t, "fedfe5c"), 0o644)
+	os.WriteFile(entry, keptEntry(t, firstEntry), 0o644)
 	p := UpdatePlan(h, tk)
 	if len(p.Steps) != 1 || p.Steps[0].Name != "update_entry" || p.Steps[0].Input["replaces_sha256"] != pastEntrySHAs[0] {
 		t.Fatal(p)
@@ -150,7 +170,7 @@ func TestAFollowersUpdateRunsWithoutClaudeAndPassesFleetsChecks(t *testing.T) {
 	tk.Kind, tk.Role, tk.Leader, tk.Follower, tk.PairKey = "update", "follower", "lead2", mac, pairKey
 	r.Bundle = bundle(t)
 	r.Find = func(context.Context) (Claude, error) { return Claude{}, errors.New("no Claude here") }
-	if err := os.WriteFile(f.at("offload/entry.py"), gitEntry(t, "fedfe5c"), 0o644); err != nil {
+	if err := os.WriteFile(f.at("offload/entry.py"), keptEntry(t, firstEntry), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := AllowPairKey(f.home, pairKey, nil); err != nil {
