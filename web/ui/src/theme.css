@@ -1,0 +1,50 @@
+@import "tailwindcss";
+
+:root {
+  --color-bg: #0a0d12;
+  --color-bg-term: #0d1117;
+  --color-panel: #11161e;
+  --color-panel-2: #161c26;
+  --color-border: #222b38;
+  --color-border-strong: #2e3a4b;
+  --color-text: #dbe2ec;
+  --color-muted: #7b889a;
+  --color-faint: #4b5667;
+  --color-accent: #5eead4;
+  --color-accent-ink: #062b26;
+  --color-ok: #34d399;
+  --color-off: #556275;
+  --color-warn: #fbbf24;
+  --color-danger: #f87171;
+  --color-glow-ok: rgb(52 211 153 / 0.15);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, system-ui, sans-serif;
+  --font-mono: "SF Mono", ui-monospace, Menlo, Monaco, "JetBrains Mono", Consolas, monospace;
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: 14px/1.5 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* macOS Screen Sharing never sends its cursor to browser clients, so show the local arrow over
+   the remote screen (noVNC would otherwise hide it or draw a dot). */
+.vnc-screen canvas {
+  cursor: default !important;
+}
+
+@layer components {
+  .btn {
+    @apply inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-(--color-border-strong) bg-transparent px-2.5 py-1 text-xs whitespace-nowrap text-(--color-text) no-underline;
+    @apply hover:border-(--color-muted) disabled:pointer-events-none disabled:opacity-45 aria-disabled:pointer-events-none aria-disabled:opacity-45;
+  }
+  .btn-primary {
+    @apply border-transparent bg-(--color-accent) font-medium text-(--color-accent-ink) hover:border-transparent hover:brightness-110;
+  }
+  .btn-danger {
+    @apply text-(--color-danger) hover:border-(--color-danger)/60;
+  }
+}

@@ -1,0 +1,292 @@
+#!/bin/bash
+set -euo pipefail
+
+FLEET_DIR="${FLEET_DIR:-$HOME/.config/fleet}"
+HOSTS="$FLEET_DIR/hosts"
+LAST="$FLEET_DIR/last"
+# The relay's own host key, pinned by fleet sync: every hop through the relay checks it.
+KNOWN="$FLEET_DIR/known_hosts"
+# Your SSH key for the relay's admin login: one you added on the dashboard's people page.
+if [[ -n "${FLEET_KEY:-}" ]]; then
+  KEY="$FLEET_KEY"
+elif [[ -f "$HOME/.ssh/fleet-admin" || ! -f "$HOME/.ssh/tunnelkit-admin" ]]; then
+  KEY="$HOME/.ssh/fleet-admin"
+else
+  KEY="$HOME/.ssh/tunnelkit-admin" # from before the relay had its own logins
+fi
+
+die() { echo "fleet: $*" >&2; exit 1; }
+
+usage() {
+  echo "Usage: fleet {screen|terminal} [id] | fleet sync [relay] | fleet compute ssh-config [relay] [key-path] [api-addr]"
+  echo "       fleet slots ssh-config <consumer-key-file> [identity-file] [dashboard-url]"
+  echo "Without an id, uses the last machine you connected to. A relay is its DNS name, or name:port when its"
+  echo "SSH isn't on 22."
+  echo "sync: refresh the machine list from the relay (after a Mac joins or leaves)."
+  echo "compute ssh-config: the SSH config the agents server uses to reach container Macs' VMs (admins)."
+  echo "slots ssh-config: the SSH config a consumer uses to reach the slots it leased."
+  echo "The relay is reached as admin with \$FLEET_KEY (default ~/.ssh/fleet-admin): add its .pub on the"
+  echo "dashboard's people page first."
+  if [[ -f "$HOSTS" ]]; then
+    echo "Machines:"
+    awk '!/^#/ && NF {print "  " $1}' "$HOSTS"
+  fi
+  exit 1
+}
+
+# relay_of: the relay named on the command line or in FLEET_RELAY, else the one fleet sync last wrote.
+# Prints "name port".
+relay_of() {
+  local relay="${1:-${FLEET_RELAY:-}}"
+  if [[ -z "$relay" && -f "$HOSTS" ]]; then
+    relay=$(awk '!/^#/ && NF == 6 {print $2 ":" $3; exit}' "$HOSTS")
+  fi
+  [[ -n "$relay" ]] || die "which relay? fleet sync fleet.example.com (or set FLEET_RELAY)"
+  local name="${relay%%:*}" port=22
+  [[ "$relay" == *:* ]] && port="${relay##*:}"
+  [[ "$name" =~ ^[A-Za-z0-9.-]+$ && "$port" =~ ^[0-9]+$ ]] || die "a relay is a DNS name, or name:port: $relay"
+  echo "$name $port"
+}
+
+# hop: ssh options for the relay's admin login. The first fleet sync accepts and pins the relay's key;
+# after that it must match.
+hop() {
+  local first="${1:-no}"
+  local check=yes
+  [[ "$first" == first ]] && check=accept-new
+  echo "-i $KEY -o IdentitiesOnly=yes -o UserKnownHostsFile=$KNOWN -o StrictHostKeyChecking=$check"
+}
+
+need_key() {
+  [[ -f "$KEY" ]] || die "no key at $KEY: make one (ssh-keygen -t ed25519 -f $KEY) and add $KEY.pub on the dashboard's people page"
+}
+
+# relay_cmd name port command: runs one of the admin login's commands (machines, compute-hosts, wait N).
+# Callers check the key first (need_key): in a pipeline, relay_cmd's own exit wouldn't stop them.
+relay_cmd() {
+  local name="$1" port="$2"
+  shift 2
+  mkdir -p "$FLEET_DIR"
+  # shellcheck disable=SC2046
+  ssh $(hop "${FIRST:-no}") -o BatchMode=yes -o ConnectTimeout=10 -p "$port" "admin@$name" "$@"
+}
+
+# sync: rebuild the machine list from the relay (every active Mac you can reach, its Mac user and its
+# relay ports), keeping the previous list as hosts.bak.
+sync_hosts() {
+  local name port json lines
+  read -r name port <<<"$(relay_of "${1:-}")"
+  need_key
+  json=$(FIRST=first relay_cmd "$name" "$port" machines) \
+    || die "couldn't read the machine list from $name (is $KEY.pub on the dashboard's people page?)"
+  lines=$(python3 -c 'import json, re, sys
+d = json.loads(sys.argv[1])
+for m in d["machines"]:
+    ok = re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", str(m.get("id"))) and re.fullmatch(r"[A-Za-z0-9._-]{1,64}|-", str(m.get("mac_user")))
+    ok = ok and all(isinstance(m.get(k), int) and 1 <= m[k] <= 65535 for k in ("ssh_port", "vnc_port"))
+    if ok:
+        print(m["id"], m["mac_user"], m["ssh_port"], m["vnc_port"])' "$json") || die "the relay sent a list this can't read"
+  [[ -n "$lines" ]] || die "the relay has no Macs you can reach"
+  [[ -f "$HOSTS" ]] && cp "$HOSTS" "$HOSTS.bak"
+  {
+    echo "# id        relay                 port   mac-user  ssh-port  vnc-port   (written by fleet sync)"
+    while read -r mid user ssh vnc; do
+      printf '%-11s %-21s %-6s %-9s %-9s %s\n' "$mid" "$name" "$port" "$user" "$ssh" "$vnc"
+    done <<<"$lines"
+  } >"$HOSTS.new"
+  mv "$HOSTS.new" "$HOSTS"
+  echo "Machines:"
+  awk '!/^#/ && NF {print "  " $1 " (" $4 "@" $5 ")"}' "$HOSTS"
+}
+
+# compute ssh-config: for the agents server's host. Each container Mac's VM is a Host fleet-<id>,
+# reached through the relay as user agents, with its host key pinned from what the Mac reports.
+# Prints the config; writes the matching known_hosts to $FLEET_KNOWN_HOSTS (default
+# ./fleet_known_hosts). Needs an admin's key.
+compute_ssh_config() {
+  local name port key api known lines
+  read -r name port <<<"$(relay_of "${1:-}")"
+  key="${2:-~/.ssh/fleet-agents}"
+  api="${3:-server.agents.internal:7700}"
+  known="${FLEET_KNOWN_HOSTS:-./fleet_known_hosts}"
+  need_key
+  lines=$(relay_cmd "$name" "$port" compute-hosts | python3 -c 'import json, re, sys
+d = json.load(sys.stdin)
+key = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
+hk = " ".join(str(d.get("host_key") or "").split()[:2])
+if not (re.fullmatch(r"[A-Za-z0-9.-]+", str(d["relay"])) and d["relay_user"] == "agents" and isinstance(d["relay_port"], int)
+        and isinstance(d["api_port"], int) and key.fullmatch(hk)):
+    sys.exit("the relay sent a malformed relay entry")
+print("relay", d["relay"], d["relay_user"], d["relay_port"], d["api_port"], hk)
+for h in d["hosts"]:
+    k = " ".join(str(h.get("vm_host_key") or "").split()[:2])
+    if not (re.fullmatch(r"[a-z0-9][a-z0-9-]{0,31}", str(h.get("id"))) and isinstance(h.get("vmssh_port"), int)):
+        continue
+    print("host", h["id"], h["vmssh_port"], *(k.split() if key.fullmatch(k) else ["-", "-"]))') \
+    || die "couldn't read the compute hosts from $name (it takes an admin's key)"
+  local rname ruser rport aport rtype rkey
+  read -r _ rname ruser rport aport rtype rkey <<<"$(grep '^relay ' <<<"$lines")"
+  if [[ "$rport" == 22 ]]; then echo "$rname $rtype $rkey"; else echo "[$rname]:$rport $rtype $rkey"; fi >"$known.new"
+  cat <<CFG
+# Written by: fleet compute ssh-config. Use with
+#   UserKnownHostsFile $known
+# The agents API must be published on the relay for containers to reach it, e.g. as a service:
+#   ssh -N -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -R localhost:$aport:$api fleet-relay
+Host fleet-relay
+  HostName $rname
+  Port $rport
+  User $ruser
+  IdentityFile $key
+  IdentitiesOnly yes
+  UserKnownHostsFile $known
+  StrictHostKeyChecking yes
+CFG
+  local mid hport ktype kval
+  while read -r _ mid hport ktype kval; do
+    echo ""
+    echo "Host fleet-$mid"
+    echo "  HostName localhost"
+    echo "  Port $hport"
+    echo "  User fleet"
+    echo "  ProxyJump fleet-relay"
+    echo "  HostKeyAlias fleet-$mid"
+    echo "  IdentityFile $key"
+    echo "  IdentitiesOnly yes"
+    echo "  UserKnownHostsFile $known"
+    echo "  StrictHostKeyChecking yes"
+    if [[ "$ktype" == "-" ]]; then
+      echo "  # no VM host key reported yet (VM not running?): run this again once it is"
+    else
+      echo "fleet-$mid $ktype $kval" >>"$known.new"
+    fi
+  done < <(grep '^host ' <<<"$lines")
+  mv "$known.new" "$known"
+  echo "fleet: known hosts written to $known" >&2
+}
+
+# slots ssh-config: for a consumer's host. Each slot it holds that it may reach now (ready, or in its
+# notice after it was ready) is a Host fleet-slot-<lease>, reached as ubuntu on a Linux slot and as
+# runner on a macOS one, through the relay's slots
+# login, with the slot's host key pinned from what its Mac reported. Reads the consumer's leases from
+# the relay's API with its key, read from a file so it stays off command lines. Prints the config;
+# writes the matching known_hosts to $FLEET_KNOWN_HOSTS (default ./fleet_slots_known_hosts).
+slots_ssh_config() {
+  local keyfile="${1:-}" ident="${2:-~/.ssh/fleet-slots}" dashboard="${3:-${FLEET_DASHBOARD:-}}" known lines ckey
+  [[ -n "$keyfile" && -r "$keyfile" ]] || die "slots ssh-config needs a readable file holding the consumer key"
+  [[ -n "$dashboard" ]] || die "which relay? give its dashboard URL (or set FLEET_DASHBOARD)"
+  [[ "$dashboard" =~ ^https?://[A-Za-z0-9.:-]+/?$ ]] || die "the dashboard URL should be like https://fleet.example.com"
+  ckey=$(tr -d '[:space:]' <"$keyfile")
+  [[ "$ckey" =~ ^[A-Za-z0-9_-]{43}$ ]] || die "$keyfile doesn't hold a consumer key"
+  known="${FLEET_KNOWN_HOSTS:-./fleet_slots_known_hosts}"
+  lines=$(printf 'header = "Authorization: Bearer %s"\n' "$ckey" |
+    curl -sf --max-time 30 --config - "${dashboard%/}/api/slots" |
+    python3 -c 'import json, re, sys
+d = json.load(sys.stdin)
+key = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]+={0,2}")
+r = d["relay"]
+rk = " ".join(str(r.get("host_key") or "").split()[:2])
+if not (re.fullmatch(r"[A-Za-z0-9.-]+", str(r["host"])) and isinstance(r["port"], int) and r["user"] == "slots" and key.fullmatch(rk)):
+    sys.exit("the relay sent a malformed relay entry")
+print("relay", r["host"], r["port"], r["user"], rk)
+for l in d["leases"]:
+    hk = str(l.get("host_key") or "")
+    if l.get("state") not in ("ready", "ending") or not key.fullmatch(hk):
+        continue
+    if not (re.fullmatch(r"[a-f0-9]{16}", str(l.get("id"))) and isinstance(l.get("ssh_port"), int) and 4400 <= l["ssh_port"] <= 4463):
+        continue
+    print("slot", l["id"], l["ssh_port"], l["state"], "runner" if l.get("kind") == "macos" else "ubuntu", hk)') \
+    || die "couldn't read this consumer's slots from $dashboard"
+  local name rport ruser rtype rkey
+  read -r _ name rport ruser rtype rkey <<<"$(grep '^relay ' <<<"$lines")"
+  echo "$name $rtype $rkey" >"$known.new"
+  cat <<CFG
+# Written by: fleet slots ssh-config. Use with
+#   UserKnownHostsFile $known
+Host fleet-slot-relay
+  HostName $name
+  Port $rport
+  User $ruser
+  IdentityFile $ident
+  IdentitiesOnly yes
+  UserKnownHostsFile $known
+  StrictHostKeyChecking yes
+CFG
+  local lid port state login ktype kval
+  while read -r _ lid port state login ktype kval; do
+    echo ""
+    echo "Host fleet-slot-$lid"
+    [[ "$state" == ending ]] && echo "  # ending: its Mac lets it go when the notice runs out"
+    echo "  HostName localhost"
+    echo "  Port $port"
+    echo "  User $login"
+    echo "  ProxyJump fleet-slot-relay"
+    echo "  HostKeyAlias fleet-slot-$lid"
+    echo "  IdentityFile $ident"
+    echo "  IdentitiesOnly yes"
+    echo "  UserKnownHostsFile $known"
+    echo "  StrictHostKeyChecking yes"
+    echo "fleet-slot-$lid $ktype $kval" >>"$known.new"
+  done < <(grep '^slot ' <<<"$lines")
+  mv "$known.new" "$known"
+  echo "fleet: known hosts written to $known" >&2
+}
+
+if [[ "${1:-}" == slots ]]; then
+  [[ "${2:-}" == ssh-config ]] || usage
+  slots_ssh_config "${3:-}" "${4:-}" "${5:-}"
+  exit 0
+fi
+
+if [[ "${1:-}" == compute ]]; then
+  [[ "${2:-}" == ssh-config ]] || usage
+  compute_ssh_config "${3:-}" "${4:-}" "${5:-}"
+  exit 0
+fi
+
+if [[ "${1:-}" == sync ]]; then
+  sync_hosts "${2:-}"
+  exit 0
+fi
+
+[[ -f "$HOSTS" ]] || die "no machine list at $HOSTS (run: fleet sync fleet.example.com)"
+
+cmd="${1:-}"
+id="${2:-}"
+[[ "$cmd" == screen || "$cmd" == terminal ]] || usage
+
+if [[ -z "$id" ]]; then
+  [[ -f "$LAST" ]] || die "no machine given and none used before"
+  id=$(<"$LAST")
+fi
+
+entry=$(awk -v id="$id" '!/^#/ && $1 == id' "$HOSTS")
+[[ -n "$entry" ]] || die "unknown machine '$id' (see $HOSTS)"
+read -r _ relay rport user ssh_port vnc_port extra <<<"$entry"
+[[ -n "$vnc_port" && -z "$extra" ]] || die "$HOSTS is from before the relay's own logins: run fleet sync fleet.example.com"
+echo "$id" >"$LAST"
+
+# -J ignores command-line -i for the relay hop, so build the jump explicitly. The Mac's own host key is
+# kept in your usual known_hosts, by its relay port.
+proxy="ssh $(hop) -p $rport -W %h:%p admin@$relay"
+opts=(-i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
+
+case "$cmd" in
+  terminal)
+    echo "Connecting to $id..."
+    exec ssh "${opts[@]}" -o ProxyCommand="$proxy" -p "$ssh_port" "$user@localhost"
+    ;;
+  screen)
+    echo "Opening screen of $id..."
+    if [[ $(nc -G 2 -w 2 127.0.0.1 "$vnc_port" </dev/null 2>/dev/null | head -c 3) == RFB ]]; then
+      echo "Tunnel already open, reusing it."
+    else
+      # The tunnel stays up while Screen Sharing is connected and closes itself afterward: ssh waits for
+      # the relay's "wait 20" and for every forwarded connection to end.
+      # shellcheck disable=SC2046
+      ssh $(hop) -f -o ExitOnForwardFailure=yes -p "$rport" \
+        -L "127.0.0.1:$vnc_port:localhost:$vnc_port" "admin@$relay" wait 20 \
+        || die "couldn't open tunnel (port $vnc_port is in use by something other than Screen Sharing)"
+    fi
+    open "vnc://127.0.0.1:$vnc_port"
+    ;;
+esac

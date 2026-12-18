@@ -1,0 +1,3 @@
+# The dashboard, copied here from web/ui/dist by the release build so it is built into the binary.
+ui/*
+!ui/.gitkeep

@@ -1,0 +1,15 @@
+# gitleaks's own rules, with this repo's known false positives allowed by exact place. Run: gitleaks dir .
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Vendored xterm.js, minified: gitleaks reads an identifier (FourKeyMap) as a key"
+paths = ['''^web/ui/public/static/vendor/xterm\.js$''']
+
+[[allowlists]]
+description = "Made-up values in offload's tests, there to check that secrets are left out"
+regexTarget = "line"
+regexes = [
+  '''KEY = "0123456789abcdef"''',
+  '''KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"''',
+]

@@ -1,0 +1,321 @@
+import hashlib
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from unittest import mock
+
+import entry
+import worker as w
+from offload import remote
+
+ENTRY = entry.__file__
+
+
+class Tools(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = os.path.realpath(t.name)
+        os.mkdir(os.path.join(self.root, "tools"))
+        out = io.BytesIO()
+        script = b"#!/bin/sh\necho tool v1.0 secret=$FROM_CALLER\n"
+        with tarfile.open(fileobj=out, mode="w:gz") as tar:
+            info = tarfile.TarInfo("top/bin/tool")
+            info.size, info.mode = len(script), 0o755
+            tar.addfile(info, io.BytesIO(script))
+        self.archive = out.getvalue()
+        self.tool = {"name": "tool", "version": "1.0", "strip": 1, "run": ["bin/tool"], "expect": "v1.0",
+                     "url": "https://example.com/t.tgz", "sha256": hashlib.sha256(self.archive).hexdigest()}
+        self.real = w.output
+
+    def output(self, argv, root, timeout=30, more=(), keep=400):
+        if argv[0] != "/usr/bin/curl":
+            return self.real(argv, root, timeout, more)
+        with open(argv[argv.index("-o") + 1], "wb") as f:
+            f.write(self.archive)
+        return True, ""
+
+    def install(self):
+        with mock.patch.object(w, "output", self.output):
+            w.install_archive(self.tool, self.root)
+
+    def test_install_and_state(self):
+        self.assertEqual(w.archive_state(self.tool, self.root), (False, "not installed"))
+        self.install()
+        with mock.patch.dict(os.environ, FROM_CALLER="leak"):
+            self.assertEqual(w.archive_state(self.tool, self.root), (True, "tool v1.0 secret="))
+        self.assertEqual(os.listdir(os.path.join(self.root, "tools")), ["tool-1.0"])
+        self.assertFalse(w.archive_state(dict(self.tool, expect="v1"), self.root)[0])
+        self.assertFalse(w.archive_state(dict(self.tool, sha256="0" * 64), self.root)[0])
+
+    def test_wrong_hash_leaves_nothing(self):
+        self.archive += b"x"
+        with self.assertRaisesRegex(w.Refused, "SHA-256"):
+            self.install()
+        self.assertEqual(os.listdir(os.path.join(self.root, "tools")), [])
+
+    def test_existing_folder_http_and_bad_names_are_refused(self):
+        os.mkdir(os.path.join(self.root, "tools", "tool-1.0"))
+        with self.assertRaisesRegex(w.Refused, "exists"):
+            self.install()
+        self.tool["version"] = "2"
+        self.tool["url"] = "http://example.com/t.tgz"
+        with self.assertRaisesRegex(w.Refused, "https"):
+            self.install()
+        self.tool["version"] = "../2"
+        with self.assertRaisesRegex(w.Refused, "name"):
+            self.install()
+
+    def test_a_single_program_is_installed(self):
+        self.archive = b"#!/bin/sh\necho v1.0\n"
+        self.tool = dict(self.tool, file="tool", run=["tool"], sha256=hashlib.sha256(self.archive).hexdigest())
+        self.install()
+        self.assertEqual(w.archive_state(self.tool, self.root), (True, "v1.0"))
+        with self.assertRaisesRegex(w.Refused, "name"):
+            self.tool.update(version="2", file="../x")
+            self.install()
+        self.assertEqual(os.listdir(os.path.join(self.root, "tools")), ["tool-1.0"])
+
+    def test_colimas_folders_exist_before_even_its_version_check(self):
+        self.archive = (b'#!/bin/sh\nfor d in "$COLIMA_HOME" "$LIMA_HOME" "$COLIMA_CACHE_HOME" "$DOCKER_CONFIG"; do\n'
+                        b'  [ -d "$d" ] || { echo "missing $d"; exit 1; }\ndone\necho colima version v0.10.3\n')
+        self.tool = dict(self.tool, name="colima", version="0.10.3", file="colima", run=["colima"], expect="v0.10.3",
+                         sha256=hashlib.sha256(self.archive).hexdigest())
+        self.assertFalse(w.archive_state(self.tool, self.root)[0])
+        self.assertEqual(os.listdir(self.root), ["tools"])  # nothing is made until it's installed
+        self.install()
+        self.assertEqual(w.archive_state(self.tool, self.root), (True, "colima version v0.10.3"))
+
+    def test_check_installs_nothing_and_one_failure_does_not_stop_the_rest(self):
+        def listed(tool):
+            build = {"url": tool["url"], "sha256": tool["sha256"]}
+            rest = {k: v for k, v in tool.items() if k not in build}
+            return dict(rest, chips={"arm64": build, "x86_64": build})
+
+        tools = {"archives": [listed(dict(self.tool, name="bad", sha256="0" * 64)), listed(self.tool)], "python": "3.12"}
+        with mock.patch.object(w, "output", self.output):
+            states = [r[1] for r in w.setup(tools, True, self.root)[:3]]
+            self.assertEqual(states, ["missing"] * 3)
+            self.assertEqual(os.listdir(os.path.join(self.root, "tools")), [])
+            states = [r[1] for r in w.setup(tools, False, self.root)[:3]]
+            self.assertEqual(states, ["missing", "installed", "missing"])
+            self.assertEqual(w.setup(tools, False, self.root)[1][1], "ready")
+
+    def test_system_tools_offload_doesnt_install_are_not_here_not_missing(self):
+        def absent(argv, root, timeout=30, more=(), keep=400):
+            if argv[0] in ("/usr/libexec/java_home", "/usr/bin/xcodebuild", "/usr/bin/jq"):
+                return False, "not installed"
+            return self.output(argv, root, timeout, more, keep)
+        with mock.patch.object(w, "output", absent), mock.patch.object(w, "tool_ready", lambda *a: False):
+            rows = {r[0]: r[1] for r in w.setup({"archives": [], "python": "3.12"}, True, self.root)}
+        self.assertEqual([rows[n] for n in ("java 21", "jq", "xcode", "ios")], ["not here"] * 4)
+
+    def test_xcode_and_ios_are_checked_by_running_them(self):
+        xcode, listed = (True, "Xcode 26.3\nBuild version 17C529"), "== Runtimes ==\n"
+        ios = "iOS %s (%s - 23C54) - com.apple.CoreSimulator.SimRuntime.iOS-26-2%s"
+        for what, sdk, runtimes, want in (
+                ("no runtimes, as on an older Mac", (True, "26.2"), (True, listed), False),
+                ("the same version", (True, "26.2"), (True, listed + ios % ("26.2", "26.2", "")), True),
+                ("a patch release of it", (True, "26.2"), (True, listed + ios % ("26.2.1", "26.2.1", "")), True),
+                ("after a warning, with others", (True, "a warning\n26.2"), (True, listed + "\n".join(
+                    (ios % ("18.6", "18.6", ""), ios % ("26.2", "26.2", ""), "watchOS 26.2 (26.2 - 23S303) - x"))), True),
+                ("an older one", (True, "26.2"), (True, listed + ios % ("26.1", "26.1", "")), False),
+                ("a newer one, as on a newer Mac", (True, "26.2"), (True, listed + ios % ("26.3", "26.3.1", "")), True),
+                ("compared as numbers", (True, "26.10"), (True, listed + ios % ("26.9", "26.9", "")), False),
+                ("another major version", (True, "26.2"), (True, listed + ios % ("27.4", "27.4", "")), False),
+                ("another platform", (True, "26.2"), (True, listed + "watchOS 26.2 (26.2 - 23S303) - x"), False),
+                ("unavailable", (True, "26.2"), (True, listed + ios % ("26.2", "26.2", " (unavailable, x)")), False),
+                ("the SDK isn't there", (False, "26.2"), (True, listed + ios % ("26.2", "26.2", "")), False),
+                ("no version", (True, "error"), (True, listed + ios % ("26.2", "26.2", "")), False),
+                ("simctl fails", (True, "26.2"), (False, listed + ios % ("26.2", "26.2", "")), False)):
+            def output(argv, root, timeout=30, more=(), keep=400):
+                return xcode if "xcodebuild" in argv[0] else sdk if "--sdk" in argv else (runtimes[0], runtimes[1][-keep:])
+            with mock.patch.object(w, "output", output):
+                self.assertEqual(w.tool_ready("ios", "/x"), want, what)
+                self.assertTrue(w.tool_ready("xcode", "/x"))
+        for bad in ((False, "xcode-select: error: tool 'xcodebuild' requires Xcode"), (False, "Xcode 26.3"), (True, "")):
+            with mock.patch.object(w, "output", lambda *a, **k: bad):
+                self.assertFalse(w.tool_ready("xcode", "/x"))
+                self.assertFalse(w.tool_ready("ios", "/x"))
+
+    def test_pinned_tools_are_complete(self):
+        with open(os.path.join(os.path.dirname(remote.WORKER), "tools.json")) as f:
+            tools = json.load(f)
+        hashes = []
+        for listed in tools["archives"]:
+            self.assertEqual(set(listed["chips"]), {"x86_64", "arm64"})
+            for name in listed["chips"]:
+                t = w.for_chip(listed, name)
+                w.archive_dir(t, "/")
+                self.assertNotIn("chips", t)
+                self.assertRegex(t["sha256"], r"\A[0-9a-f]{64}\Z")
+                self.assertTrue(t["url"].startswith("https://"))
+                self.assertIn(t["version"], t["url"])
+                wrong = ("arm64", "aarch64") if name == "x86_64" else ("x86_64", "x64", "amd64")
+                self.assertFalse([x for x in wrong if x in t["url"]], t["url"])
+                hashes.append(t["sha256"])
+        self.assertEqual(len(hashes), len(set(hashes)))
+
+    def test_the_real_chip_is_used_and_a_missing_build_is_refused(self):
+        for answer, name in (((True, "1"), "arm64"), ((True, "0"), "x86_64"), ((False, "unknown oid"), "x86_64")):
+            with mock.patch.object(w, "output", lambda *a, **k: answer):
+                self.assertEqual(w.chip(), name)
+        with self.assertRaisesRegex(w.Refused, "no pinned build for arm64"):
+            w.for_chip({"name": "x", "chips": {"x86_64": {"url": "u", "sha256": "s"}}}, "arm64")
+
+
+class Docker(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.root = os.path.realpath(t.name)
+        for path in ("tools/colima-1/colima", "tools/lima-1/.offload-tool.json"):
+            os.makedirs(os.path.dirname(os.path.join(self.root, path)))
+            with open(os.path.join(self.root, path), "w"):
+                pass
+        self.ran, self.ready, self.desktop = [], False, False
+
+        def run(program, args, root):
+            self.assertTrue(os.path.isdir(w.colima_env(root)["COLIMA_HOME"]))
+            self.ran.append(args[0])
+            self.ready = args[0] == "start"
+
+        for patch in (mock.patch.object(w, "run_colima", run), mock.patch.object(w, "docker_ready", lambda r: self.ready),
+                      mock.patch.object(w, "docker", lambda *a: (self.ready, "info")),
+                      mock.patch.object(w, "desktop_running", lambda: self.desktop)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_start_stop_and_status(self):
+        self.assertFalse(w.control_docker("status", self.root)["running"])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "c")))
+        for action in ("start", "start", "stop"):
+            w.control_docker(action, self.root)
+        self.assertEqual(self.ran, ["start", "stop"])
+        with self.assertRaises(w.Refused):
+            w.control_docker("delete", self.root)
+
+    def test_never_starts_beside_docker_desktop_or_stops_under_a_job(self):
+        self.desktop = True
+        with self.assertRaisesRegex(w.Refused, "Docker Desktop is running"):
+            w.control_docker("start", self.root)
+        with open(os.path.join(self.root, "docker.lock"), "a") as f:
+            w.fcntl.flock(f, w.fcntl.LOCK_EX)
+            for action in ("start", "stop"):
+                with self.assertRaisesRegex(w.Refused, "a Docker job is running"):
+                    w.control_docker(action, self.root)
+        self.assertEqual(self.ran, [])
+
+    def test_everything_stays_in_our_folder(self):
+        env = w.colima_env("/Users/someone/offload")
+        for name in ("COLIMA_HOME", "LIMA_HOME", "COLIMA_CACHE_HOME", "DOCKER_CONFIG"):
+            self.assertTrue(env[name].startswith("/Users/someone/offload/"))
+        self.assertLess(len(env["LIMA_HOME"] + "/colima-offload/ssh.sock.1234567890123456"), 104)
+        args = w.colima_start_args("/r")
+        for flag in ("--activate=false", "--ssh-config=false", "--network-address=false", "--ssh-agent=false"):
+            self.assertIn(flag, args)
+        self.assertEqual([args[i + 1] for i, a in enumerate(args) if a == "--mount"], ["/r/work:w"])
+
+    def test_left_over_containers_are_named(self):
+        old, new = {"a": ["x", "exited"]}, {"a": ["x", "exited"], "b" * 64: ["new", "exited"]}
+        self.assertEqual(w.left_over(old, old), "")
+        self.assertEqual(w.left_over(old, new), "containers left over: new (bbbbbbbbbbbb)")
+        self.assertEqual(w.still_active(old, new), "")
+
+    def test_the_container_list_keeps_names_and_states_but_not_errors(self):
+        for code, text, want in ((0, b"a running one\nb exited two\n", {"a": ["one", "running"], "b": ["two", "exited"]}),
+                                 (0, b"", {}), (1, b"a running one\n", None), (None, b"", None), (0, b"odd\n", None),
+                                 (0, b"\xff running x\n", None)):
+            def helper(argv, env, timeout, errors=True):
+                self.assertEqual((errors, argv[-1]), (False, "{{.ID}} {{.State}} {{.Names}}"))
+                return code, text
+            with mock.patch.object(w, "run_helper", helper):
+                self.assertEqual(w.container_ids("/r"), want)
+
+
+class Settle(unittest.TestCase):
+    def wait(self, before, *lists):
+        lists, self.now, self.said = list(lists), 0, []
+
+        def sleep(seconds):
+            self.now += seconds
+
+        with mock.patch.object(w, "container_ids", lambda root: lists.pop(0) if len(lists) > 1 else lists[0]), \
+                mock.patch.object(w, "steady", lambda: self.now), mock.patch.object(w.time, "sleep", sleep), \
+                mock.patch.object(w, "set_phase", lambda d, name, why="": self.said.append(why)):
+            return w.wait_for_containers("/d", before, "/r")
+
+    def test_waits_for_containers_that_remove_themselves_and_reports_stopped_ones(self):
+        ryuk, mine = {"a": ["ryuk", "running"]}, {"b": ["mine", "exited"]}
+        self.assertEqual((self.wait({}, {}), self.now), ("", 0))
+        self.assertEqual((self.wait({}, ryuk, ryuk, {}), self.now, self.said), ("", 2, [""]))
+        self.assertEqual((self.wait({}, dict(ryuk, **mine), mine), self.now), ("containers left over: mine (b)", w.SETTLE))
+
+    def test_waits_as_long_as_it_takes_for_active_ones_and_says_why_once(self):
+        busy = {"a": ["db", "running"]}
+        self.assertEqual((self.wait({}, *([busy] * 100 + [None] * 5 + [{}])), self.now), ("", 105))
+        self.assertEqual([("db (a)" in s, "can't be listed" in s) for s in self.said],
+                         [(False, False), (True, False), (False, True)])
+
+
+class Remote(unittest.TestCase):
+    """The real bootstrap and worker, run here under a temporary home instead of over ssh."""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.home = os.path.realpath(t.name)
+        self.calls = []
+
+        def popen(machine, argv, **kw):  # through the entry script, as over the pair's key
+            self.calls.append(argv[1])
+            env = {"HOME": self.home, "PATH": "/usr/bin:/bin", "SSH_ORIGINAL_COMMAND": " ".join(shlex.quote(a) for a in argv)}
+            return subprocess.Popen(["/usr/bin/python3", "-I", ENTRY], env=env, **kw)
+
+        for patch in (mock.patch.object(remote.transport, "popen", popen),
+                      mock.patch.object(remote.local, "QUIET", os.path.join(self.home, "quiet.json"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.request = {"key": "c" * 16, "rel": "projects/app", "manifest": {}}
+
+    def test_installs_once_and_replaces_a_changed_worker(self):
+        self.assertEqual(remote.call("m", "plan", self.request)["need"], [])
+        remote.call("m", "plan", self.request)
+        self.assertEqual(self.calls, ["run", "install", "run", "run"])
+        d = os.path.join(self.home, "offload/bin")
+        with open(os.path.join(d, os.listdir(d)[0]), "a") as f:
+            f.write("raise SystemExit('changed')\n")
+        self.calls.clear()
+        remote.call("m", "plan", self.request)
+        self.assertEqual(self.calls, ["run", "install", "run"])
+
+    def test_quiet_periods_stop_everything_but_cancel(self):
+        remote.local.add_quiet(0, None, "none", "me", "test", remote.local.QUIET)
+        with self.assertRaises(remote.local.Quiet):
+            remote.call("m", "plan", self.request)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(remote.call("m", "cancel", {"job": "0" * 12})["job"]["state"], "missing")
+
+    def test_light_periods_limit_the_size_of_copies(self):
+        remote.local.add_quiet(0, None, "light", "me", "test", remote.local.QUIET)
+        remote.call("m", "plan", self.request)
+        with self.assertRaises(remote.local.Quiet):
+            remote.call("m", "plan", self.request, b"x" * (remote.local.LIGHT_BYTES + 1))
+
+    def test_no_answer_is_lost_not_refused(self):
+        with mock.patch.object(remote, "run", lambda *a: (255, b"", "closed")), self.assertRaises(remote.Lost):
+            remote.call("m", "plan", self.request)
+
+    def test_refusals_come_back_as_failures(self):
+        with self.assertRaisesRegex(remote.Failed, "unsafe path"):
+            remote.call("m", "plan", dict(self.request, rel="../x"))
+
+
+if __name__ == "__main__":
+    unittest.main()

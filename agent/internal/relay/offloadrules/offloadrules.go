@@ -1,0 +1,1382 @@
+// Package offloadrules holds the rules for setting up offload pairs: runs, plans, approvals and relay access.
+// It is offload_setup.py ported, rule for rule.
+//
+// There's no network or file access here. The relay loads the state, calls one method of Setup under its
+// lock, writes the audit entries, then saves the state. A method that returns a Problem must leave nothing
+// saved.
+//
+// What an admin approves is text the Mac's agent sent, shown in full. Its digest also covers the run, the Mac
+// and the request, so a decision can't be used for anything else. Every approval works once. If the reply to
+// the agent is lost, the approval is spent and the action doesn't run.
+package offloadrules
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+)
+
+const (
+	Expires        = 15 * 60
+	MaxPlan        = 256 * 1024
+	MaxAction      = 64 * 1024
+	MaxSteps       = 100
+	MaxPending     = 5
+	MaxRequests    = 300
+	MaxRequestText = 1024 * 1024 // all of a run's request texts together, so the saved state stays small
+	MaxNote        = 500
+	MaxClaudeSays  = 16 * 1024
+	MaxFacts       = 64 * 1024 // the follower's facts, which the leader's Claude reviews in place of its own Claude
+	MaxForwards    = 8
+	KeepEnded      = 20
+)
+
+// Steps are the changes Fleet's own code can make. Claude only looks: these are the only steps a plan can have.
+var Steps = []string{"install_offload", "make_pair_key", "request_relay_access", "write_file", "offload", "install_entry",
+	"allow_pair_key", "remove_pair_key", "delete_pair_key", "update_entry", "update_pair_key", "allow_forward"}
+
+// forwardSteps: a run the leader asked for to open one port (kind "forward") is approved by the relay itself, so
+// its plans may hold only these: the follower's key line with the new ports, and the leader's own list of ports
+// it shares.
+var forwardSteps = map[string][]string{"follower": {"update_pair_key"}, "leader": {"allow_forward"}}
+
+var (
+	idRE     = regexp.MustCompile(`\A[0-9a-f]{16}\z`)
+	bootRE   = regexp.MustCompile(`\A[0-9a-f]{32}\z`)
+	digestRE = regexp.MustCompile(`\A[0-9a-f]{64}\z`)
+	folderRE = regexp.MustCompile(`\A[A-Za-z0-9_][A-Za-z0-9_-]*\z`)
+	loginRE  = regexp.MustCompile(`\A[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\z`)
+	Ed25519  = regexp.MustCompile(`\Assh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}\z`)
+)
+
+// A run goes through these in order. Both Macs must finish a phase before the next one starts.
+var (
+	working = []string{"looking", "planned", "setting-up", "checking"}
+	active  = append([]string{"waiting"}, working...)
+	ended   = []string{"ready", "failed", "cancelled"}
+	// What each Mac reports when it finishes a phase. A plan being approved finishes "planned".
+	doneOf = map[string]string{"setting-up": "set-up", "checking": "checked"}
+)
+
+func isActive(state string) bool { return slices.Contains(active, state) }
+
+// Problem is a refusal, with the HTTP status to answer.
+type Problem struct {
+	Code int
+	Text string
+}
+
+func (p *Problem) Error() string { return p.Text }
+
+func need(ok bool, code int, text string) {
+	if !ok {
+		panic(&Problem{code, text})
+	}
+}
+
+// catch turns a Problem raised by need into an error; anything else keeps panicking.
+func catch(err *error) {
+	if r := recover(); r != nil {
+		p, ok := r.(*Problem)
+		if !ok {
+			panic(r)
+		}
+		*err = p
+	}
+}
+
+// ---- the state ----
+
+type State struct {
+	Version    int              `json:"version"`
+	Pairs      map[string]*Pair `json:"pairs"`
+	KeysGen    int              `json:"keys_gen"`
+	AppliedGen int              `json:"applied_gen"`
+	// order is the pairs' ids in the order they were made, which is their order in the file, as the Python dict
+	// kept them. Rules that let the first of two pairs win (a key two pairs share) go by it.
+	order []string
+}
+
+type stateFile struct {
+	Version    int              `json:"version"`
+	Pairs      map[string]*Pair `json:"pairs"`
+	KeysGen    int              `json:"keys_gen"`
+	AppliedGen int              `json:"applied_gen"`
+}
+
+// UnmarshalJSON reads the state and the order of its pairs in the file.
+func (s *State) UnmarshalJSON(b []byte) error {
+	var j stateFile
+	if err := json.Unmarshal(b, &j); err != nil {
+		return err
+	}
+	var raw struct {
+		Pairs json.RawMessage `json:"pairs"`
+	}
+	json.Unmarshal(b, &raw)
+	*s = State{Version: j.Version, Pairs: j.Pairs, KeysGen: j.KeysGen, AppliedGen: j.AppliedGen}
+	d := json.NewDecoder(bytes.NewReader(raw.Pairs))
+	if t, err := d.Token(); err == nil && t == json.Delim('{') {
+		for d.More() {
+			k, err := d.Token()
+			if err != nil {
+				break
+			}
+			if id, ok := k.(string); ok && !slices.Contains(s.order, id) {
+				s.order = append(s.order, id)
+			}
+			var skip json.RawMessage
+			if d.Decode(&skip) != nil {
+				break
+			}
+		}
+	}
+	return nil
+}
+
+// MarshalJSON writes the pairs in the order they were made.
+func (s *State) MarshalJSON() ([]byte, error) {
+	var b bytes.Buffer
+	fmt.Fprintf(&b, `{"version":%d,"pairs":`, s.Version)
+	if s.Pairs == nil {
+		b.WriteString("null")
+	} else {
+		b.WriteByte('{')
+		for i, p := range s.sorted() {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			k, _ := json.Marshal(p.ID)
+			v, err := json.Marshal(p)
+			if err != nil {
+				return nil, err
+			}
+			b.Write(k)
+			b.WriteByte(':')
+			b.Write(v)
+		}
+		b.WriteByte('}')
+	}
+	fmt.Fprintf(&b, `,"keys_gen":%d,"applied_gen":%d}`, s.KeysGen, s.AppliedGen)
+	return b.Bytes(), nil
+}
+
+func Empty() *State { return &State{Version: 1, Pairs: map[string]*Pair{}} }
+
+type Access struct {
+	Key  string `json:"key"`
+	Port int    `json:"port"`
+	By   string `json:"by"`
+	At   int64  `json:"at"`
+}
+
+type Origin struct {
+	By    string `json:"by"`
+	At    int64  `json:"at"`
+	Asked bool   `json:"asked"`
+}
+
+type AllowForwards struct {
+	On   bool   `json:"on"`
+	Only []int  `json:"only"`
+	By   string `json:"by"`
+	At   int64  `json:"at"`
+}
+
+type Pair struct {
+	ID       string            `json:"id"`
+	Leader   string            `json:"leader"`
+	Follower string            `json:"follower"`
+	Folders  []string          `json:"folders"`
+	Docker   bool              `json:"docker"`
+	By       string            `json:"by"`
+	Created  int64             `json:"created"`
+	Access   *Access           `json:"access"`
+	Removed  *int64            `json:"removed"`
+	Tunnels  map[string]string `json:"tunnels,omitempty"` // which Macs these are: a replaced Mac has a new tunnel key
+	Run      *Run              `json:"run"`
+	LastKey  *string           `json:"last_key,omitempty"`
+	Gone     bool              `json:"gone,omitempty"`
+	// The follower's loopback ports the pair's key may listen on, set once an update or a port the leader
+	// asked for is ready.
+	Forwards       *[]int             `json:"forwards,omitempty"`
+	ForwardOrigins map[string]*Origin `json:"forward_origins,omitempty"`
+	AllowForwards  *AllowForwards     `json:"allow_forwards,omitempty"`
+}
+
+func (p *Pair) forwards() []int {
+	if p.Forwards == nil {
+		return []int{}
+	}
+	return *p.Forwards
+}
+
+func (p *Pair) removed() bool { return p.Removed != nil && *p.Removed != 0 }
+
+type Host struct {
+	Key   string `json:"key"`
+	Login string `json:"login"`
+}
+
+type Plan struct {
+	Text   string `json:"text"`
+	Digest string `json:"digest"`
+	Status string `json:"status"`
+	Sent   int64  `json:"sent"`
+}
+
+type Mac struct {
+	Role string  `json:"role"`
+	Boot *string `json:"boot"`
+	Done *string `json:"done"`
+	Plan *Plan   `json:"plan"`
+	Note string  `json:"note"`
+}
+
+type Request struct {
+	Machine string  `json:"machine"`
+	Kind    string  `json:"kind"`
+	Text    string  `json:"text"`
+	Digest  string  `json:"digest"`
+	Status  string  `json:"status"`
+	Sent    int64   `json:"sent"`
+	Expires int64   `json:"expires"`
+	By      *string `json:"by,omitempty"`
+	Decided *int64  `json:"decided,omitempty"`
+}
+
+type Run struct {
+	ID            string              `json:"id"`
+	Kind          string              `json:"kind"`
+	State         string              `json:"state"`
+	Started       int64               `json:"started"`
+	Ended         *int64              `json:"ended,omitempty"`
+	Why           string              `json:"why"`
+	InstallClaude bool                `json:"install_claude"`
+	Requests      map[string]*Request `json:"requests"`
+	Host          *Host               `json:"host"`
+	Macs          map[string]*Mac     `json:"macs"`
+	Forwards      *[]int              `json:"forwards,omitempty"`
+	By            *string             `json:"by,omitempty"`
+	Asked         *int                `json:"asked,omitempty"`
+}
+
+// RequestIDs is the run's requests in the order they were sent.
+func (r *Run) RequestIDs() []string {
+	ids := make([]string, 0, len(r.Requests))
+	for id := range r.Requests {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := r.Requests[ids[i]], r.Requests[ids[j]]
+		if a.Sent != b.Sent {
+			return a.Sent < b.Sent
+		}
+		return ids[i] < ids[j]
+	})
+	return ids
+}
+
+// Valid says whether a loaded state can be used. One that can't stops everything, and opens no access.
+func (s *State) Valid() bool {
+	if s == nil || s.Version != 1 || s.Pairs == nil {
+		return false
+	}
+	for id, p := range s.Pairs {
+		if p == nil || p.ID != id || p.Run == nil || p.Run.Macs == nil {
+			return false
+		}
+		if p.Run.Requests == nil {
+			p.Run.Requests = map[string]*Request{}
+		}
+		for _, m := range p.Run.Macs {
+			if m == nil {
+				return false
+			}
+		}
+		for _, r := range p.Run.Requests {
+			if r == nil {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// sorted is the pairs in the order they were made, as the Python dict kept them. A pair put in the map some
+// other way (never by these rules) comes last, by when it was made.
+func (s *State) sorted() []*Pair {
+	out := make([]*Pair, 0, len(s.Pairs))
+	seen := map[string]bool{}
+	for _, id := range s.order {
+		if p := s.Pairs[id]; p != nil && p.ID == id && !seen[id] {
+			out, seen[id] = append(out, p), true
+		}
+	}
+	var rest []*Pair
+	for id, p := range s.Pairs {
+		if !seen[id] && p != nil {
+			rest = append(rest, p)
+		}
+	}
+	sort.Slice(rest, func(i, j int) bool {
+		if rest[i].Created != rest[j].Created {
+			return rest[i].Created < rest[j].Created
+		}
+		return rest[i].ID < rest[j].ID
+	})
+	return append(out, rest...)
+}
+
+// add puts a new pair last.
+func (s *State) add(p *Pair) {
+	s.Pairs[p.ID] = p
+	s.order = append(s.order, p.ID)
+}
+
+// drop takes a pair out.
+func (s *State) drop(id string) {
+	delete(s.Pairs, id)
+	s.order = slices.DeleteFunc(s.order, func(o string) bool { return o == id })
+}
+
+// Digest covers everything that says what's being approved. Each part's length comes first, so parts can't be
+// shifted into each other. The agent works this out the same way.
+func Digest(kind, run, machine, request, text string) string {
+	h := sha256.New()
+	for _, part := range []string{"fleet-offload-1", kind, run, machine, request, text} {
+		fmt.Fprintf(h, "%d:", len(part))
+		h.Write([]byte(part))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func newID() string {
+	b := make([]byte, 8)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+func matches(re *regexp.Regexp, v any) bool {
+	s, ok := v.(string)
+	return ok && re.MatchString(s)
+}
+
+func str(v any) string { s, _ := v.(string); return s }
+
+// intOf is v as a JSON integer, as Python's int: no bools, and no 2224.0 (see Decode).
+func intOf(v any) (int, bool) {
+	n, ok := v.(int)
+	return n, ok
+}
+
+// PortsOK: up to MaxForwards different ports from 1024 to 65535.
+func PortsOK(v any) ([]int, bool) {
+	list, ok := v.([]any)
+	if ints, isInts := v.([]int); isInts {
+		list, ok = make([]any, len(ints)), true
+		for i, n := range ints {
+			list[i] = n
+		}
+	}
+	if !ok || len(list) > MaxForwards {
+		return nil, false
+	}
+	out := []int{}
+	for _, x := range list {
+		n, ok := intOf(x)
+		if !ok || n < 1024 || n > 65535 || slices.Contains(out, n) {
+			return nil, false
+		}
+		out = append(out, n)
+	}
+	return out, true
+}
+
+// Note is at most MaxNote characters. A long one keeps its start, which says what failed, and its end, where a
+// command's output says why.
+func Note(v any) string {
+	text, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	r := []rune(text)
+	if len(r) <= MaxNote {
+		return text
+	}
+	const head = 160
+	return string(r[:head]) + " … " + string(r[len(r)-(MaxNote-head-3):])
+}
+
+// ---- one change ----
+
+// Setup is one change to the state. SSHPort gives a Mac's SSH port on the relay, or 0. Events are the audit
+// entries.
+type Setup struct {
+	S       *State
+	Now     int64
+	SSHPort func(machine string) int
+	Events  []map[string]any
+}
+
+// New starts a change, expiring requests past their time.
+func New(s *State, now int64, sshPort func(string) int) *Setup {
+	st := &Setup{S: s, Now: now, SSHPort: sshPort}
+	for _, p := range s.Pairs {
+		st.expire(p.Run)
+	}
+	return st
+}
+
+func (st *Setup) log(what string, p *Pair, more ...any) {
+	e := map[string]any{"at": st.Now, "what": what, "pair": p.ID, "run": p.Run.ID}
+	for i := 0; i+1 < len(more); i += 2 {
+		e[more[i].(string)] = more[i+1]
+	}
+	st.Events = append(st.Events, e)
+}
+
+// Do runs one rule, turning its refusal into an error.
+func Do[T any](f func() T) (out T, err error) {
+	defer catch(&err)
+	return f(), nil
+}
+
+// ---- finding things ----
+
+func (st *Setup) pair(id any) *Pair {
+	s, _ := id.(string)
+	p := st.S.Pairs[s]
+	need(p != nil, 404, "no such pair")
+	return p
+}
+
+// mine is the pair whose current run this is, if this Mac is in it and the run is still going.
+func (st *Setup) mine(machine string, runID any) *Pair {
+	rid, ok := runID.(string)
+	for _, p := range st.S.sorted() {
+		if _, in := p.Run.Macs[machine]; in && ok && p.Run.ID == rid {
+			need(isActive(p.Run.State), 409, "that run has ended")
+			return p
+		}
+	}
+	panic(&Problem{404, "no such run"})
+}
+
+// live is the pairs that still count: not removed, or removed and still being cleaned up. Cancelling the
+// cleanup frees a Mac that's offline.
+func (st *Setup) live(otherThan *Pair) []*Pair {
+	var out []*Pair
+	for _, p := range st.S.sorted() {
+		if p != otherThan && (!p.removed() || isActive(p.Run.State)) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// following is the leader this Mac follows, or "". A follower serves one leader.
+func (st *Setup) following(machine string, otherThan *Pair) string {
+	for _, p := range st.live(otherThan) {
+		if p.Follower == machine {
+			return p.Leader
+		}
+	}
+	return ""
+}
+
+// leading is the followers this Mac leads. A leader may have any number.
+func (st *Setup) leading(machine string, otherThan *Pair) []string {
+	var out []string
+	for _, p := range st.live(otherThan) {
+		if p.Leader == machine {
+			out = append(out, p.Follower)
+		}
+	}
+	return out
+}
+
+// running: in a run that's still going, in any pair. A Mac never has two runs at once.
+func (st *Setup) running(machine string, otherThan *Pair) bool {
+	for _, p := range st.S.Pairs {
+		if _, in := p.Run.Macs[machine]; p != otherThan && in && isActive(p.Run.State) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkRoles: a follower serves one leader, and a Mac never both leads and follows: a leader holds every one
+// of its pairs' keys, so its own leader could reach them.
+func (st *Setup) checkRoles(leader, follower string, otherThan *Pair) {
+	boss := st.following(follower, otherThan)
+	need(boss == "", 409, fmt.Sprintf("%s already follows %s", follower, boss))
+	need(len(st.leading(follower, otherThan)) == 0, 409, fmt.Sprintf("%s leads other Macs, so it can't follow one", follower))
+	boss = st.following(leader, otherThan)
+	need(boss == "", 409, fmt.Sprintf("%s follows %s, so it can't lead", leader, boss))
+	for _, m := range []string{leader, follower} {
+		need(!st.running(m, otherThan), 409, fmt.Sprintf("a run for %s is still going", m))
+	}
+}
+
+// ---- admins ----
+
+// newRun: installClaude means an admin allowed Fleet to download its pinned Claude Code on Macs without a
+// tested one. It belongs to this run alone, like every approval. An update keeps the follower's host key and
+// login from the run before it: the leader's checks compare them, and an update doesn't ask the follower again.
+func (st *Setup) newRun(p *Pair, kind string, installClaude any) {
+	ic, ok := installClaude.(bool)
+	need(ok, 400, "say whether Fleet may download Claude Code")
+	old := p.Run
+	run := &Run{ID: newID(), Kind: kind, State: "waiting", Started: st.Now, InstallClaude: ic && kind == "setup",
+		Requests: map[string]*Request{}, Macs: map[string]*Mac{
+			p.Leader:   {Role: "leader"},
+			p.Follower: {Role: "follower"},
+		}}
+	if old != nil && (kind == "update" || kind == "forward") {
+		run.Host = old.Host
+		if old.Forwards != nil {
+			f := slices.Clone(*old.Forwards) // a retried update sets the same ports
+			run.Forwards = &f
+			run.By, run.Asked = old.By, old.Asked
+		}
+	}
+	p.Run = run
+}
+
+// Create makes a pair. machines is the active registry, by id: each Mac's mode and tunnel key.
+func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, docker any, user string, installClaude any) *Pair {
+	for _, m := range []any{leader, follower} {
+		s, ok := m.(string)
+		_, known := machines[s]
+		need(ok && known, 404, "unknown machine")
+		need(machines[s].Mode != "container", 409, fmt.Sprintf("%s only runs containers, so it can't be in a pair", s))
+	}
+	l, f := leader.(string), follower.(string)
+	need(l != f, 400, "the leader and follower must be different Macs")
+	st.checkRoles(l, f, nil)
+	raw, ok := folders.([]any)
+	var names []string
+	ok = ok && len(raw) > 0 && len(raw) <= 10
+	for _, x := range raw {
+		s, isStr := x.(string)
+		if !isStr || !folderRE.MatchString(s) || slices.Contains(names, s) ||
+			strings.ToLower(s) == "library" || strings.ToLower(s) == "applications" {
+			ok = false
+		}
+		names = append(names, s)
+	}
+	need(ok, 400, "choose which folders in the leader's home folder may be copied")
+	d, ok := docker.(bool)
+	need(ok, 400, "say whether jobs can use Docker")
+	p := &Pair{ID: newID(), Leader: l, Follower: f, Folders: names, Docker: d, By: user, Created: st.Now,
+		Tunnels: map[string]string{l: machines[l].TunnelKey, f: machines[f].TunnelKey}}
+	st.newRun(p, "setup", installClaude)
+	st.S.add(p)
+	st.log("created", p, "by", user, "leader", l, "follower", f, "folders", names, "docker", d, "install_claude", p.Run.InstallClaude)
+	return p
+}
+
+// Machine is what the rules need of an active Mac.
+type Machine struct {
+	Mode      string
+	TunnelKey string // its tunnel key without a comment
+}
+
+func (st *Setup) Cancel(pairID any, user string) *Pair {
+	p := st.pair(pairID)
+	need(isActive(p.Run.State), 409, "nothing is running")
+	st.end(p, "cancelled", "cancelled by "+user)
+	return p
+}
+
+// Retry starts a new run from the start: nothing approved in the old one carries over.
+func (st *Setup) Retry(pairID any, user string, installClaude any) *Pair {
+	p := st.pair(pairID)
+	need(p.Run.State == "failed" || p.Run.State == "cancelled", 409, "only a failed or cancelled run can be retried")
+	need(p.Run.Kind != "forward", 409, "a port the leader asked for is asked for again by the leader")
+	need(!p.removed() || p.Run.Kind == "remove", 409, "that pair has been removed")
+	need(!p.Gone, 409, "one of its Macs was removed from Fleet")
+	st.checkRoles(p.Leader, p.Follower, p)
+	st.newRun(p, p.Run.Kind, installClaude)
+	st.log("retried", p, "by", user, "install_claude", p.Run.InstallClaude)
+	return p
+}
+
+// Update installs the offload this Fleet bundles, on a pair that's set up: the leader's offload and the
+// follower's entry script, each Mac's plan approved as in setup. The pair's relay access stays open
+// throughout, and after, whatever happens to the update.
+//
+// forwards: the follower's loopback ports the pair's key may listen on from now on, so a job there can reach
+// the same port on the leader (offload run --forward). nil keeps the pair's. The follower's plan rewrites its
+// key line to match, and the pair keeps the new ports only once the update is ready.
+func (st *Setup) Update(pairID any, user string, forwards any) *Pair {
+	p := st.pair(pairID)
+	if forwards == nil {
+		forwards = p.forwards()
+	}
+	ports, ok := PortsOK(forwards)
+	need(ok, 400, "ports must be up to 8 different numbers from 1024 to 65535")
+	need(!p.removed() && !p.Gone, 409, "that pair has been removed")
+	need(p.Access != nil && p.Run.Host != nil, 409, "only a pair that's set up can be updated")
+	need(!isActive(p.Run.State), 409, "a run for this pair is still going")
+	st.checkRoles(p.Leader, p.Follower, p)
+	st.newRun(p, "update", false)
+	slices.Sort(ports)
+	p.Run.Forwards, p.Run.By = &ports, &user
+	st.log("update-started", p, "by", user, "forwards", ports)
+	return p
+}
+
+// ---- ports the leader asks for ----
+
+// SetForwarding sets whether the pair's leader may open a port on its own (offload run --forward), with no one
+// approving it, and which ports: only, or any from 1024 to 65535 when only is empty. Turning it off takes away
+// the ports the leader asked for, with an update whose plans are approved as usual.
+func (st *Setup) SetForwarding(pairID any, user string, on, only any) *Pair {
+	p := st.pair(pairID)
+	o, ok := on.(bool)
+	need(ok, 400, "say whether the leader may open ports itself")
+	if only == nil {
+		only = []any{}
+	}
+	ports, ok := PortsOK(only)
+	need(ok, 400, "ports must be up to 8 different numbers from 1024 to 65535")
+	need(!p.removed() && !p.Gone, 409, "that pair has been removed")
+	var asked []int
+	for port, origin := range p.ForwardOrigins {
+		if origin != nil && origin.Asked {
+			n, _ := strconv.Atoi(port)
+			asked = append(asked, n)
+		}
+	}
+	run := p.Run
+	var runForwards []int
+	if run.Forwards != nil {
+		runForwards = *run.Forwards
+	}
+	taking := isActive(run.State) && run.Kind == "update" && !anyIn(asked, runForwards)
+	takeBack := !o && !taking && anyIn(p.forwards(), asked)
+	if takeBack {
+		need(!isActive(p.Run.State), 409, "a run for this pair is still going; try once it ends")
+	}
+	slices.Sort(ports)
+	p.AllowForwards = &AllowForwards{On: o, Only: ports, By: user, At: st.Now}
+	st.log("forwarding-set", p, "by", user, "on", o, "only", ports)
+	if takeBack {
+		keep := []any{}
+		for _, port := range p.forwards() {
+			if !slices.Contains(asked, port) {
+				keep = append(keep, port)
+			}
+		}
+		st.Update(pairID, user, keep)
+	}
+	return p
+}
+
+func anyIn(a, b []int) bool {
+	for _, x := range a {
+		if slices.Contains(b, x) {
+			return true
+		}
+	}
+	return false
+}
+
+func (st *Setup) leaderPair(machine string, follower any) *Pair {
+	f, ok := follower.(string)
+	if ok {
+		for _, p := range st.S.sorted() {
+			if p.Leader == machine && p.Follower == f && !p.removed() && !p.Gone {
+				return p
+			}
+		}
+		panic(&Problem{404, fmt.Sprintf("this Mac doesn't send jobs to %s", f)})
+	}
+	panic(&Problem{404, "no follower"})
+}
+
+// Answer is the state of a port the leader asked for, and why.
+type Answer struct {
+	State string `json:"state"`
+	Why   string `json:"why"`
+}
+
+// AskForward: the leader asks to open port to follower. With the pair's switch on and the port allowed, a run
+// that changes only the pair's ports starts, and the relay approves it.
+func (st *Setup) AskForward(machine string, follower, port any) Answer {
+	ports, ok := PortsOK([]any{port})
+	need(ok, 400, "a port is a number from 1024 to 65535")
+	n := ports[0]
+	p := st.leaderPair(machine, follower)
+	now := st.forwardStatus(n, p)
+	if now.State == "allowed" || now.State == "pending" {
+		return now
+	}
+	allow := p.AllowForwards
+	refuse := func(why string) Answer { return Answer{"refused", why} }
+	if allow == nil || !allow.On {
+		return refuse("Allow port forwarding is off for this pair on Fleet's dashboard")
+	}
+	if len(allow.Only) > 0 && !slices.Contains(allow.Only, n) {
+		names := make([]string, len(allow.Only))
+		for i, x := range allow.Only {
+			names[i] = strconv.Itoa(x)
+		}
+		return refuse("the pair allows the leader to open only " + strings.Join(names, ", "))
+	}
+	all := slices.Clone(p.forwards())
+	if !slices.Contains(all, n) {
+		all = append(all, n)
+	}
+	slices.Sort(all)
+	if len(all) > MaxForwards {
+		return refuse(fmt.Sprintf("the pair already has %d ports, the most it can have", MaxForwards))
+	}
+	if p.Access == nil || p.Run.Host == nil {
+		return refuse("the pair isn't set up")
+	}
+	for _, m := range []string{p.Leader, p.Follower} {
+		if st.running(m, nil) {
+			return Answer{"busy", fmt.Sprintf("a run for %s is still going", m)}
+		}
+	}
+	st.newRun(p, "forward", false)
+	p.Run.Forwards, p.Run.By, p.Run.Asked = &all, &machine, &n
+	st.log("forward-asked", p, "by", machine, "port", n, "forwards", all)
+	return Answer{"pending", ""}
+}
+
+func (st *Setup) ForwardStatus(machine string, follower, port any) Answer {
+	ports, ok := PortsOK([]any{port})
+	need(ok, 400, "a port is a number from 1024 to 65535")
+	return st.forwardStatus(ports[0], st.leaderPair(machine, follower))
+}
+
+func (st *Setup) forwardStatus(port int, p *Pair) Answer {
+	run := p.Run
+	if slices.Contains(p.forwards(), port) {
+		return Answer{"allowed", ""}
+	}
+	if run.Kind == "forward" && run.Asked != nil && *run.Asked == port {
+		if isActive(run.State) {
+			return Answer{"pending", ""}
+		}
+		if run.State != "ready" {
+			return Answer{"failed", run.Why}
+		}
+	}
+	return Answer{"none", ""}
+}
+
+// Remove: access ends now. The cleanup on each Mac is a run of its own.
+func (st *Setup) Remove(pairID any, user string) *Pair {
+	p := st.pair(pairID)
+	need(!p.removed(), 409, "that pair has been removed")
+	if isActive(p.Run.State) {
+		st.end(p, "cancelled", "the pair was removed")
+	}
+	if p.Access != nil {
+		k := p.Access.Key // pairs approved before last_key was kept
+		p.LastKey = &k
+	}
+	now := st.Now
+	p.Access, p.Removed = nil, &now
+	st.newRun(p, "remove", false)
+	st.log("removed", p, "by", user)
+	// Access ended above, whatever else is going on. A leader with other pairs may be busy with one of them:
+	// its cleanup here then waits for a retry, so a Mac still never has two runs.
+	for _, m := range []string{p.Leader, p.Follower} {
+		if st.running(m, p) {
+			st.end(p, "failed", fmt.Sprintf("a run for %s is still going; retry the cleanup once it ends", m))
+			break
+		}
+	}
+	st.forgetOld()
+	return p
+}
+
+// Reconcile ends the pairs whose Macs left Fleet or were replaced, in case that wasn't seen when it happened.
+// tunnel gives an active Mac's tunnel key, or "".
+func (st *Setup) Reconcile(tunnel func(string) string) []string {
+	var ended []string
+	for _, p := range st.S.sorted() {
+		for _, m := range []string{p.Leader, p.Follower} {
+			if !p.Gone && !sameMac(p, m, tunnel) {
+				ended = append(ended, st.MachineGone(m)...)
+			}
+		}
+	}
+	return ended
+}
+
+// MachineGone: a Mac was removed or replaced in Fleet. Its pair ends, and there's no Mac left to clean up with.
+func (st *Setup) MachineGone(machine string) []string {
+	var ended []string
+	for _, p := range st.S.sorted() {
+		if (machine == p.Leader || machine == p.Follower) && !p.Gone {
+			if isActive(p.Run.State) {
+				st.end(p, "failed", machine+" was removed from Fleet")
+			}
+			if !p.removed() {
+				now := st.Now
+				p.Removed = &now
+			}
+			p.Access, p.Gone = nil, true
+			st.log("machine-gone", p, "machine", machine)
+			ended = append(ended, p.ID)
+		}
+	}
+	return ended
+}
+
+// forgetOld keeps the newest removed pairs for the dashboard. The audit log has the rest.
+func (st *Setup) forgetOld() {
+	var old []*Pair
+	for _, p := range st.S.sorted() {
+		if p.removed() && slices.Contains(ended, p.Run.State) {
+			old = append(old, p)
+		}
+	}
+	sort.SliceStable(old, func(i, j int) bool { return *old[i].Removed < *old[j].Removed })
+	for _, p := range old[:max(0, len(old)-KeepEnded)] {
+		st.S.drop(p.ID)
+	}
+}
+
+// ---- moving a run along ----
+
+func (st *Setup) end(p *Pair, state, why string) {
+	run := p.Run
+	now := st.Now
+	run.State, run.Why, run.Ended = state, why, &now
+	for _, r := range run.Requests {
+		if r.Status == "pending" || r.Status == "approved" {
+			r.Status = "denied"
+		}
+	}
+	for _, m := range run.Macs {
+		if m.Plan != nil && m.Plan.Status == "pending" {
+			m.Plan.Status = "denied"
+		}
+	}
+	if run.Kind == "setup" && state != "ready" {
+		p.Access = nil // a pair that isn't set up can't connect
+	}
+	if (run.Kind == "update" || run.Kind == "forward") && state == "ready" && run.Forwards != nil {
+		origins := map[string]*Origin{}
+		by := ""
+		if run.By != nil {
+			by = *run.By
+		}
+		for _, port := range *run.Forwards {
+			k := strconv.Itoa(port)
+			if o := p.ForwardOrigins[k]; o != nil {
+				origins[k] = o
+			} else {
+				origins[k] = &Origin{By: by, At: st.Now, Asked: run.Kind == "forward"}
+			}
+		}
+		f := slices.Clone(*run.Forwards) // both Macs' checks passed with them
+		p.ForwardOrigins, p.Forwards = origins, &f
+	}
+	st.log(state, p, "why", why)
+}
+
+func (st *Setup) expire(run *Run) {
+	for _, r := range run.Requests {
+		if (r.Status == "pending" || r.Status == "approved") && st.Now >= r.Expires {
+			r.Status = "expired"
+		}
+	}
+}
+
+func (st *Setup) advance(p *Pair) {
+	run := p.Run
+	all := func(f func(m *Mac) bool) bool {
+		for _, m := range run.Macs {
+			if !f(m) {
+				return false
+			}
+		}
+		return true
+	}
+	switch {
+	case run.State == "waiting" && all(func(m *Mac) bool { return m.Boot != nil }) && (run.Host != nil || run.Kind != "setup"):
+		run.State = "looking"
+	case run.State == "looking" && all(func(m *Mac) bool { return m.Plan != nil }):
+		run.State = "planned"
+	case run.State == "planned" && all(func(m *Mac) bool { return m.Plan.Status == "approved" }):
+		run.State = "setting-up"
+	case doneOf[run.State] != "" && all(func(m *Mac) bool { return m.Done != nil && *m.Done == doneOf[run.State] }):
+		if run.State == "checking" {
+			if run.Kind == "setup" && p.Access == nil {
+				st.end(p, "failed", "the leader's relay access was never approved")
+				return
+			}
+			st.end(p, "ready", "")
+			return
+		}
+		run.State = "checking"
+	default:
+		return
+	}
+	st.log("phase", p, "state", run.State)
+}
+
+// ---- agents ----
+
+// Task is what a Mac should be doing, as the agent reads it.
+type Task struct {
+	Run           string    `json:"run"`
+	Kind          string    `json:"kind"`
+	State         string    `json:"state"`
+	Role          string    `json:"role"`
+	Leader        string    `json:"leader"`
+	Follower      string    `json:"follower"`
+	Folders       []string  `json:"folders"`
+	Docker        bool      `json:"docker"`
+	FollowerPort  *int      `json:"follower_port"`
+	Forwards      []int     `json:"forwards"`
+	FollowerHost  *Host     `json:"follower_host"`
+	PairKey       *string   `json:"pair_key"`
+	InstallClaude bool      `json:"install_claude"`
+	Plan          *TaskPlan `json:"plan"`
+	FollowerPlan  *string   `json:"follower_plan"`
+}
+
+type TaskPlan struct {
+	Status string `json:"status"`
+	Digest string `json:"digest"`
+}
+
+// Task is what this Mac should be doing, or nil. boot changes each time its agent starts.
+func (st *Setup) Task(machine string, boot any) *Task {
+	need(matches(bootRE, boot), 400, "bad boot id")
+	b := boot.(string)
+	var mine []*Pair
+	for _, p := range st.S.sorted() {
+		if _, in := p.Run.Macs[machine]; in && isActive(p.Run.State) {
+			mine = append(mine, p)
+		}
+	}
+	if len(mine) > 1 {
+		return nil // the rules never allow two runs at once; if it happens anyway, this Mac does nothing
+	}
+	for _, p := range mine {
+		run := p.Run
+		mac := run.Macs[machine]
+		if mac.Boot == nil {
+			mac.Boot = &b
+			st.log("joined", p, "machine", machine)
+			st.advance(p)
+		} else if *mac.Boot != b {
+			// It may have been partway through something, so nothing is tried again.
+			st.end(p, "failed", "the agent on "+machine+" restarted")
+			continue
+		}
+		t := &Task{Run: run.ID, Kind: run.Kind, State: run.State, Role: mac.Role, Leader: p.Leader, Follower: p.Follower,
+			Folders: p.Folders, Docker: p.Docker, FollowerHost: run.Host, InstallClaude: run.InstallClaude}
+		if port := st.SSHPort(p.Follower); port != 0 {
+			t.FollowerPort = &port
+		}
+		// An update brings the ports it sets; any other run, the pair's own.
+		if run.Forwards != nil {
+			t.Forwards = *run.Forwards
+		} else {
+			t.Forwards = p.forwards()
+		}
+		// The leader's approved key, so both Macs' final checks can compare it with what was set up. A removal
+		// gets the last key approved, so each Mac can take out exactly that key.
+		if p.Access != nil {
+			k := p.Access.Key
+			t.PairKey = &k
+		} else if run.Kind == "remove" {
+			t.PairKey = p.LastKey
+		}
+		if mac.Plan != nil {
+			t.Plan = &TaskPlan{mac.Plan.Status, mac.Plan.Digest}
+		}
+		// The leader's Claude writes the notes for both Macs, so it gets the follower's plan once sent.
+		if fp := run.Macs[p.Follower].Plan; machine == p.Leader && run.Kind == "setup" && run.State == "looking" && fp != nil {
+			text := fp.Text
+			t.FollowerPlan = &text
+		}
+		return t
+	}
+	return nil
+}
+
+func (st *Setup) checkBoot(p *Pair, machine string, boot any) {
+	b := p.Run.Macs[machine].Boot
+	need(matches(bootRE, boot) && b != nil && *b == boot.(string), 409, "the agent restarted")
+}
+
+// Identify takes the follower's own SSH host key and login name, which the leader pins. Setup can't start
+// without them, and they can't change during a run.
+func (st *Setup) Identify(machine string, runID, boot, key, login any) string {
+	p := st.mine(machine, runID)
+	st.checkBoot(p, machine, boot)
+	run := p.Run
+	need(run.Kind == "setup" && machine == p.Follower, 403, "only the follower in a setup can do that")
+	need(matches(Ed25519, key) && matches(loginRE, login), 400, "that needs an ed25519 host key and a login name")
+	host := &Host{Key: key.(string), Login: login.(string)}
+	if run.Host == nil {
+		run.Host = host
+		st.log("identified", p, "machine", machine, "key", host.Key, "login", host.Login)
+		st.advance(p)
+	} else if *run.Host != *host {
+		st.end(p, "failed", "the SSH host key or login name of "+machine+" changed")
+	}
+	return run.State
+}
+
+func (st *Setup) SubmitPlan(machine string, runID, boot, text, sent any) string {
+	p := st.mine(machine, runID)
+	st.checkBoot(p, machine, boot)
+	run := p.Run
+	mac := run.Macs[machine]
+	need(run.State == "looking" || run.State == "planned", 409, "it's too late to change the plan")
+	need(str(sent) == Digest("plan", run.ID, machine, "", str(text)) && isString(sent), 400, "the digest doesn't match")
+	if mac.Plan != nil && mac.Plan.Digest == sent {
+		return mac.Plan.Status // sent again
+	}
+	// One plan per Mac per run: an admin approves the plan they read, and a Mac can't fill the audit log.
+	need(mac.Plan == nil, 409, "this Mac has already sent its plan; a new run can send another")
+	value := Parse(text, MaxPlan)
+	keys := []string{"steps", "claude_says"}
+	if machine == p.Follower {
+		keys = append(keys, "facts")
+	}
+	steps, isList := value["steps"].([]any)
+	_, hasSays := value["claude_says"]
+	need(hasSays && isList && onlyKeys(value, keys) && len(steps) <= MaxSteps, 400,
+		fmt.Sprintf("a plan needs up to %d steps, and Claude's notes", MaxSteps))
+	if facts, ok := value["facts"]; ok {
+		m, isMap := facts.(map[string]any)
+		need(isMap && len(PyDumps(m)) <= MaxFacts, 400, "the follower's facts aren't valid")
+	}
+	says, ok := value["claude_says"].(string)
+	need(ok && utf8.RuneCountInString(says) <= MaxClaudeSays, 400, "Claude's notes aren't valid")
+	for _, s := range steps {
+		checkStep(s)
+	}
+	mac.Plan = &Plan{Text: text.(string), Digest: sent.(string), Status: "pending", Sent: st.Now}
+	st.log("plan-sent", p, "machine", machine, "digest", sent, "text", text)
+	if run.Kind == "forward" {
+		// No one approves a port the leader asked for: the relay does, and only for a plan that changes nothing
+		// but the pair's ports.
+		allowed := forwardSteps[mac.Role]
+		ok := says == ""
+		for _, s := range steps {
+			if !slices.Contains(allowed, s.(map[string]any)["step"].(string)) {
+				ok = false
+			}
+		}
+		if !ok {
+			st.end(p, "failed", fmt.Sprintf("a port the leader asks for may only change the pair's ports, and %s's plan does more", machine))
+			return "denied"
+		}
+		mac.Plan.Status = "approved"
+		st.log("plan-approved", p, "machine", machine, "digest", sent, "by", "relay (port asked for by "+p.Leader+")")
+		st.advance(p) // to planned once both plans are in, then on, as both are approved already
+	}
+	st.advance(p)
+	return mac.Plan.Status
+}
+
+func isString(v any) bool { _, ok := v.(string); return ok }
+
+func onlyKeys(m map[string]any, allowed []string) bool {
+	for k := range m {
+		if !slices.Contains(allowed, k) {
+			return false
+		}
+	}
+	return true
+}
+
+func checkStep(v any) {
+	s, ok := v.(map[string]any)
+	_, hasStep := s["step"]
+	_, hasInput := s["input"]
+	_, hasWhy := s["why"]
+	need(ok && hasStep && hasInput && hasWhy && onlyKeys(s, []string{"step", "input", "why", "asks_again", "after_both_macs_are_set_up"}),
+		400, "a step needs a name, input and why")
+	name, okName := s["step"].(string)
+	_, okWhy := s["why"].(string)
+	input, okInput := s["input"].(map[string]any)
+	valid := okName && slices.Contains(Steps, name) && okWhy && okInput
+	for _, v := range input {
+		if _, isStr := v.(string); !isStr {
+			valid = false
+		}
+	}
+	for _, f := range []string{"asks_again", "after_both_macs_are_set_up"} {
+		if v, present := s[f]; present && v != true {
+			valid = false
+		}
+	}
+	need(valid, 400, "a step isn't valid")
+}
+
+func checkAction(a map[string]any) {
+	need(len(a) == 4 && hasAll(a, "tool", "input", "cwd", "reason"), 400, "an action needs a tool, input, cwd and reason")
+	tool, okTool := a["tool"].(string)
+	_, okInput := a["input"].(map[string]any)
+	cwd, okCwd := a["cwd"].(string)
+	_, okReason := a["reason"].(string)
+	need(okTool && utf8.RuneCountInString(tool) > 0 && utf8.RuneCountInString(tool) <= 100 && okInput && okCwd &&
+		strings.HasPrefix(cwd, "/") && okReason, 400, "an action isn't valid")
+}
+
+func hasAll(m map[string]any, keys ...string) bool {
+	for _, k := range keys {
+		if _, ok := m[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func (st *Setup) DecidePlan(pairID, runID, machine, seen, approve any, user string) *Pair {
+	p := st.pair(pairID)
+	run := p.Run
+	m, isStr := machine.(string)
+	_, in := run.Macs[m]
+	need(isStr && run.ID == str(runID) && isString(runID) && run.State == "planned" && in, 409, "that plan isn't waiting for approval")
+	plan := run.Macs[m].Plan
+	need(matches(digestRE, seen) && plan.Digest == seen, 409, "the plan has changed; read it again")
+	need(plan.Status == "pending", 409, "that plan has already been decided")
+	yes, ok := approve.(bool)
+	need(ok, 400, "approve or deny")
+	if yes {
+		plan.Status = "approved"
+	} else {
+		plan.Status = "denied"
+	}
+	st.log("plan-"+plan.Status, p, "machine", m, "digest", seen, "by", user)
+	if yes {
+		st.advance(p)
+	} else {
+		st.end(p, "cancelled", fmt.Sprintf("%s denied the plan for %s", user, m))
+	}
+	return p
+}
+
+// Request asks for approval of one action, or of the leader's relay access. Sending it again changes nothing.
+func (st *Setup) Request(machine string, runID, boot, request, kind, text, sent any) string {
+	p := st.mine(machine, runID)
+	st.checkBoot(p, machine, boot)
+	run := p.Run
+	need(run.State == "setting-up", 409, "nothing can be changed in this phase")
+	k, _ := kind.(string)
+	need(k == "action" || k == "relay-access", 400, "bad kind")
+	need(matches(idRE, request), 400, "bad request id")
+	rid := request.(string)
+	need(isString(sent) && sent == Digest(k, run.ID, machine, rid, str(text)), 400, "the digest doesn't match")
+	if old := run.Requests[rid]; old != nil {
+		need(old.Machine == machine && old.Digest == sent, 409, "that request id is already used")
+		return old.Status
+	}
+	need(len(run.Requests) < MaxRequests, 429, "too many requests in this run")
+	total, pending := utf8.RuneCountInString(str(text)), 0
+	for _, r := range run.Requests {
+		total += utf8.RuneCountInString(r.Text)
+		if r.Status == "pending" && r.Machine == machine {
+			pending++
+		}
+	}
+	need(total <= MaxRequestText, 429, "this run's requests are too long altogether")
+	need(pending < MaxPending, 429, "too many requests are waiting")
+	value := Parse(text, MaxAction)
+	if k == "action" {
+		checkAction(value)
+	} else {
+		st.checkAccess(p, machine, value)
+	}
+	r := &Request{Machine: machine, Kind: k, Text: text.(string), Digest: sent.(string), Status: "pending", Sent: st.Now,
+		Expires: st.Now + Expires}
+	run.Requests[rid] = r
+	st.log("asked", p, "machine", machine, "request", rid, "kind", k, "digest", sent, "text", text)
+	if run.Kind == "forward" {
+		role := run.Macs[machine].Role
+		tool, _ := value["tool"].(string)
+		allowed := false
+		for _, s := range forwardSteps[role] {
+			if tool == "fleet:"+s {
+				allowed = true
+			}
+		}
+		if k == "action" && allowed {
+			by, now := "relay", st.Now
+			r.Status, r.By, r.Decided = "approved", &by, &now
+			st.log("approved", p, "machine", machine, "request", rid, "digest", sent, "by", "relay (port asked for by "+p.Leader+")")
+			// Still "pending" to the Mac: an approval is only ever given out by take, once.
+			return "pending"
+		}
+		st.end(p, "failed", "a port the leader asks for may only change the pair's ports")
+		return "denied"
+	}
+	return "pending"
+}
+
+// checkAccess: the only relay access there is: this pair's leader, with a bare key, to this pair's follower.
+func (st *Setup) checkAccess(p *Pair, machine string, value map[string]any) {
+	need(p.Run.Kind == "setup" && !p.removed(), 403, "only setup can ask for relay access")
+	need(machine == p.Leader, 403, "only the leader can ask for relay access")
+	need(len(value) == 2 && hasAll(value, "key", "port") && matches(Ed25519, value["key"]), 400,
+		"relay access needs a bare ssh-ed25519 key and a port")
+	port, ok := value["port"].(int)
+	need(ok && port == st.SSHPort(p.Follower) && port != 0, 403,
+		"relay access can only open the follower's SSH port")
+	for _, o := range st.S.Pairs {
+		need(!(o != p && o.Access != nil && o.Access.Key == value["key"]), 409, "another pair uses that key")
+	}
+}
+
+func (st *Setup) Decide(pairID, runID, request, seen, approve any, user string) *Pair {
+	p := st.pair(pairID)
+	run := p.Run
+	rid, isStr := request.(string)
+	_, in := run.Requests[rid]
+	need(run.ID == str(runID) && isString(runID) && run.State == "setting-up" && isStr && in, 409, "that request isn't waiting for approval")
+	r := run.Requests[rid]
+	need(matches(digestRE, seen) && r.Digest == seen, 409, "the request has changed; read it again")
+	need(r.Status == "pending", 409, "that request is already "+r.Status)
+	yes, ok := approve.(bool)
+	need(ok, 400, "approve or deny")
+	if yes && r.Kind == "relay-access" {
+		value := Parse(r.Text, MaxAction)
+		st.checkAccess(p, r.Machine, value) // again: the pair or its ports may have changed
+		key := value["key"].(string)
+		p.Access = &Access{Key: key, Port: value["port"].(int), By: user, At: st.Now}
+		// Kept after access ends, for removing the pair: the key may have reached the follower anyway.
+		p.LastKey = &key
+	}
+	now := st.Now
+	if yes {
+		r.Status = "approved"
+	} else {
+		r.Status = "denied"
+	}
+	r.By, r.Decided = &user, &now
+	st.log(r.Status, p, "machine", r.Machine, "request", rid, "digest", seen, "by", user)
+	return p
+}
+
+// Take is the decision on a request. An approval is given out once: after that it's "used", even if the first
+// reply was lost.
+func (st *Setup) Take(machine string, runID, boot, request, sent any) string {
+	p := st.mine(machine, runID)
+	st.checkBoot(p, machine, boot)
+	var r *Request
+	if rid, ok := request.(string); ok {
+		r = p.Run.Requests[rid]
+	}
+	need(r != nil && r.Machine == machine && isString(sent) && r.Digest == sent, 404, "no such request")
+	status := r.Status
+	if status == "approved" && p.Run.State != "setting-up" {
+		r.Status, status = "expired", "expired" // an approval is only for the phase that asked for it
+	}
+	if status == "approved" {
+		r.Status = "used"
+		st.log("used", p, "machine", machine, "request", request, "digest", sent)
+	}
+	return status
+}
+
+// RequestOf is a request of this Mac's current run, or nil.
+func (st *Setup) RequestOf(machine string, runID, request any) *Request {
+	p := st.mine(machine, runID)
+	rid, _ := request.(string)
+	return p.Run.Requests[rid]
+}
+
+// Report is a Mac's progress: "note", "result" (what an action did), "set-up", "checked" or "failed".
+func (st *Setup) Report(machine string, runID, boot, what, text any) string {
+	p := st.mine(machine, runID)
+	st.checkBoot(p, machine, boot)
+	run := p.Run
+	mac := run.Macs[machine]
+	t := Note(text)
+	need(!HasSecret(t), 422, "it may hold a secret")
+	w, _ := what.(string)
+	switch {
+	case w == "failed":
+		if t == "" {
+			t = "setup failed"
+		}
+		st.end(p, "failed", machine+": "+t)
+	case w == "note" || w == "result":
+		mac.Note = t
+		if w == "result" {
+			st.log("result", p, "machine", machine, "text", t)
+		}
+	default:
+		need(isString(what) && doneOf[run.State] == w && w != "", 409, "that doesn't fit this phase")
+		for _, r := range run.Requests {
+			need(!(r.Machine == machine && (r.Status == "pending" || r.Status == "approved")), 409, "a request is still waiting")
+		}
+		if mac.Done == nil || *mac.Done != w {
+			mac.Done = &w
+			st.log(w, p, "machine", machine)
+			st.advance(p)
+		}
+	}
+	return run.State
+}
+
+// ---- relay access ----
+
+func sameMac(p *Pair, machine string, tunnel func(string) string) bool {
+	recorded := p.Tunnels[machine]
+	return recorded != "" && tunnel(machine) == recorded
+}
+
+// Open is one pair's relay access that should be open now.
+type Open struct {
+	Key  string
+	Port int
+	Pair string
+}
+
+// Opens is the relay access that should be open now, checked again. tunnel gives an active Mac's tunnel key:
+// a pair opens nothing once either Mac is gone or was replaced. Two pairs for one follower's port, or a value
+// that doesn't fit, open nothing at all, as fleet-helper refused them.
+func Opens(s *State, sshPort func(string) int, tunnel func(string) string) []Open {
+	var out []Open
+	keys, ports := map[string]bool{}, map[int]bool{}
+	for _, p := range s.sorted() {
+		a := p.Access
+		// An update, or a port the leader asked for, runs on a pair that's set up, so whatever state it's in,
+		// the pair's access stays open.
+		if a == nil || p.removed() || (p.Run.Kind != "update" && p.Run.Kind != "forward" &&
+			!slices.Contains([]string{"setting-up", "checking", "ready"}, p.Run.State)) {
+			continue
+		}
+		if !sameMac(p, p.Leader, tunnel) || !sameMac(p, p.Follower, tunnel) {
+			continue
+		}
+		port := sshPort(p.Follower)
+		if !Ed25519.MatchString(a.Key) || port == 0 || a.Port != port || keys[a.Key] {
+			continue
+		}
+		if ports[port] || !idRE.MatchString(p.ID) {
+			return nil
+		}
+		keys[a.Key], ports[port] = true, true
+		out = append(out, Open{a.Key, port, p.ID})
+	}
+	return out
+}

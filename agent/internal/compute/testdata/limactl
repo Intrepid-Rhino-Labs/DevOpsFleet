@@ -1,0 +1,68 @@
+#!/bin/bash
+# A stand-in for limactl: instances are folders in $LIMA_HOME holding their status, port and os.
+set -u
+echo "$*" >>"$LIMA_HOME/calls"
+inst() {
+  local os=Linux
+  [ -f "$LIMA_HOME/$1/os" ] && os=$(cat "$LIMA_HOME/$1/os")
+  printf '{"name":"%s","status":"%s","sshLocalPort":%s,"config":{"os":"%s"}}\n' "$1" "$(cat "$LIMA_HOME/$1/status")" "$(cat "$LIMA_HOME/$1/port")" "$os"
+}
+case "$1" in
+list)
+  shift 2
+  if [ $# -gt 0 ]; then
+    [ -d "$LIMA_HOME/$1" ] || { echo "No instance matching $1 found" >&2; exit 1; }
+    inst "$1"
+    exit 0
+  fi
+  for d in "$LIMA_HOME"/*/; do
+    n=$(basename "$d")
+    [ -f "$d/status" ] && inst "$n"
+  done
+  true
+  ;;
+create)
+  n=$4
+  [ -e "$LIMA_HOME/fail-create" ] && { echo "boom" >&2; exit 1; }
+  mkdir -p "$LIMA_HOME/$n" && cp "$5" "$LIMA_HOME/$n/lima.yaml" && echo Stopped >"$LIMA_HOME/$n/status" && echo 0 >"$LIMA_HOME/$n/port"
+  grep -q '^os: Darwin' "$5" && echo Darwin >"$LIMA_HOME/$n/os"
+  true
+  ;;
+clone)
+  old=$3 n=$4
+  [ -d "$LIMA_HOME/$old" ] || { echo "instance $old not found" >&2; exit 1; }
+  [ "$(cat "$LIMA_HOME/$old/status")" = Stopped ] || { echo "instance $old is running" >&2; exit 1; }
+  mkdir -p "$LIMA_HOME/$n" && cp "$LIMA_HOME/$old/lima.yaml" "$LIMA_HOME/$old/os" "$LIMA_HOME/$n/" &&
+    echo Stopped >"$LIMA_HOME/$n/status" && echo 0 >"$LIMA_HOME/$n/port"
+  shift 4
+  printf '%s\n' "$@" >"$LIMA_HOME/$n/clone-args"
+  ;;
+start)
+  n=${@: -1}
+  [ -e "$LIMA_HOME/$n/fleet-renewed" ] && echo "renewed $n" >>"$LIMA_HOME/calls"
+  echo Running >"$LIMA_HOME/$n/status" && echo $((50000 + RANDOM % 1000)) >"$LIMA_HOME/$n/port"
+  ;;
+stop)
+  n=${@: -1}
+  [ -d "$LIMA_HOME/$n" ] || { echo "instance $n not found" >&2; exit 1; }
+  echo Stopped >"$LIMA_HOME/$n/status"
+  ;;
+shell)
+  n=$2
+  [ "$(cat "$LIMA_HOME/$n/status")" = Running ] || exit 1
+  case "$3 ${4:-}" in
+  "sw_vers -productVersion") cat "$LIMA_HOME/macos-version" 2>/dev/null || echo 26.6.2 ;;
+  "cat /var/db/fleet-base") [ -e "$LIMA_HOME/base-unfinished" ] || echo whole ;;
+  "cat /var/db/fleet-instance") if [ -e "$LIMA_HOME/no-own-keys" ]; then echo lima-fleet-macos-26.6.2; else echo "lima-$n"; fi ;;
+  *) echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKKK root@lima-$n" ;;
+  esac
+  ;;
+delete)
+  n=$3
+  [ -d "$LIMA_HOME/$n" ] || { echo "instance $n not found" >&2; exit 1; }
+  rm -rf "$LIMA_HOME/$n"
+  ;;
+*)
+  exit 2
+  ;;
+esac

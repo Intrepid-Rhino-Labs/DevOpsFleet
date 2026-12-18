@@ -1,0 +1,41 @@
+#!/bin/bash
+# Installs the committed offload/ from this checkout, for every Claude session on this Mac.
+#
+# Usage: offload/install
+#
+# Each version gets a folder of its own in ~/.local/share/fleet-offload, and one link (current) says which is used.
+# So switching branches doesn't change or break the installed command, and one that's already running keeps its
+# version. Nothing is installed on the other Mac: the worker is sent there when it's needed.
+set -euo pipefail
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+BASE="$HOME/.local/share/fleet-offload"
+die() { echo "install: $*" >&2; exit 1; }
+
+[[ -z "$(git -C "$HERE" status --porcelain -- .)" ]] || die "commit the changes in $HERE first"
+tree="$(git -C "$HERE" rev-parse --verify -q "HEAD:./")" || die "offload isn't committed here"
+for link in "$HOME/.local/bin/offload" "$HOME/.claude/skills/offload" "$BASE/current"; do
+  [[ -L "$link" || ! -e "$link" ]] || die "$link isn't a link, so it wasn't replaced"
+done
+
+mkdir -p "$BASE" "$HOME/.local/bin" "$HOME/.claude/skills"
+if [[ ! -d "$BASE/$tree" ]]; then
+  tmp="$(mktemp -d "$BASE/.install.XXXXXX")"
+  trap 'rm -rf -- "$tmp"' EXIT
+  # From the top of the repo: inside offload/, git archive would look for offload/ in this tree too.
+  git -C "$(git -C "$HERE" rev-parse --show-toplevel)" archive "$tree" | tar -x -C "$tmp"
+  [[ -x "$tmp/bin/offload" && -f "$tmp/skill/SKILL.md" ]] || die "the copy isn't complete"
+  chmod 755 "$tmp"
+  mv "$tmp" "$BASE/$tree"
+  trap - EXIT
+fi
+
+# Replaces a link in one step. mv -h replaces a link to a folder instead of moving into that folder.
+point() {
+  local new="$2.new.$$"
+  ln -s "$1" "$new"
+  mv -fh "$new" "$2"
+}
+point "$tree" "$BASE/current"
+point "$BASE/current/bin/offload" "$HOME/.local/bin/offload"
+point "$BASE/current/skill" "$HOME/.claude/skills/offload"
+echo "Installed offload from $(git -C "$HERE" rev-parse --short HEAD) (${tree:0:12})"

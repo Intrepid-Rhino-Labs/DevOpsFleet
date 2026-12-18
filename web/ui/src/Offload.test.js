@@ -1,0 +1,400 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import OffloadApproval from './OffloadApproval.vue';
+import OffloadPairs from './OffloadPairs.vue';
+import OffloadPlan from './OffloadPlan.vue';
+import OffloadSetup from './OffloadSetup.vue';
+
+const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43);
+const PLAN = JSON.stringify({
+  steps: [
+    { step: 'install_entry', input: { path: '~/offload/entry.py', sha256: 'ab'.repeat(32) }, why: 'The only command.' },
+    { step: 'allow_pair_key', input: { path: '~/.ssh/authorized_keys', line: 'restrict <key>' }, why: 'Lets the key in.', asks_again: true },
+    { step: 'offload', input: { command: 'offload setup' }, why: 'Tools.', after_both_macs_are_set_up: true },
+  ],
+  claude_says: '<img src=x onerror=alert(1)> Node is there.‮',
+});
+const NOW = 1000;
+const request = (o = {}) => ({ id: 'r1', machine: 'follow', kind: 'action', digest: 'd'.repeat(64), status: 'pending', sent: 900,
+  expires: NOW + 125, text: JSON.stringify({ tool: 'fleet:allow_pair_key', input: { line: 'restrict ' + KEY }, cwd: '/Users/me', reason: 'Lets the key in.' }), ...o });
+const pair = (state = 'planned', o = {}) => ({
+  id: '0123456789abcdef', leader: 'lead', follower: 'follow', folders: ['projects'], docker: false, by: 'admin', created: 1,
+  removed: null, connected: false,
+  run: { id: 'fedcba9876543210', kind: 'setup', state, why: '', macs: {
+    follow: { role: 'follower', done: null, note: '', joined: true, plan: { text: PLAN, digest: 'p'.repeat(64), status: 'pending' } },
+    lead: { role: 'leader', done: null, note: '', joined: true, plan: null } }, requests: [] },
+  ...o,
+});
+
+describe('OffloadPlan', () => {
+  it("shows Fleet's steps with what they use, and Claude's words as its own, never as HTML", () => {
+    const w = mount(OffloadPlan, { props: { text: PLAN } });
+    expect(w.findAll('[data-test="step"]')).toHaveLength(3);
+    expect(w.text()).toContain("Allow the leader's key");
+    expect(w.findAll('[data-test="asks-again"]')).toHaveLength(1);
+    expect(w.text()).toContain('after both Macs are set up');
+    expect(w.find('[data-test="claude-says"]').text()).toContain('Claude says');
+    expect(w.find('[data-test="claude-says"]').text()).toContain('<img src=x onerror=alert(1)>');
+    expect(w.find('img').exists()).toBe(false);
+    expect(w.text()).toContain('⟨U+202E⟩');
+  });
+
+  it("shows a plan it can't read as it was sent", () => {
+    const w = mount(OffloadPlan, { props: { text: 'not json​' } });
+    expect(w.text()).toContain("can't be read");
+    expect(w.text()).toContain('not json⟨U+200B⟩');
+  });
+
+  it('shows a removal plan without a Claude section, and a Mac with nothing to change', () => {
+    const removal = JSON.stringify({ steps: [
+      { step: 'remove_pair_key', input: { path: '~/.ssh/authorized_keys', line: 'restrict ' + KEY }, why: 'Takes it out.', asks_again: true },
+    ], claude_says: '' });
+    const w = mount(OffloadPlan, { props: { text: removal } });
+    expect(w.text()).toContain("Take out the leader's key");
+    expect(w.find('[data-test="claude-says"]').exists()).toBe(false);
+    const none = mount(OffloadPlan, { props: { text: JSON.stringify({ steps: [], claude_says: '' }) } });
+    expect(none.find('[data-test="no-steps"]').exists()).toBe(true);
+  });
+});
+
+describe('a follower plan reviewed by the leader', () => {
+  it("shows the follower's facts and who reviews it, as text", () => {
+    const text = JSON.stringify({ steps: [], claude_says: '', facts: {
+      chip: 'arm64', macos: '26.5', cpus: 10, memory_gb: 16, disk_free_gb: 400,
+      tools: { git: '2.50.1', '<b>x</b>': 'y' }, missing_tools: ['node', 'claude', 7] } });
+    const w = mount(OffloadPlan, { props: { text, reviewer: 'MacBook Pro M5' } });
+    const f = w.find('[data-test="facts"]');
+    expect(f.text()).toContain('Apple silicon · macOS 26.5 · 10 CPUs · 16 GB memory · 400 GB free');
+    expect(f.text()).toContain('Tools: git 2.50.1, <b>x</b> y');
+    expect(f.find('b').exists()).toBe(false);
+    expect(f.text()).toContain('Missing: node, claude');
+    expect(w.find('[data-test="reviewed-by"]').text()).toBe("Claude doesn't run here: MacBook Pro M5's Claude reviews this Mac in its notes.");
+    expect(w.find('[data-test="claude-says"]').exists()).toBe(false);
+  });
+
+  it('shows no facts for a plan without them, or with odd ones', () => {
+    for (const facts of [undefined, [1], 'x']) {
+      const w = mount(OffloadPlan, { props: { text: JSON.stringify({ steps: [], claude_says: 'notes', facts }) } });
+      expect(w.find('[data-test="facts"]').exists()).toBe(false);
+    }
+  });
+});
+
+describe('OffloadApproval', () => {
+  it('puts Deny first, counts down, and approves only once asked', async () => {
+    const w = mount(OffloadApproval, { props: { request: request(), now: NOW } });
+    const buttons = w.findAll('button');
+    expect(buttons[0].text()).toBe('Deny');
+    expect(w.find('[data-test="left"]').text()).toBe('2:05 left');
+    expect(w.text()).toContain(KEY);
+    expect(w.emitted('decide')).toBeUndefined();
+    await w.find('[data-test="approve"]').trigger('click');
+    expect(w.emitted('decide')).toEqual([[true]]);
+  });
+
+  it("can't be decided once expired", () => {
+    const w = mount(OffloadApproval, { props: { request: request(), now: NOW + 200 } });
+    expect(w.find('[data-test="left"]').text()).toBe('expired');
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeDefined();
+    expect(w.find('[data-test="deny"]').attributes('disabled')).toBeDefined();
+  });
+
+  it('must be opened in full before approving a long one, and warns about hidden characters', async () => {
+    const long = request({ text: JSON.stringify({ tool: 'fleet:make_pair_key', input: { path: 'x'.repeat(700) + '⁦tail' }, cwd: '/', reason: 'r' }) });
+    const w = mount(OffloadApproval, { props: { request: long, now: NOW } });
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeDefined();
+    expect(w.find('[data-test="text"]').text()).not.toContain('tail');
+    expect(w.find('[data-test="hidden"]').exists()).toBe(true);
+    await w.find('[data-test="open"]').trigger('click');
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeUndefined();
+    expect(w.find('[data-test="text"]').text()).toContain('⟨U+2066⟩tail');
+  });
+
+  it('warns about hidden characters written as JSON escapes, and gates text with many lines', async () => {
+    const escaped = request({ text: '{"tool":"fleet:make_pair_key","input":{"path":"a\\u202eb"},"cwd":"/","reason":"r"}' });
+    expect(mount(OffloadApproval, { props: { request: escaped, now: NOW } }).find('[data-test="hidden"]').exists()).toBe(true);
+    const tall = request({ text: JSON.stringify({ tool: 'fleet:make_pair_key', input: { path: 'ok' + '\n'.repeat(40) + 'hidden-below' }, cwd: '/', reason: 'r' }) });
+    const w = mount(OffloadApproval, { props: { request: tall, now: NOW } });
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeDefined();
+    expect(w.find('[data-test="text"]').text()).not.toContain('hidden-below');
+    await w.find('[data-test="open"]').trigger('click');
+    expect(w.find('[data-test="text"]').text()).toContain('hidden-below');
+  });
+
+  it('says what relay access opens', () => {
+    const w = mount(OffloadApproval, { props: { request: request({ kind: 'relay-access', machine: 'lead', text: JSON.stringify({ key: KEY, port: 2224 }) }), now: NOW } });
+    expect(w.text()).toContain('Open relay access');
+    expect(w.text()).toContain("only the follower's SSH port, 2224");
+  });
+});
+
+describe('OffloadSetup', () => {
+  let calls;
+  beforeEach(() => {
+    calls = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, opts) => { calls.push({ url, ...opts }); return { ok: true, json: async () => ({}) }; }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('offers Update offload only on a set-up pair whose offload is stale, and starts it', async () => {
+    const ready = pair('ready', { connected: true });
+    expect(mount(OffloadSetup, { props: { pair: ready, now: NOW } }).find('[data-test="update-offload"]').exists()).toBe(false);
+    expect(mount(OffloadSetup, { props: { pair: pair(), now: NOW, stale: true } }).find('[data-test="update-offload"]').exists()).toBe(false);
+    const w = mount(OffloadSetup, { props: { pair: ready, now: NOW, stale: true } });
+    await w.find('[data-test="update-offload"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/update');
+    expect(w.emitted('changed')).toHaveLength(1);
+  });
+
+  it("shows the pair's ports and changes them through an update", async () => {
+    const ready = pair('ready', { connected: true, forwards: [] });
+    const w = mount(OffloadSetup, { props: { pair: ready, now: NOW } });
+    await w.find('[data-test="details"]').trigger('click');
+    expect(w.find('[data-test="ports"]').text()).toBe('None');
+    for (const bad of ['22', '70000', 'x', '54329, 54329', '1.5']) {
+      await w.find('[data-test="ports-input"]').setValue(bad);
+      await w.find('[data-test="ports-form"]').trigger('submit');
+      expect(w.find('[data-test="ports-error"]').exists()).toBe(true);
+    }
+    await w.find('[data-test="ports-input"]').setValue('');
+    await w.find('[data-test="ports-form"]').trigger('submit');
+    expect(w.find('[data-test="ports-error"]').text()).toContain('ports it has now');
+    expect(calls).toHaveLength(0);
+    await w.find('[data-test="ports-input"]').setValue('54329, 5432');
+    await w.find('[data-test="ports-form"]').trigger('submit');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/update');
+    expect(JSON.parse(calls[0].body)).toEqual({ forwards: [5432, 54329] });
+    const changing = pair('planned', { connected: true, forwards: [], run: { ...pair('planned').run, kind: 'update', forwards: [54329] } });
+    const note = mount(OffloadSetup, { props: { pair: changing, now: NOW } }).find('[data-test="ports-note"]');
+    expect(note.text()).toContain('from None to 54329');
+    expect(note.text()).toContain('can reach that port');
+  });
+
+  it("disables Update offload while one of the pair's Macs is busy in another run, and says why", async () => {
+    const w = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true }), now: NOW, stale: true, blocked: 'M5 is updating offload' } });
+    expect(w.find('[data-test="update-offload"]').attributes('disabled')).toBeDefined();
+    expect(w.find('[data-test="update-blocked"]').text()).toBe('Update waits: M5 is updating offload');
+    await w.find('[data-test="update-offload"]').trigger('click');
+    await flushPromises();
+    expect(calls).toHaveLength(0);
+  });
+
+  it('holds Change ports too while a Mac of the pair is busy in another run', async () => {
+    const w = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true, forwards: [] }), now: NOW, blocked: 'M5 is setting up a pair' } });
+    await w.find('[data-test="details"]').trigger('click');
+    expect(w.find('[data-test="change-ports"]').attributes('disabled')).toBeDefined();
+    expect(w.find('[data-test="ports-blocked"]').text()).toBe('Waits: M5 is setting up a pair');
+    const free = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true, forwards: [] }), now: NOW } });
+    await free.find('[data-test="details"]').trigger('click');
+    expect(free.find('[data-test="change-ports"]').attributes('disabled')).toBeUndefined();
+  });
+
+  it("sets whether the leader may open ports itself, and which", async () => {
+    const p = pair('ready', { connected: true, forwards: [5432, 54329], allow_forwards: { on: false, only: [] },
+      forward_origins: { 5432: { by: 'admin', at: 1, asked: false }, 54329: { by: 'lead', at: 2, asked: true } } });
+    const w = mount(OffloadSetup, { props: { pair: p, now: NOW, labels: { lead: 'M5' } } });
+    await w.find('[data-test="details"]').trigger('click');
+    const ports = w.find('[data-test="ports"]').text();
+    expect(ports).toContain('5432');
+    expect(ports).toContain('set by admin');
+    expect(ports).toContain('asked for by M5');
+    expect(w.find('[data-test="save-forwarding"]').attributes('disabled')).toBeDefined();
+    await w.find('[data-test="allow-forwards"]').setValue(true);
+    await w.find('[data-test="allow-only"]').setValue('22');
+    await w.find('[data-test="forwarding-form"]').trigger('submit');
+    expect(w.find('[data-test="forwarding-error"]').exists()).toBe(true);
+    expect(calls).toHaveLength(0);
+    await w.find('[data-test="allow-only"]').setValue('54329, 5432');
+    await w.find('[data-test="forwarding-form"]').trigger('submit');
+    await flushPromises();
+    expect(calls[0].url).toBe(`/api/offload/pairs/${p.id}/forwarding`);
+    expect(JSON.parse(calls[0].body)).toEqual({ on: true, only: [5432, 54329] });
+  });
+
+  it('shows a port the leader asked for as it opens, and one that was not opened on a pair that still works', () => {
+    const ask = (state, o = {}) => pair(state, { connected: true, run: { ...pair(state).run, kind: 'forward', asked: 54329, why: '' }, ...o });
+    const going = mount(OffloadSetup, { props: { pair: ask('setting-up'), now: NOW, labels: { lead: 'M5' } } });
+    expect(going.find('[data-test="state"]').text()).toBe('Opening port 54329 (asked for by M5): changing the key line');
+    const failed = ask('failed');
+    failed.run.why = 'Allow port forwarding is off';
+    const w = mount(OffloadSetup, { props: { pair: failed, now: NOW, labels: { lead: 'M5' } } });
+    expect(w.find('[data-test="state"]').text()).toBe('Ready');
+    expect(w.find('[data-test="ask-failed"]').text()).toBe("Port 54329 that M5 asked for wasn't opened: Allow port forwarding is off");
+    expect(w.find('[data-test="retry"]').exists()).toBe(false);
+    expect(w.find('[data-test="details"]').exists()).toBe(true);
+  });
+
+  it('labels an update run, and retries a failed one as an update', async () => {
+    const update = (state, o = {}) => pair(state, { connected: true, run: { ...pair(state).run, kind: 'update' }, ...o });
+    const going = mount(OffloadSetup, { props: { pair: update('planned'), now: NOW } });
+    expect(going.find('[data-test="state"]').text()).toBe('Updating offload: waiting for you to approve both plans');
+    expect(going.find('[data-test="update-note"]').text()).toContain('keeps working with the offload it has until this finishes');
+    const failed = mount(OffloadSetup, { props: { pair: update('failed'), now: NOW } });
+    expect(failed.find('[data-test="state"]').text()).toBe('Offload update failed');
+    expect(failed.find('[data-test="retry-install"]').exists()).toBe(false);
+    expect(failed.find('[data-test="retry"]').text()).toBe('Try the update again');
+    await failed.find('[data-test="retry"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/retry');
+    expect(JSON.parse(calls[0].body)).toEqual({ install_claude: false });
+  });
+
+  it('decides a plan with the digest that was shown', async () => {
+    const w = mount(OffloadSetup, { props: { pair: pair(), now: NOW } });
+    expect(w.find('[data-test="state"]').text()).toContain('approve both plans');
+    await w.find('[data-test="approve-plan"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/plan');
+    expect(calls[0].headers['X-Fleet-Request']).toBe('1');
+    expect(JSON.parse(calls[0].body)).toEqual({ run: 'fedcba9876543210', machine: 'follow', digest: 'p'.repeat(64), approve: true });
+    expect(w.emitted('changed')).toHaveLength(1);
+  });
+
+  it('shows waiting requests and decides them by digest', async () => {
+    const p = pair('setting-up');
+    p.run.requests = [request(), request({ id: 'r2', status: 'approved', text: null })];
+    const w = mount(OffloadSetup, { props: { pair: p, now: NOW } });
+    expect(w.findAll('[data-test="approval"]')).toHaveLength(1);
+    expect(w.find('[data-test="plan-buttons"]').exists()).toBe(false);
+    await w.find('[data-test="deny"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/decide');
+    expect(JSON.parse(calls[0].body)).toEqual({ run: 'fedcba9876543210', request: 'r1', digest: 'd'.repeat(64), approve: false });
+  });
+
+  it('pauses the buttons when the waiting list changes', async () => {
+    vi.useFakeTimers();
+    const p = pair('setting-up');
+    p.run.requests = [request()];
+    const w = mount(OffloadSetup, { props: { pair: p, now: NOW } });
+    const q = pair('setting-up');
+    q.run.requests = [request({ id: 'r2' })];
+    await w.setProps({ pair: q });
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeDefined();
+    vi.advanceTimersByTime(1100);
+    await w.vm.$nextTick();
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeUndefined();
+    vi.useRealTimers();
+  });
+
+  it('offers starting again after a failure, with the download choice', async () => {
+    const w = mount(OffloadSetup, { props: { pair: pair('failed', {}), now: NOW } });
+    await w.find('[data-test="retry-install"]').setValue(true);
+    await w.find('[data-test="retry"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/retry');
+    expect(JSON.parse(calls[0].body)).toEqual({ install_claude: true });
+  });
+
+  it('shows a set-up pair as one line, with its details and how it was set up only on request', async () => {
+    const p = pair('ready', { connected: true });
+    p.run.started = 1796712377;
+    const w = mount(OffloadSetup, { props: { pair: p, now: NOW, labels: { lead: 'M5', follow: 'Intel' } } });
+    expect(w.find('h3').text()).toBe('M5 sends jobs to Intel');
+    expect(w.find('[data-test="state"]').text()).toBe('Ready');
+    for (const hidden of ['summary', 'mac', 'record', 'retry']) expect(w.find(`[data-test="${hidden}"]`).exists()).toBe(false);
+    expect(w.text()).not.toContain('Claude says');
+    await w.find('[data-test="details"]').trigger('click');
+    const summary = w.find('[data-test="summary"]').text();
+    expect(summary).toContain('projects');
+    expect(summary).toContain("Open, to the follower's SSH port only");
+    expect(summary).toContain('by admin');
+    expect(w.find('[data-test="mac"]').exists()).toBe(false);
+    await w.find('[data-test="show-record"]').trigger('click');
+    expect(w.findAll('[data-test="mac"]')).toHaveLength(2);
+    expect(w.text()).toContain('Claude says');
+  });
+
+  it('keeps a ready pair open while a request waits', () => {
+    const p = pair('ready');
+    p.run.requests = [request()];
+    const w = mount(OffloadSetup, { props: { pair: p, now: NOW } });
+    expect(w.find('[data-test="details"]').exists()).toBe(false);
+    expect(w.findAll('[data-test="approval"]')).toHaveLength(1);
+  });
+
+  it('names a removal by what it does, and a finished one as cleaned up', () => {
+    const removing = mount(OffloadSetup, { props: { pair: pair('setting-up', { removed: 2, run: { ...pair('setting-up').run, kind: 'remove' } }), now: NOW } });
+    expect(removing.text()).toContain('Removing: Fleet is cleaning up');
+    const done = mount(OffloadSetup, { props: { pair: pair('ready', { removed: 2, run: { ...pair('ready').run, kind: 'remove' } }), now: NOW } });
+    expect(done.text()).toContain('Cleaned up');
+    expect(done.text()).not.toContain('Removing:');
+  });
+});
+
+describe('OffloadPairs', () => {
+  let calls, pairs;
+  beforeEach(() => {
+    calls = [];
+    pairs = [pair('setting-up', { leader: 'busy', follower: 'other' })];
+    pairs[0].run.macs = { busy: { role: 'leader', joined: true, plan: null }, other: { role: 'follower', joined: true, plan: null } };
+    pairs[0].run.requests = [{ ...request(), expires: Date.now() / 1000 + 300 }];
+    vi.stubGlobal('fetch', vi.fn(async (url, opts) => {
+      calls.push({ url, ...opts });
+      return { ok: true, json: async () => (url === '/api/offload' ? { pairs } : {}) };
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  const machines = [
+    { id: 'lead', label: 'M5', online: true, mode: 'native' }, { id: 'follow', label: 'Pro', online: true, mode: 'both' },
+    { id: 'off', label: 'Off', online: false }, { id: 'box', label: 'Box', online: true, mode: 'container' },
+    { id: 'busy', label: 'Busy', online: true },
+  ];
+
+  it("says why a Mac can't be chosen, and starts setup with the choices", async () => {
+    const w = mount(OffloadPairs, { props: { machines } });
+    await flushPromises();
+    expect(w.emitted('waiting').at(-1)).toEqual([1]);
+    await w.find('[data-test="add"]').trigger('click');
+    expect(w.find('[data-test="trust"]').text()).toContain('run anything on the follower');
+    const options = w.find('[data-test="leader"]').findAll('option').map(o => [o.text(), o.attributes('disabled') !== undefined]);
+    expect(options).toContainEqual(['Off (offline)', true]);
+    expect(options).toContainEqual(['Box (only runs containers)', true]);
+    expect(options).toContainEqual(['Busy (setting up a pair)', true]);
+    expect(options).toContainEqual(['M5', false]);
+    expect(w.find('[data-test="start"]').attributes('disabled')).toBeDefined();
+    await w.find('[data-test="leader"]').setValue('lead');
+    await w.find('[data-test="follower"]').setValue('follow');
+    // No folders are offered until someone names them; an empty field isn't flagged as a mistake yet.
+    expect(w.find('[data-test="folders"]').element.value).toBe('');
+    expect(w.find('[data-test="start"]').attributes('disabled')).toBeDefined();
+    expect(w.text()).not.toContain('Names of folders, separated by commas');
+    await w.find('[data-test="folders"]').setValue('projects, ../x');
+    expect(w.text()).toContain('Names of folders, separated by commas');
+    expect(w.find('[data-test="start"]').attributes('disabled')).toBeDefined();
+    await w.find('[data-test="folders"]').setValue('projects, code');
+    await w.find('[data-test="install-claude"]').setValue(true);
+    await w.find('[data-test="new-pair"]').trigger('submit');
+    await flushPromises();
+    const create = calls.find(c => c.url === '/api/offload/pairs');
+    expect(JSON.parse(create.body)).toEqual({ leader: 'lead', follower: 'follow', folders: ['projects', 'code'], docker: false, install_claude: true });
+    w.unmount();
+  });
+
+  it("holds a pair's Update offload while one of its Macs updates another pair, and keeps that Mac out of a new pair", async () => {
+    const updating = pair('setting-up', { id: 'a'.repeat(16), leader: 'lead', follower: 'busy', connected: true });
+    updating.run = { ...updating.run, kind: 'update', macs: {} };
+    const other = pair('ready', { id: 'b'.repeat(16), leader: 'lead', follower: 'follow', connected: true });
+    pairs = [updating, other];
+    const stale = machines.map(m => ({ ...m, offload_stale: true }));
+    const w = mount(OffloadPairs, { props: { machines: stale } });
+    await flushPromises();
+    const buttons = w.findAll('[data-test="update-offload"]');
+    expect(buttons).toHaveLength(1);
+    expect(buttons[0].attributes('disabled')).toBeDefined();
+    expect(w.find('[data-test="update-blocked"]').text()).toBe('Update waits: M5 is updating offload');
+    await w.find('[data-test="add"]').trigger('click');
+    const options = w.find('[data-test="leader"]').findAll('option').map(o => [o.text(), o.attributes('disabled') !== undefined]);
+    expect(options).toContainEqual(['M5 (updating offload)', true]);
+    expect(options).toContainEqual(['Pro (follows M5)', true]);
+    pairs = [{ ...updating, run: { ...updating.run, state: 'ready' } }, other];
+    w.unmount();
+    const after = mount(OffloadPairs, { props: { machines: stale } });
+    await flushPromises();
+    expect(after.findAll('[data-test="update-offload"]').every(b => b.attributes('disabled') === undefined)).toBe(true);
+    after.unmount();
+  });
+});

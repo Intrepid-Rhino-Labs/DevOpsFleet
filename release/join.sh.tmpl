@@ -1,0 +1,53 @@
+#!/bin/bash
+# Adds this Mac to a fleet: downloads Fleet.app @@VERSION@@, checks it, installs it and opens it.
+# The app then shows a code to approve on the fleet dashboard. Nothing here is secret.
+#   curl -fsSL @@RELAY@@/join.sh | bash
+set -euo pipefail
+
+VERSION="@@VERSION@@"
+URL="@@URL@@"
+SHA256="@@SHA256@@"
+TEAM="@@TEAM@@"
+RELAY="@@RELAY@@"
+
+say() { printf '\033[1m%s\033[0m\n' "$*"; }
+die() { printf 'fleet: %s\n' "$*" >&2; exit 1; }
+
+# Everything runs from main, called on the last line: a download cut short by `curl | bash`
+# defines nothing and runs nothing.
+main() {
+
+  [[ "$(uname -s)" == Darwin ]] || die "Fleet runs on macOS only."
+  major="$(sw_vers -productVersion | cut -d. -f1)"
+  (( major >= 13 )) || die "Fleet needs macOS 13 or later (this Mac has $(sw_vers -productVersion))."
+
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+
+  say "Downloading Fleet $VERSION"
+  curl -fsSL --retry 3 "$URL" -o "$work/Fleet.zip" || die "download failed: $URL"
+  echo "$SHA256  $work/Fleet.zip" | shasum -a 256 -c - >/dev/null 2>&1 || die "checksum mismatch; not installing."
+  ditto -x -k "$work/Fleet.zip" "$work"
+
+  say "Checking the signature"
+  codesign --verify --deep --strict "$work/Fleet.app" 2>/dev/null || die "the app's signature is broken; not installing."
+  team="$(codesign -dv "$work/Fleet.app" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
+  [[ "$team" == "$TEAM" ]] || die "signed by an unexpected team ($team); not installing."
+  spctl --assess --type execute "$work/Fleet.app" 2>/dev/null || die "macOS didn't accept the app's notarization; not installing."
+
+  dest="${FLEET_INSTALL_DIR:-/Applications}"
+  [[ -n "${FLEET_INSTALL_DIR:-}" || -w "$dest" ]] || dest="$HOME/Applications"
+  mkdir -p "$dest"
+  if [[ -d "$dest/Fleet.app" ]]; then
+    osascript -e 'quit app "Fleet"' >/dev/null 2>&1 || true
+    sleep 1
+    rm -rf "$dest/Fleet.app"
+  fi
+  ditto "$work/Fleet.app" "$dest/Fleet.app"
+
+  say "Installed $dest/Fleet.app"
+  open -a "$dest/Fleet.app" --args --relay "$RELAY"
+  echo "A Fleet window is opening. Follow it: it shows a code to approve on the fleet dashboard ($RELAY)."
+}
+
+main "$@"

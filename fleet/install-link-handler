@@ -1,0 +1,46 @@
+#!/bin/bash
+# Installs "Fleet Link.app" so the dashboard's Screen share button can open Apple's
+# Screen Sharing on this Mac. Run once per laptop; run again after moving the repo.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+APP="${FLEET_LINK_APP:-$HOME/Applications/Fleet Link.app}"
+FLEET_BIN="$(command -v fleet || echo "$HERE/fleet")"
+[[ -x "$FLEET_BIN" ]] || { echo "install-link-handler: fleet CLI not found" >&2; exit 1; }
+
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# The applet hands the URL to fleet-link (copied inside the app) and returns at once.
+cat >"$work/handler.applescript" <<APPLESCRIPT
+on open location theURL
+  set linkScript to POSIX path of (path to me) & "Contents/Resources/fleet-link"
+  do shell script "FLEET_BIN=" & quoted form of "$FLEET_BIN" & " " & quoted form of linkScript & " " & quoted form of theURL & " >/dev/null 2>&1 &"
+end open location
+
+on run
+  display dialog "Fleet Link opens Screen Sharing from the fleet dashboard. There is nothing to do here." buttons {"OK"} default button 1
+end run
+APPLESCRIPT
+
+rm -rf "$APP"
+mkdir -p "$(dirname "$APP")"
+osacompile -o "$APP" "$work/handler.applescript"
+install -m 0755 "$HERE/fleet-link" "$APP/Contents/Resources/fleet-link"
+
+plist="$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier dev.intrepidrhino.fleet-link" "$plist" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string dev.intrepidrhino.fleet-link" "$plist"
+/usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes array" "$plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0 dict" "$plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLName string Fleet link" "$plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes array" "$plist"
+/usr/libexec/PlistBuddy -c "Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string fleet" "$plist"
+
+# Editing Info.plist breaks osacompile's ad-hoc signature; sign again so Gatekeeper accepts it.
+codesign --force --deep --sign - "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
+
+echo "Installed $APP (fleet CLI: $FLEET_BIN)."
+echo "Test it: open 'fleet://screen/<machine>'"

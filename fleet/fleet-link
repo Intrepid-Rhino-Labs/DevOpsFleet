@@ -1,0 +1,21 @@
+#!/bin/bash
+# Handles a fleet:// link from the dashboard: fleet://screen/<machine-id>
+# Any web page can fire a fleet:// link, so this only ever opens a screen share
+# for a machine already in the fleet hosts list (the Mac still asks for a login).
+set -euo pipefail
+
+FLEET_DIR="${FLEET_DIR:-$HOME/.config/fleet}"
+HOSTS="$FLEET_DIR/hosts"
+FLEET="${FLEET_BIN:-fleet}"
+
+url="${1:-}"
+if [[ ! "$url" =~ ^fleet://screen/([a-z0-9-]{1,32})/?$ ]]; then
+  echo "fleet-link: not a screen link: $url" >&2
+  exit 2
+fi
+id="${BASH_REMATCH[1]}"
+if ! awk -v id="$id" '!/^#/ && $1 == id {found=1} END {exit !found}' "$HOSTS" 2>/dev/null; then
+  echo "fleet-link: unknown machine '$id'" >&2
+  exit 3
+fi
+exec "$FLEET" screen "$id"

@@ -1,0 +1,33 @@
+[Unit]
+Description=Fleet relay
+Documentation=https://github.com/Intrepid-Rhino-Labs/DevOpsFleet
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=fleet-relay
+Group=fleet-relay
+ExecStart=/usr/local/bin/fleet-relay -data /var/lib/fleet-relay serve
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+# :22, :80 and :443 without root.
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/fleet-relay
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
