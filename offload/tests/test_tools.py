@@ -368,9 +368,9 @@ class Tools(unittest.TestCase):
         self.assertEqual(mac["disabled"], set(w.WORKHORSE_AGENTS[:-1]))
         for step in ran[:7]:
             self.assertLess(out.index(step), out.index("macos"))
-        self.assertIn("stopping %d background helpers" % n, out)
+        self.assertIn("keeping %d background helpers from starting" % n, out)
         self.assertIn("turn off Photos, iCloud Drive, Messages", out)  # what nothing can do for them
-        self.assertIn("restart this Mac once", out)
+        self.assertIn("restart this Mac now", out)
         self.assertEqual(rows["workhorse"], ["ready", "macOS's own background work is off"])
         self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup here ready"))
         self.assertEqual(self.horse(["--workhorse"], mac)[:2], (0, []))  # nothing is done twice

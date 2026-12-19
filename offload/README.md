@@ -88,7 +88,7 @@ photos, run Siri or update itself between jobs. Add `--workhorse` to the command
 
 Apple supports the switches but not stopping its helpers, so setup reads back what macOS did and names any helper
 it refused. An update of macOS can turn some back on; then the `workhorse` row says `needs you`. Only a Mac where
-`--workhorse` was run has that row. Restart the Mac once afterwards.
+`--workhorse` was run has that row. Restart the Mac afterwards: macOS keeps most of the helpers running until then.
 
 What it can't do: remove the apps that come with macOS (they are on a sealed system volume), or turn off iCloud.
 It prints the steps for iCloud, which are yours: in System Settings turn off every app under iCloud, sign out in

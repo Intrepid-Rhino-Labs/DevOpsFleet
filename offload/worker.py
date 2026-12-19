@@ -862,8 +862,8 @@ def workhorse_apply(root, do, stdout):
         mine["power"] = sorted(set(mine["power"]) | set(now["power"]))
         save()
     if now["agents"]:
-        stdout.write("offload: stopping %d background helpers and keeping them from starting (launchctl disable, "
-                     "then bootout): %s\n" % (len(now["agents"]), " ".join(a[10:] for a in now["agents"])))
+        stdout.write("offload: keeping %d background helpers from starting (launchctl disable), and stopping the "
+                     "ones macOS lets go of (bootout): %s\n" % (len(now["agents"]), " ".join(a[10:] for a in now["agents"])))
         stdout.flush()
         for agent in now["agents"]:
             target = "%s/%s" % (launchd_user(), agent)
@@ -875,7 +875,7 @@ def workhorse_apply(root, do, stdout):
         if refused:
             stdout.write("offload: macOS wouldn't disable: %s\n" % " ".join(a[10:] for a in refused))
     stdout.write(ICLOUD)
-    stdout.write("offload: restart this Mac once, so that nothing stopped above is still running\n")
+    stdout.write("offload: restart this Mac now. macOS keeps most of those helpers running until it does\n")
     return True
 
 
