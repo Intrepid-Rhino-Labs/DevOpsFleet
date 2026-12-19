@@ -76,24 +76,26 @@ there. Then it prints the same report.
 The `ui` row checks what on-screen tests are believed to need. The first one on a Mac may still ask, on its screen,
 to control the computer.
 
-**A Mac that only does offload's work.** A follower that is nobody's own Mac shouldn't index files, analyse
-photos, run Siri or update itself between jobs. Add `--workhorse` to the command above, on that Mac, and it:
+**A Mac that only does offload's work.** A follower that is nobody's own Mac shouldn't index files, wake to sync
+or update itself between jobs. Add `--workhorse` to the command above, on that Mac, and it:
 
 - turns off Spotlight indexing, Power Nap and standby
 - stops macOS and App Store updates from downloading or installing themselves (it still checks for them, and
   security data still updates)
-- turns off Siri and AirPlay Receiver
-- stops a fixed list of background helpers and keeps them from starting: Photos' library, analysis and sync,
-  search suggestions, Siri and Apple Intelligence, Messages, News, Tips and Game Center
+- turns off Siri
 
-Apple supports the switches but not stopping its helpers, so setup reads back what macOS did and names any helper
-it refused. An update of macOS can turn some back on; then the `workhorse` row says `needs you`. Only a Mac where
-`--workhorse` was run has that row. Restart the Mac afterwards: macOS keeps most of the helpers running until then.
+Then it prints the steps that are yours, because nothing can do them for you: in System Settings turn off every
+app under iCloud, Apple Intelligence and AirPlay Receiver, sign out in Messages, and move the Photos library out of
+`~/Pictures`. Only a Mac where `--workhorse` was run has a `workhorse` row. An update of macOS can turn some of
+this back on; then the row says `needs you`.
 
-What it can't do: remove the apps that come with macOS (they are on a sealed system volume), or turn off iCloud.
-It prints the steps for iCloud, which are yours: in System Settings turn off every app under iCloud, sign out in
-Messages, turn off Apple Intelligence, and move the Photos library out of `~/Pictures`. It doesn't make an iOS
-simulator start any lighter either: that load is the simulator's own.
+What it doesn't do:
+
+- **Stop Apple's background helpers** (Photos analysis, suggestions and the rest). macOS 27 accepts
+  `launchctl disable` for them, won't stop most of them, and has forgotten every one after a restart. Taking away
+  their work, with the steps above, is what quiets them.
+- **Remove the apps that come with macOS.** They are on a sealed system volume.
+- **Make an iOS simulator start any lighter.** That load is the simulator's own.
 
 `setup --here --workhorse-undo` puts back what `--workhorse` changed on that Mac, and nothing that was already off.
 

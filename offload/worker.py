@@ -739,37 +739,28 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
 
 # ---- a Mac that only does offload's work: setup --here --workhorse ----
 #
-# A follower that is nobody's own Mac shouldn't index, analyse photos, run Siri or update itself between jobs. This
-# turns those off: Apple's own switches first, then it stops a fixed list of background helpers from starting.
-# Apple doesn't support the second part, so nothing is assumed: what the Mac says afterwards is what's reported.
-# It's asked for on that Mac, and only a Mac where it was asked for is ever checked for it.
+# A follower that is nobody's own Mac shouldn't index, wake to sync or update itself between jobs. This turns off
+# what macOS has a switch for. It's asked for on that Mac, and only a Mac where it was asked for is ever checked.
+#
+# It doesn't stop Apple's background helpers (Photos analysis, suggestions, Siri's and the rest). macOS 27 takes
+# "launchctl disable" for them, won't stop most of them, and has forgotten every one after a restart. What stops
+# their work is giving them nothing to do, and those steps are a person's: YOURS below.
 
 WORKHORSE = "workhorse"
-# (what it is, needs sudo, kept for this Mac only, domain, key). Each is off only when it reads 0.
+# (what it is, needs sudo, domain, key). Each is off only when it reads 0.
 PREFS = (
-    ("automatic downloads of updates", True, False, "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticDownload"),
-    ("automatic macOS updates", True, False, "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticallyInstallMacOSUpdates"),
-    ("automatic App Store updates", True, False, "/Library/Preferences/com.apple.commerce", "AutoUpdate"),
-    ("Siri", False, False, "com.apple.assistant.support", "Assistant Enabled"),
-    ("AirPlay Receiver", False, True, "com.apple.controlcenter", "AirplayRecieverEnabled"),  # Apple's spelling
+    ("automatic downloads of updates", True, "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticDownload"),
+    ("automatic macOS updates", True, "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticallyInstallMacOSUpdates"),
+    ("automatic App Store updates", True, "/Library/Preferences/com.apple.commerce", "AutoUpdate"),
+    ("Siri", False, "com.apple.assistant.support", "Assistant Enabled"),
 )
 POWER = ("powernap", "standby")
-AGENT_PLISTS = "/System/Library/LaunchAgents"
-# Helpers that start by themselves for the user who is logged in. Nothing Xcode, the simulator, Colima or Fleet uses.
-WORKHORSE_AGENTS = tuple("com.apple." + name for name in (
-    "photoanalysisd", "mediaanalysisd", "photolibraryd", "cloudphotod",  # Photos: its library, analysis and sync
-    "spotlightknowledged", "spotlightknowledged.importer", "textunderstandingd", "suggestd", "parsecd",  # search and
-    "knowledge-agent", "knowledgeconstructiond", "proactived", "duetexpertd",  # suggestions from what's on the Mac
-    "assistantd", "siriactionsd", "siriknowledged", "corespeechd",  # Siri
-    "intelligenceplatformd", "intelligenceflowd", "generativeexperiencesd",  # Apple Intelligence
-    "imagent", "sociallayerd",  # Messages
-    "newsd", "tipsd", "gamed",  # News, Tips, Game Center
-))
-ICLOUD = """offload: nothing can turn off iCloud's syncing for you. Staying signed in, on this Mac:
+YOURS = """offload: the rest is yours, as nothing can do it for you. Staying signed in to iCloud, on this Mac:
   1. System Settings > your name > iCloud: turn off Photos, iCloud Drive, Messages and every other app listed
   2. Messages > Settings > iMessage: sign out
   3. System Settings > Apple Intelligence & Siri: turn off Apple Intelligence
-  4. Quit Photos, then move its library out of ~/Pictures or delete it
+  4. System Settings > General > AirDrop & Handoff: turn off AirPlay Receiver
+  5. Quit Photos, then move its library out of ~/Pictures or delete it
 """
 
 
@@ -778,19 +769,15 @@ def workhorse_path(root):
 
 
 def pref_argv(pref, action, *more):
-    return ["/usr/bin/defaults"] + (["-currentHost"] if pref[2] else []) + [action, pref[3], pref[4]] + list(more)
+    return ["/usr/bin/defaults", action, pref[2], pref[3]] + list(more)
 
 
 def pref_id(pref):
-    return "%s %s" % (pref[3], pref[4])
+    return "%s %s" % (pref[2], pref[3])
 
 
 def photo_libraries():
     return sorted(glob.glob(os.path.expanduser("~/Pictures/*.photoslibrary")))
-
-
-def launchd_user():
-    return "gui/%d" % os.getuid()
 
 
 def workhorse_state(root):
@@ -803,12 +790,8 @@ def workhorse_state(root):
         if not (ok and value == "0"):
             prefs[pref_id(pref)] = value if ok else None
     power = output(["/usr/bin/pmset", "-g", "custom"], root, 15, keep=4000)[1]
-    disabled = output(["/bin/launchctl", "print-disabled", launchd_user()], root, 15, keep=100000)[1]
-    disabled = set(re.findall(r'"([^"]+)" => disabled', disabled))
     return {"spotlight": "Indexing enabled" in text, "prefs": prefs,
             "power": sorted(set(re.findall(r"(?m)^\s*(%s)\s+1\s*$" % "|".join(POWER), power))),
-            "agents": [a for a in WORKHORSE_AGENTS if a not in disabled
-                       and os.path.exists(os.path.join(AGENT_PLISTS, a + ".plist"))],
             "photos": bool(photo_libraries())}
 
 
@@ -817,18 +800,16 @@ def workhorse_left(state):
     names = {pref_id(p): p[0] for p in PREFS}
     mine = (["Spotlight indexing"] if state["spotlight"] else []) + [names[k] for k in state["prefs"]]
     mine += ["Power Nap or standby"] if state["power"] else []
-    if state["agents"]:
-        mine.append("%d background helper%s" % (len(state["agents"]), "s" if len(state["agents"]) > 1 else ""))
     return mine, (["a Photos library is in ~/Pictures"] if state["photos"] else [])
 
 
 def workhorse_row(root):
-    """The row for a Mac that was made a workhorse, or None for any other."""
+    """(the row for a Mac that was made a workhorse, whether the command would fix it), or None for any other."""
     if not os.path.isfile(workhorse_path(root)):
         return None, False
     mine, yours = workhorse_left(workhorse_state(root))
     if not mine and not yours:
-        return ["workhorse", "ready", "macOS's own background work is off"], False
+        return ["workhorse", "ready", "what macOS has a switch for is off"], False
     how = ["%s still on: setup --here --workhorse" % ", ".join(mine)] if mine else []
     return ["workhorse", "needs you", "; ".join(how + yours)], bool(mine)
 
@@ -837,7 +818,7 @@ def workhorse_apply(root, do, stdout):
     """Turns off what workhorse_state found, and records what it changed so that --workhorse-undo can put back
     exactly that. False if a step failed."""
     now, path = workhorse_state(root), workhorse_path(root)
-    mine = read_json(path) or {"spotlight": False, "prefs": {}, "power": [], "agents": []}
+    mine = read_json(path) or {"spotlight": False, "prefs": {}, "power": []}
 
     def save():
         os.makedirs(root, exist_ok=True)
@@ -861,21 +842,7 @@ def workhorse_apply(root, do, stdout):
             return False
         mine["power"] = sorted(set(mine["power"]) | set(now["power"]))
         save()
-    if now["agents"]:
-        stdout.write("offload: keeping %d background helpers from starting (launchctl disable), and stopping the "
-                     "ones macOS lets go of (bootout): %s\n" % (len(now["agents"]), " ".join(a[10:] for a in now["agents"])))
-        stdout.flush()
-        for agent in now["agents"]:
-            target = "%s/%s" % (launchd_user(), agent)
-            output(["/bin/launchctl", "disable", target], root, 15)
-            output(["/bin/launchctl", "bootout", target], root, 30)  # fails for one that isn't running, which is fine
-        refused = workhorse_state(root)["agents"]
-        mine["agents"] = sorted(set(mine["agents"]) | (set(now["agents"]) - set(refused)))
-        save()
-        if refused:
-            stdout.write("offload: macOS wouldn't disable: %s\n" % " ".join(a[10:] for a in refused))
-    stdout.write(ICLOUD)
-    stdout.write("offload: restart this Mac now. macOS keeps most of those helpers running until it does\n")
+    stdout.write(YOURS)
     return True
 
 
@@ -897,13 +864,8 @@ def workhorse_undo(root, do, stdout):
     if mine["power"] and not do("this Mac woke to do background work",
                                 ["/usr/bin/pmset", "-a"] + [x for name in mine["power"] for x in (name, "1")]):
         return False
-    if mine["agents"]:
-        stdout.write("offload: letting %d background helpers start again (launchctl enable): %s\n"
-                     % (len(mine["agents"]), " ".join(a[10:] for a in mine["agents"])))
-        for agent in mine["agents"]:
-            output(["/bin/launchctl", "enable", "%s/%s" % (launchd_user(), agent)], root, 15)
     os.unlink(path)
-    stdout.write("offload: this Mac is no longer checked as a workhorse. Restart it once, so that the helpers start\n")
+    stdout.write("offload: this Mac is no longer checked as a workhorse\n")
     return True
 
 
