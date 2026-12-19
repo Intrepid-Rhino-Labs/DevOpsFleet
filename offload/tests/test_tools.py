@@ -247,7 +247,7 @@ class Tools(unittest.TestCase):
                                "/usr/bin/sudo -- /usr/bin/xcodebuild -license accept",
                                "/usr/bin/sudo -- /usr/bin/xcodebuild -runFirstLaunch",
                                "/usr/bin/xcodebuild -downloadPlatform iOS",
-                               "/usr/bin/sudo -- /usr/bin/automationmodetool enable-automationmode-without-authentication"])
+                               "/usr/bin/automationmodetool enable-automationmode-without-authentication"])  # it refuses sudo
         self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup here ready"))
         for step in ran:
             self.assertLess(out.index(step), out.index("macos"))  # each is shown, before the report

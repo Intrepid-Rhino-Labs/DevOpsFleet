@@ -708,8 +708,9 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
                       ["/usr/bin/xcodebuild", "-downloadPlatform", "iOS"], sudo=False):
                 return 1
     if "--ui" in flags and "password" in ui_state(root)[1]:
+        # Not through sudo: the tool refuses to run as root, and asks for the password itself.
         if not do("on-screen tests ask for a password each time",
-                  ["/usr/bin/automationmodetool", "enable-automationmode-without-authentication"]):
+                  ["/usr/bin/automationmodetool", "enable-automationmode-without-authentication"], sudo=False):
             return 1
         stdout.write("offload: the first on-screen test may still ask to control this Mac. Only someone at its "
                      "screen can allow that\n")
