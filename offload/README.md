@@ -38,7 +38,8 @@ Pair the Macs on Fleet's dashboard first. Then, on the leader:
 offload setup
 ```
 
-It installs the pinned tools on each follower (Node, Go, uv and Python, Java 21, XcodeGen, Lima, Colima and Claude),
+It installs the pinned tools on each follower (Node, Go, uv and Python, Java 21, XcodeGen, Lima, Colima, a Docker
+client and Claude),
 all inside `~/offload/tools`, and then reports what else each one has. A row is `ready`, `installed`, `missing`
 (setup couldn't install it; the row says why) or `needs you`: something only a person at that Mac can do. Each
 follower gets a last line, and setup exits 0 only when every follower is `ready`:

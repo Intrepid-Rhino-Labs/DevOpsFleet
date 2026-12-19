@@ -46,6 +46,12 @@
                   "sha256": "3082737fe8a98afda11cba7d9a20b6e56fe80c6153464beda04bec630758770b"},
        "arm64": {"url": "https://github.com/abiosoft/colima/releases/download/v0.10.3/colima-Darwin-arm64",
                   "sha256": "980ad8bf61a4ca370243f4cb41401a61276dcd2c2502bee7b9b86f9250169f34"}}},
+    {"name": "docker", "version": "29.10.2", "strip": 1, "run": ["docker", "--version"], "expect": "29.10.2,",
+     "chips": {
+       "x86_64": {"url": "https://download.docker.com/mac/static/stable/x86_64/docker-29.10.2.tgz",
+                  "sha256": "9c6e016313cca6e838e902a8506e3da2aed0ebcbe0f1d40ca483e65e5523a14d"},
+       "arm64": {"url": "https://download.docker.com/mac/static/stable/aarch64/docker-29.10.2.tgz",
+                  "sha256": "d014808f55a299eb8f61c8c13c47fc673bf8092a92ff87c48b33dc975fe895f6"}}},
     {"name": "claude", "version": "2.1.333", "file": "claude", "run": ["claude", "--version"], "expect": "2.1.333",
      "chips": {
        "x86_64": {"url": "https://downloads.claude.ai/claude-code-releases/2.1.333/darwin-x64/claude",

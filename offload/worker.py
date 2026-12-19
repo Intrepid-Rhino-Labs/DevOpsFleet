@@ -733,6 +733,19 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
 # Where the docker command may be: Docker Desktop's, or Homebrew's on Apple silicon. It's only used as a client.
 DOCKERS = ("/usr/local/bin/docker", "/opt/homebrew/bin/docker")
 DOCKER = next((p for p in DOCKERS if os.path.exists(p)), DOCKERS[0])
+
+
+def pinned_dockers(root):
+    """The folders of the docker client setup installed, for a Mac with none of its own."""
+    return [os.path.dirname(p) for p in sorted(glob.glob(os.path.join(glob.escape(os.path.join(root, "tools")),
+                                                                    "docker-*", ".offload-tool.json")))]
+
+
+def docker_program(root):
+    """The Mac's own docker client if it has one, or else the pinned one."""
+    if os.path.exists(DOCKER):
+        return DOCKER
+    return next((os.path.join(d, "docker") for d in pinned_dockers(root)), DOCKER)
 DESKTOP_PLUGINS = "/Applications/Docker.app/Contents/Resources/cli-plugins"
 PROFILE = "offload"
 
@@ -750,7 +763,7 @@ def colima_env(root):
     # Short names: Lima's sockets are in these folders, and macOS limits socket paths to 104 characters.
     return {"COLIMA_HOME": os.path.join(root, "c"), "LIMA_HOME": os.path.join(root, "l"),
             "COLIMA_CACHE_HOME": os.path.join(root, "colima-cache"), "DOCKER_CONFIG": os.path.join(root, "d"),
-            "PATH": ":".join(found + system_path())}
+            "PATH": ":".join(found + system_path() + pinned_dockers(root))}
 
 
 def make_colima_folders(root):
@@ -766,7 +779,7 @@ def docker_socket(root):
 
 def docker(args, root, timeout=30):
     """Runs docker against offload's Colima only."""
-    return output([DOCKER, "--host", "unix://" + docker_socket(root)] + args, root, timeout, colima_env(root))
+    return output([docker_program(root), "--host", "unix://" + docker_socket(root)] + args, root, timeout, colima_env(root))
 
 
 def docker_ready(root):
@@ -804,6 +817,8 @@ def cant_start_colima(root):
         colima_program(root)
     except Refused as e:
         return str(e)
+    if not os.path.exists(docker_program(root)):
+        return "it has no docker command (offload setup)"
     return "Docker Desktop is running, and the two shouldn't run together" if desktop_running() else ""
 
 
@@ -863,7 +878,7 @@ def run_colima(program, args, root):
 
 def container_ids(root):
     """Every container, as {id: [name, state]}, or None if they can't be listed."""
-    code, text = run_helper([DOCKER, "--host", "unix://" + docker_socket(root), "ps", "-a", "--no-trunc", "--format",
+    code, text = run_helper([docker_program(root), "--host", "unix://" + docker_socket(root), "ps", "-a", "--no-trunc", "--format",
                              "{{.ID}} {{.State}} {{.Names}}"], dict(tool_env(root), **colima_env(root)), 30,
                             errors=False)
     try:
@@ -1416,7 +1431,7 @@ def job_env(d, node, root, docker_job=False):
     java = java_home(root)
     if java:
         path.append(os.path.join(java, "bin"))  # a Mac with no Java of its own has only a stub in /usr/bin
-    path += system_path()
+    path += system_path() + pinned_dockers(root)  # after the Mac's own docker, if it has one
     result = dict(tool_env(root), PATH=":".join(path), TMPDIR=tmp, CI="1", GRADLE_OPTS="-Dorg.gradle.daemon=false",
                   AWS_EC2_METADATA_DISABLED="true",
                   # Never Docker Desktop, or the sign-ins in ~/.docker. Without --needs docker, there's no Docker.

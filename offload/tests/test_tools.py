@@ -333,7 +333,7 @@ class Tools(unittest.TestCase):
                     hashes.append(t["sha256"])
         self.assertEqual(len(hashes), len(set(hashes)))
         self.assertEqual({t["name"] for t in tools["archives"]},
-                         {"node", "go", "uv", "java", "xcodegen", "lima", "colima", "claude"})
+                         {"node", "go", "uv", "java", "xcodegen", "lima", "colima", "docker", "claude"})
 
     def test_the_real_chip_is_used_and_a_missing_build_is_refused(self):
         for answer, name in (((True, "1"), "arm64"), ((True, "0"), "x86_64"), ((False, "unknown oid"), "x86_64")):
@@ -361,11 +361,32 @@ class Docker(unittest.TestCase):
             self.ran.append(args[0])
             self.ready = args[0] == "start"
 
-        for patch in (mock.patch.object(w, "run_colima", run), mock.patch.object(w, "docker_ready", lambda r: self.ready),
+        # Whether this Mac has a docker client of its own must not matter.
+        for patch in (mock.patch.object(w, "DOCKER", "/bin/sh"),
+                      mock.patch.object(w, "run_colima", run), mock.patch.object(w, "docker_ready", lambda r: self.ready),
                       mock.patch.object(w, "docker", lambda *a: (self.ready, "info")),
                       mock.patch.object(w, "desktop_running", lambda: self.desktop)):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def test_a_mac_without_docker_uses_the_pinned_client_and_one_with_it_keeps_its_own(self):
+        d = os.path.join(self.root, "tools", "docker-29.10.2")
+        with mock.patch.object(w, "DOCKER", os.path.join(self.root, "none", "docker")):
+            self.assertEqual(w.cant_start_colima(self.root), "it has no docker command (offload setup)")
+            with self.assertRaisesRegex(w.Refused, "no docker command"):
+                w.control_docker("start", self.root)
+            os.mkdir(d)
+            w.write_json(os.path.join(d, ".offload-tool.json"), {"sha256": "x"})
+            with open(os.path.join(d, "docker"), "w"):
+                pass
+            self.assertEqual(w.docker_program(self.root), os.path.join(d, "docker"))
+            self.assertEqual(w.cant_start_colima(self.root), "")
+        self.assertEqual(w.colima_env(self.root)["PATH"].split(":")[-1], d)  # Colima looks for docker on its PATH
+        own = os.path.join(self.root, "docker")
+        with open(own, "w"):
+            pass
+        with mock.patch.object(w, "DOCKER", own):
+            self.assertEqual(w.docker_program(self.root), own)
 
     def test_start_stop_and_status(self):
         self.assertFalse(w.control_docker("status", self.root)["running"])

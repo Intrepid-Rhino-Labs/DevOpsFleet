@@ -34,6 +34,7 @@ if desktop is not None:  # a Colima that starts by making a file, beside a Docke
             f.write("%%s %%s\\n" %% (args[0], w.lock_busy(os.path.join(r, "docker.lock"))))
         open(os.path.join(r, "colima-up"), "w").close()
     w.run_colima = run_colima
+    w.DOCKER = "/bin/sh"  # whether this Mac has a docker client must not matter
     w.docker_ready = lambda r: os.path.exists(os.path.join(r, "colima-up"))
     w.desktop_running = lambda: desktop
     w.container_ids = lambda r: {}
@@ -201,7 +202,7 @@ class Jobs(unittest.TestCase):
                 pass
         ran, desktop = os.path.join(self.root, "colima-ran"), [True]
         with mock.patch.object(w, "docker_ready", lambda root: os.path.exists(os.path.join(root, "colima-up"))), \
-                mock.patch.object(w, "desktop_running", lambda: desktop[0]):
+                mock.patch.object(w, "desktop_running", lambda: desktop[0]), mock.patch.object(w, "DOCKER", "/bin/sh"):
             self.assertEqual(w.refusals(OK, ["docker"], LIMITS, self.root),
                              ["Docker Desktop is running, and the two shouldn't run together"])
             r = self.start("true", needs=["docker"], settings={"FAKE_COLIMA": True})
