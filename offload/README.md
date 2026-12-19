@@ -56,7 +56,7 @@ A follower that `needs you` still takes every job that doesn't ask for those thi
 setup prints one command to run in a terminal on that Mac:
 
 ```
-/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here [--ios] [--ui]
+/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here [--ios] [--ui] [--workhorse]
 ```
 
 It shows each step before running it, runs only the ones that Mac still needs, and `sudo` asks for the password
@@ -71,9 +71,31 @@ there. Then it prints the same report.
 | `docker (colima)` | Docker Desktop is running, so Colima can't start | Quit Docker Desktop there |
 | `disk` | Under 20 GB free, so jobs are refused | Free some space |
 | `jq` | macOS is older than 15 | Update macOS |
+| `workhorse` | Something `--workhorse` turned off is on again, or a Photos library is there | `setup --here --workhorse` (see below) |
 
 The `ui` row checks what on-screen tests are believed to need. The first one on a Mac may still ask, on its screen,
 to control the computer.
+
+**A Mac that only does offload's work.** A follower that is nobody's own Mac shouldn't index files, analyse
+photos, run Siri or update itself between jobs. Add `--workhorse` to the command above, on that Mac, and it:
+
+- turns off Spotlight indexing, Power Nap and standby
+- stops macOS and App Store updates from downloading or installing themselves (it still checks for them, and
+  security data still updates)
+- turns off Siri and AirPlay Receiver
+- stops a fixed list of background helpers and keeps them from starting: Photos' library, analysis and sync,
+  search suggestions, Siri and Apple Intelligence, Messages, News, Tips and Game Center
+
+Apple supports the switches but not stopping its helpers, so setup reads back what macOS did and names any helper
+it refused. An update of macOS can turn some back on; then the `workhorse` row says `needs you`. Only a Mac where
+`--workhorse` was run has that row. Restart the Mac once afterwards.
+
+What it can't do: remove the apps that come with macOS (they are on a sealed system volume), or turn off iCloud.
+It prints the steps for iCloud, which are yours: in System Settings turn off every app under iCloud, sign out in
+Messages, turn off Apple Intelligence, and move the Photos library out of `~/Pictures`. It doesn't make an iOS
+simulator start any lighter either: that load is the simulator's own.
+
+`setup --here --workhorse-undo` puts back what `--workhorse` changed on that Mac, and nothing that was already off.
 
 **Versions.** `--needs xcode` takes any Xcode. Followers can have different ones, so `check` shows each follower's
 Xcode and macOS versions when a job needs Xcode, and `--needs xcode-27` takes only that major version.

@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import io
 import json
@@ -269,6 +270,167 @@ class Tools(unittest.TestCase):
         self.assertIn("claude setup-token", out)  # no token here either
         for bad in (["--force"], ["--ui", "--ui"], ["x"]):
             self.assertEqual(self.here(bad, {})[:2], (2, []))
+
+    def horse(self, flags, mac):
+        """Runs setup --here with these flags on a Mac whose Xcode is ready and whose background work is as mac
+        says: {"spotlight", "prefs" (what each reads), "power", "disabled", "refuses", "photos", "fails"}."""
+        ran, out = [], io.StringIO()
+        mac.setdefault("prefs", {}), mac.setdefault("power", {}), mac.setdefault("disabled", set())
+        agents = os.path.join(self.root, "agents")
+        os.makedirs(agents, exist_ok=True)
+        for a in w.WORKHORSE_AGENTS[:-1]:  # the last one is from a macOS this Mac doesn't have
+            open(os.path.join(agents, a + ".plist"), "w").close()
+
+        def change(argv):
+            argv = [a for a in argv if a != "-currentHost"]
+            if argv[0].endswith("mdutil"):
+                mac["spotlight"] = argv[-1] == "on"
+            elif argv[0].endswith("defaults") and argv[1] == "write":
+                mac["prefs"][argv[3]] = "1" if argv[-1] == "true" else "0"
+            elif argv[0].endswith("defaults"):
+                del mac["prefs"][argv[3]]
+            elif argv[0].endswith("pmset"):
+                mac["power"].update(dict(zip(argv[2::2], argv[3::2])))
+            elif argv[1] in ("disable", "enable") and argv[2].split("/")[-1] not in mac.get("refuses", ()):
+                (mac["disabled"].add if argv[1] == "disable" else mac["disabled"].discard)(argv[2].split("/")[-1])
+
+        def run(command):
+            ran.append(" ".join(command))
+            if any(f in ran[-1] for f in mac.get("fails", ())):
+                return 1
+            change(command[2:] if command[0] == "/usr/bin/sudo" else command)
+            return 0
+
+        def output(argv, *a, **k):
+            full, argv = argv, [x for x in argv if x != "-currentHost"]
+            if argv[0] == "/usr/bin/mdutil":
+                return True, "/:\n\tIndexing %s." % ("enabled" if mac.get("spotlight") else "disabled")
+            if argv[0] == "/usr/bin/defaults":
+                value = mac["prefs"].get(argv[3])
+                return value is not None, value or "The domain/default pair does not exist"
+            if argv[0] == "/usr/bin/pmset":
+                return True, "AC Power:\n" + "\n".join(" %-20s %s" % kv for kv in dict(mac["power"], sleep="1").items())
+            if argv[:2] == ["/bin/launchctl", "print-disabled"]:
+                return True, "".join('\t"%s" => disabled\n' % a for a in mac["disabled"]) + '\t"x.fleet" => enabled\n'
+            if argv[0] == "/bin/launchctl":
+                ran.append(" ".join(full))
+                change(argv)
+                return argv[1] != "bootout", ""
+            if argv[0] == "/usr/bin/xcode-select":
+                return True, w.XCODE_DEV
+            if argv[0] == "/usr/bin/xcodebuild":
+                return True, "Xcode 27.3\nBuild version 27C47"
+            if argv[0] == "/usr/bin/automationmodetool":
+                return True, "This device DOES NOT REQUIRE user authentication"
+            return True, os.path.basename(os.path.expanduser("~")) if argv[0] == "/usr/bin/stat" else "27.3"
+
+        isdir = os.path.isdir
+        open(w.token_path(self.root), "w").close()
+        with mock.patch.object(w, "output", output), mock.patch.object(w, "desktop_running", lambda: False), \
+                mock.patch.object(w, "docker_ready", lambda root: False), mock.patch.object(w, "AGENT_PLISTS", agents), \
+                mock.patch.object(w, "tool_ready", lambda need, root: True), \
+                mock.patch.object(w, "photo_libraries", lambda: ["x"] if mac.get("photos") else []), \
+                mock.patch.object(w.os.path, "isdir", lambda p: True if p == w.XCODE_DEV else isdir(p)):
+            code = w.setup_here(["setup", "--here"] + flags, out, self.root, run, True) if flags is not None else None
+            rows = {r[0]: r[1:] for r in w.system_rows(self.root)}
+        return code, ran, out.getvalue(), rows
+
+    PERSONAL = {"spotlight": True, "power": {"powernap": "1", "standby": "1"},
+                "prefs": {"AutomaticDownload": "1", "AutomaticallyInstallMacOSUpdates": "1", "Assistant Enabled": "1"}}
+
+    def personal(self, **more):
+        return dict(copy.deepcopy(self.PERSONAL), **more)
+
+    def test_a_mac_is_only_checked_as_a_workhorse_once_it_was_made_one(self):
+        code, ran, out, rows = self.horse(None, self.personal())
+        self.assertNotIn("workhorse", rows)
+        self.assertNotIn("on that mac", rows)
+        code, ran, out, rows = self.horse([], self.personal())  # setup --here for something else changes none of it
+        self.assertEqual((code, ran), (0, []))
+        self.assertNotIn("workhorse", rows)
+
+    def test_workhorse_turns_off_what_is_on_shows_each_step_and_says_what_is_left_to_a_person(self):
+        mac = self.personal()
+        code, ran, out, rows = self.horse(["--workhorse"], mac)
+        user, n = "gui/%d/" % os.getuid(), len(w.WORKHORSE_AGENTS) - 1
+        update = "/Library/Preferences/com.apple.SoftwareUpdate"
+        self.assertEqual(ran[:8], [
+            "/usr/bin/sudo -- /usr/bin/mdutil -a -i off",
+            "/usr/bin/sudo -- /usr/bin/defaults write %s AutomaticDownload -bool false" % update,
+            "/usr/bin/sudo -- /usr/bin/defaults write %s AutomaticallyInstallMacOSUpdates -bool false" % update,
+            "/usr/bin/sudo -- /usr/bin/defaults write /Library/Preferences/com.apple.commerce AutoUpdate -bool false",
+            "/usr/bin/defaults write com.apple.assistant.support Assistant Enabled -bool false",  # the user's own
+            "/usr/bin/defaults -currentHost write com.apple.controlcenter AirplayRecieverEnabled -bool false",
+            "/usr/bin/sudo -- /usr/bin/pmset -a powernap 0 standby 0",
+            "/bin/launchctl disable %scom.apple.photoanalysisd" % user])
+        self.assertEqual(ran[8], "/bin/launchctl bootout %scom.apple.photoanalysisd" % user)
+        self.assertEqual(len(ran), 7 + 2 * n)  # nothing for a helper this macOS doesn't have
+        self.assertEqual(mac["disabled"], set(w.WORKHORSE_AGENTS[:-1]))
+        for step in ran[:7]:
+            self.assertLess(out.index(step), out.index("macos"))
+        self.assertIn("stopping %d background helpers" % n, out)
+        self.assertIn("turn off Photos, iCloud Drive, Messages", out)  # what nothing can do for them
+        self.assertIn("restart this Mac once", out)
+        self.assertEqual(rows["workhorse"], ["ready", "macOS's own background work is off"])
+        self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup here ready"))
+        self.assertEqual(self.horse(["--workhorse"], mac)[:2], (0, []))  # nothing is done twice
+
+    def test_workhorse_reports_what_macos_refused_or_put_back(self):
+        refuses = ("com.apple.photolibraryd", "com.apple.imagent")
+        mac = self.personal(refuses=refuses, photos=True)
+        code, ran, out, rows = self.horse(["--workhorse"], mac)
+        self.assertIn("macOS wouldn't disable: photolibraryd imagent", out)
+        self.assertEqual(rows["workhorse"], ["needs you", "2 background helpers still on: setup --here --workhorse; "
+                                             "a Photos library is in ~/Pictures"])
+        self.assertEqual(rows["on that mac"], ["needs you", w.HERE + " --workhorse"])
+        self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup here needs-you"))
+        mac.update(refuses=(), photos=False, spotlight=True)  # as after an update of macOS
+        mac["prefs"]["AutomaticallyInstallMacOSUpdates"] = "1"
+        mac["power"]["powernap"] = "1"
+        rows = self.horse(None, mac)[3]
+        self.assertEqual(rows["workhorse"], ["needs you", "Spotlight indexing, automatic macOS updates, Power Nap or "
+                                             "standby, 2 background helpers still on: setup --here --workhorse"])
+        mac = self.personal(photos=True)
+        rows = self.horse(["--workhorse"], mac)[3]
+        self.assertEqual(rows["workhorse"], ["needs you", "a Photos library is in ~/Pictures"])
+        self.assertNotIn("on that mac", rows)  # the command has nothing left to do
+
+    def test_workhorse_stops_at_a_failed_step_and_is_still_checked(self):
+        mac = self.personal(fails=["pmset"])
+        code, ran, out, rows = self.horse(["--workhorse"], mac)
+        self.assertEqual((code, ran[-1]), (1, "/usr/bin/sudo -- /usr/bin/pmset -a powernap 0 standby 0"))
+        self.assertEqual(mac["disabled"], set())
+        self.assertEqual(rows["workhorse"][0], "needs you")
+        self.assertIn("Power Nap or standby", rows["workhorse"][1])
+
+    def test_workhorse_undo_puts_back_only_what_it_changed(self):
+        mac = self.personal(spotlight=False)  # turned off by hand before
+        mac["prefs"]["AutoUpdate"] = "0"
+        mac["power"]["standby"] = "0"
+        mac["disabled"] = {"com.apple.newsd", "com.apple.other"}
+        self.horse(["--workhorse"], mac)
+        code, ran, out, rows = self.horse(["--workhorse-undo"], mac)
+        update = "/Library/Preferences/com.apple.SoftwareUpdate"
+        self.assertEqual(ran[:5], [
+            "/usr/bin/sudo -- /usr/bin/defaults write %s AutomaticDownload -bool true" % update,
+            "/usr/bin/sudo -- /usr/bin/defaults write %s AutomaticallyInstallMacOSUpdates -bool true" % update,
+            "/usr/bin/defaults write com.apple.assistant.support Assistant Enabled -bool true",
+            "/usr/bin/defaults -currentHost delete com.apple.controlcenter AirplayRecieverEnabled",  # it was never set
+            "/usr/bin/sudo -- /usr/bin/pmset -a powernap 1"])
+        self.assertEqual(mac["disabled"], {"com.apple.newsd", "com.apple.other"})
+        self.assertEqual((mac["spotlight"], mac["prefs"]["AutoUpdate"], mac["power"]["standby"]), (False, "0", "0"))
+        self.assertNotIn("AirplayRecieverEnabled", mac["prefs"])
+        self.assertNotIn("workhorse", rows)
+        self.assertFalse(os.path.exists(w.workhorse_path(self.root)))
+        code, ran, out, rows = self.horse(["--workhorse-undo"], mac)
+        self.assertEqual((code, ran), (0, []))
+        self.assertIn("wasn't made a workhorse", out)
+
+    def test_workhorse_flags(self):
+        for bad in (["--workhorse", "--workhorse-undo"], ["--workhorse", "--workhorse"], ["--horse"]):
+            code, ran, out, rows = self.horse(bad, self.personal())
+            self.assertEqual((code, ran), (2, []))
+            self.assertNotIn("workhorse", rows)
 
     def test_xcode_and_ios_are_checked_by_running_them(self):
         xcode, listed = (True, "Xcode 26.3\nBuild version 17C529"), "== Runtimes ==\n"
