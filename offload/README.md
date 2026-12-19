@@ -13,8 +13,8 @@ offload agent --cwd DIR --prompt-file F   run Claude there on the copy; brings b
 offload status|logs|fetch|cancel ID   finds the job's follower by its id ([--on NAME] if it can't)
 offload quiet add|list|clear   this Mac's quiet periods
 offload sync-instructions      copy CLAUDE.md and other instruction files, to every follower or --on NAME
-offload setup [--check]        install or check the pinned tools, on every follower or --on NAME
-offload docker start|stop|status [--on NAME]  offload's own Colima there, for jobs with --needs docker
+offload setup [--check]        install the pinned tools and say what else a follower needs, on every one or --on NAME
+offload docker start|stop|status [--on NAME]  offload's own Colima there; a job with --needs docker starts it itself
 offload release ID             say how to unblock what a job used, on the other Mac itself
 ```
 
@@ -29,6 +29,53 @@ command (`~/.local/bin`) and the Claude skill (`~/.claude/skills`) to it. Switch
 what's installed. Run it again after committing a change. Old versions are kept, so commands that are already running
 aren't affected. It connects only through a pair set up on Fleet's dashboard, which writes its key, `hosts` and
 `known_hosts`. It never uses Fleet's admin key or relay login.
+
+## Getting a follower ready
+
+Pair the Macs on Fleet's dashboard first. Then, on the leader:
+
+```
+offload setup
+```
+
+It installs the pinned tools on each follower (Node, Go, uv and Python, Java 21, XcodeGen, Lima, Colima and Claude),
+all inside `~/offload/tools`, and then reports what else each one has. A row is `ready`, `installed`, `missing`
+(setup couldn't install it; the row says why) or `needs you`: something only a person at that Mac can do. Each
+follower gets a last line, and setup exits 0 only when every follower is `ready`:
+
+```
+offload: setup NAME ready
+offload: setup NAME needs-you xcode,claude-token
+offload: setup NAME missing java-21.0.13.1
+```
+
+A follower that `needs you` still takes every job that doesn't ask for those things with `--needs`.
+
+**What needs you.** Offload never asks for a password over the pair's connection. For the steps that need one,
+setup prints one command to run in a terminal on that Mac:
+
+```
+/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here [--ios] [--ui]
+```
+
+It shows each step before running it, runs only the ones that Mac still needs, and `sudo` asks for the password
+there. Then it prints the same report.
+
+| Row | What `needs you` means | What to do |
+| --- | --- | --- |
+| `xcode` | Xcode isn't installed, selected, licensed or first-launched | Install Xcode from the App Store, then `setup --here` |
+| `ios` | Xcode's iOS platform isn't downloaded | `setup --here --ios` (a large download) |
+| `ui` | On-screen tests would ask for a password, or nobody is logged in at the screen | `setup --here --ui`, and stay logged in there |
+| `claude token` | `offload agent` can't sign in | See "Remote agents" below |
+| `docker (colima)` | Docker Desktop is running, so Colima can't start | Quit Docker Desktop there |
+| `disk` | Under 20 GB free, so jobs are refused | Free some space |
+| `jq` | macOS is older than 15 | Update macOS |
+
+The `ui` row checks what on-screen tests are believed to need. The first one on a Mac may still ask, on its screen,
+to control the computer.
+
+**Versions.** `--needs xcode` takes any Xcode. Followers can have different ones, so `check` shows each follower's
+Xcode and macOS versions when a job needs Xcode, and `--needs xcode-27` takes only that major version.
 
 ## How it works
 
@@ -126,7 +173,9 @@ was made, not that the patch is right.
 - **Docker access gives a job control of Colima's VM** and `~/offload/work`, the only folder shared with it. Cancelling
   a job doesn't stop its containers. Any that could still be changing files keep the job `running` and locked, and
   stopped ones are only reported. Offload never stops or removes them. Colima's files are in `~/offload`
-  (`c`, `l`, `d` and `colima-cache`), and it doesn't start by itself after a restart.
+  (`c`, `l`, `d` and `colima-cache`). It doesn't start by itself after a restart: the next job with `--needs docker`
+  starts it, which takes a few minutes the first time, while its VM image downloads. It then stays up, using memory,
+  until `offload docker stop` or a restart.
 - **Containers' published ports are open on all of the other Mac's network connections** unless its firewall blocks
   them, so other devices on its network may reach them while they run.
 - gertrude's full server suite fails there, because its SNS test certificate and key are left out of the copy. Run it

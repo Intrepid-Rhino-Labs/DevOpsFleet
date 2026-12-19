@@ -11,8 +11,9 @@ room. Followers may be slower than this Mac. The point is to keep load off this 
 ## 1. Ask where it should run
 
 Run this right before each heavy command. Add `--needs` for tools it uses: `node`, `go`, `uv`, `python`, `java`,
-`xcode`, `ios`, `jq` or `docker`. For iOS builds, simulator builds included, use `ios`: `xcode` alone doesn't cover
-them.
+`xcodegen`, `xcode`, `ios`, `ui`, `jq` or `docker`. For iOS builds, simulator builds included, use `ios`: `xcode`
+alone doesn't cover them. For tests that drive the screen (XCUITest), add `ui`. Followers can have different Xcode
+versions: `check` shows each one's, and `xcode-27` takes only that major version. Say which Xcode a result came from.
 
 ```
 offload check --needs node
@@ -135,8 +136,12 @@ it as `none`. Tell the user, and don't delete the file.
   by someone who has checked it:** `offload release ID` only prints how. Never try to release one, and don't work around it.
 - **If a job says `containers left over`, those have stopped. Tell the user.** Remove one only if your job made it, by its exact id, with
   another `--needs docker` job. Never prune.
-- If `check` says its Colima isn't running, tell the user. Only run `offload docker start --on NAME` or `stop` if the user asks.
-  Colima won't start while Docker Desktop is running there, and nobody should open Docker Desktop while Colima runs.
-- `offload setup` installs tools on every follower (`--on NAME` for one). Run it only if the user asks.
+- A Docker job starts the follower's Colima itself when it's stopped, which can take a few minutes the first time.
+  Only run `offload docker start --on NAME` or `stop` if the user asks. Colima won't start while Docker Desktop is
+  running there (the job is refused and says so: tell the user), and nobody should open Docker Desktop while Colima runs.
+- `offload setup` installs tools on every follower (`--on NAME` for one) and reports what else each needs. Run it only
+  if the user asks; `offload setup --check` only reports, and is fine to run when a job is refused for a missing tool.
+  Its last line for each follower is `offload: setup NAME ready`, `needs-you …` or `missing …`. `needs-you` is for the
+  user: give them the row's text and the command setup printed to run on that Mac. Never run that command yourself.
 - If an instruction file blocks a job, such as one edited on a follower, tell the user which follower and which file it is. Don't
   overwrite or remove it.
