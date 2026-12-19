@@ -31,6 +31,8 @@ type Server struct {
 	Update  func() any // the "update" part of /status: a newer Fleet waiting to start, the last install; nil leaves it out
 	// OffloadStale is the "offload_stale" part of /status: this Mac's offload is from an earlier Fleet.
 	OffloadStale func() bool
+	// OffloadOther is the "offload_other" part: this Mac's offload isn't one Fleet installed.
+	OffloadOther func() bool
 	// OffloadJobs is the "offload_jobs" part of /status: the jobs this Mac runs for its leader.
 	OffloadJobs func() any
 	// Jobs answers /jobs: the offload jobs running here and those that ended in the last 7 days. nil: not found.
@@ -136,6 +138,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if s.OffloadStale != nil {
 				body["offload_stale"] = s.OffloadStale()
+			}
+			if s.OffloadOther != nil {
+				body["offload_other"] = s.OffloadOther()
 			}
 			if s.Update != nil {
 				body["update"] = s.Update()

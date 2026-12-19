@@ -1547,3 +1547,123 @@ func TestEveryStepTheAgentCanPlanIsOneAPlanMayHave(t *testing.T) {
 		}
 	}
 }
+
+// ---- Updates the relay starts by itself ----
+
+func autoStep(name string, input ...string) map[string]any {
+	in := map[string]any{}
+	for i := 0; i < len(input); i += 2 {
+		in[input[i]] = input[i+1]
+	}
+	return map[string]any{"step": name, "input": in, "why": "because"}
+}
+
+// autoPlan sends m's plan as an update's is: Fleet's steps alone, with no notes from Claude.
+func (f *fx) autoPlan(pid, m string, steps ...any) string {
+	f.t.Helper()
+	run, text := f.runOf(pid).ID, planOf(steps, "")
+	d := Digest("plan", run, m, "", text)
+	return f.do(func(s *Setup) any { return s.SubmitPlan(m, run, tBoot[m], text, d) }).(string)
+}
+
+func (f *fx) autoStart(pid, versions string) bool {
+	f.t.Helper()
+	return f.do(func(s *Setup) any { return s.AutoStart(pid, versions) }).(bool)
+}
+
+func (f *fx) candidates() []string {
+	f.t.Helper()
+	ids := []string{}
+	for _, p := range f.do(func(s *Setup) any { return s.AutoCandidates() }).([]*Pair) {
+		ids = append(ids, p.ID)
+	}
+	return ids
+}
+
+func TestTheRelayUpdatesAPairByItselfAndApprovesOnlyWhatAnUpdateNeeds(t *testing.T) {
+	f := newFx(t)
+	pid := f.toReady()
+	eq(t, f.candidates(), []string{pid})
+	eq(t, f.autoStart(pid, "0.2.31/0.2.31"), true)
+	run := f.runOf(pid)
+	eq(t, []any{run.Kind, run.Auto, val(run.By)}, []any{"update", true, AutoBy})
+	f.join(pid)
+	eq(t, f.mustTask("lead", tBoot["lead"]).Auto, true)
+	eq(t, f.autoPlan(pid, "lead", autoStep("install_offload", "tree", "x", "replaces", "y"), autoStep("offload", "command", "offload setup")), "approved")
+	eq(t, f.autoPlan(pid, "follow", autoStep("update_entry", "path", "~/offload/entry.py")), "approved")
+	if !anyEvent(f.log, func(e map[string]any) bool { return e["what"] == "plan-approved" && e["by"] == AutoBy }) {
+		t.Fatal("the log doesn't say the relay approved it")
+	}
+	// What its steps ask as they run is approved the same way, and nothing else is.
+	rid := strings.Repeat("a", 16)
+	d := f.ask(pid, "lead", rid, "action", with(action("x"), "tool", "fleet:install_offload"))
+	eq(t, f.take(pid, d, "lead", rid), "approved")
+	f.reportAll(pid, "lead", "follow")
+	eq(t, f.runOf(pid).State, "ready")
+	eq(t, len(f.access()), 1)
+}
+
+func TestTheRelayLeavesAnythingMoreThanAnUpdateToAPerson(t *testing.T) {
+	for what, steps := range map[string][]any{
+		"an offload Fleet didn't install": {autoStep("install_offload", "tree", "x", "not_fleets", "yes")},
+		"a step of another kind":          {autoStep("update_pair_key", "x", "y")},
+	} {
+		f := newFx(t)
+		pid := f.toReady()
+		f.autoStart(pid, "1/1")
+		f.join(pid)
+		eq(t, f.autoPlan(pid, "lead", steps...), "denied", what)
+		run := f.runOf(pid)
+		eq(t, run.State, "failed", what)
+		contains(t, run.Why, "use Update offload")
+		eq(t, len(f.access()), 1, what) // the pair still works
+	}
+	f := newFx(t)
+	pid := f.toReady()
+	f.autoStart(pid, "1/1")
+	f.join(pid)
+	f.autoPlan(pid, "lead")
+	f.autoPlan(pid, "follow")
+	rid := strings.Repeat("a", 16)
+	run, text := f.runOf(pid).ID, textOf(action("rm -rf x"))
+	got := f.do(func(s *Setup) any {
+		return s.Request("lead", run, tBoot["lead"], rid, "action", text, Digest("action", run, "lead", rid, text))
+	})
+	eq(t, []any{got, f.runOf(pid).State}, []any{"denied", "failed"})
+	// A person's update of the same pair is read and approved by a person, as before.
+	f.do(updateFn(pid, nil))
+	f.join(pid)
+	eq(t, f.runOf(pid).Auto, false)
+	eq(t, f.autoPlan(pid, "lead", autoStep("install_offload", "tree", "x", "not_fleets", "yes")), "pending")
+}
+
+func TestTheRelayTriesOnceForEachFleetVersionAndOnlyWhenThePairIsFree(t *testing.T) {
+	f := newFx(t)
+	pid := f.toReady()
+	eq(t, f.autoStart(pid, ""), false) // a Mac's version isn't known
+	eq(t, f.autoStart(pid, "1/1"), true)
+	eq(t, f.candidates(), []string{}) // its run is going
+	eq(t, f.autoStart(pid, "2/1"), false)
+	f.join(pid)
+	f.report(pid, "lead", "failed", "offload setup failed")
+	eq(t, f.candidates(), []string{pid})
+	eq(t, f.autoStart(pid, "1/1"), false) // it failed for these, so a person takes it from here
+	eq(t, f.runOf(pid).State, "failed")
+	eq(t, f.autoStart(pid, "2/1"), true) // a Mac's Fleet was updated
+	f.cancel(pid)
+
+	// Turned off, nothing starts; what was tried is kept for when it's turned on again.
+	f.do(func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", false) })
+	eq(t, []any{f.pair(pid).AutoOn(), f.candidates(), f.autoStart(pid, "3/1")}, []any{false, []string{}, false})
+	f.refused(400, func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", "yes") })
+	f.do(func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", true) })
+	eq(t, []any{f.autoStart(pid, "2/1"), f.autoStart(pid, "3/1")}, []any{false, true})
+	f.cancel(pid)
+
+	// Not set up, or removed: never.
+	other := f.create("lead", "other")
+	eq(t, f.autoStart(other, "1/1"), false)
+	f.do(removeFn(pid))
+	eq(t, f.autoStart(pid, "9/9"), false)
+	eq(t, f.autoStart(strings.Repeat("f", 16), "1/1"), false)
+}

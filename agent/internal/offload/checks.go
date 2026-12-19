@@ -32,6 +32,19 @@ var pastEntrySHAs = []string{
 	"0bbf45eca545c9966318aa012a99205a4b191d55068b953e68ec57d229dd2093",
 }
 
+// pastOffloadTrees are offload trees that Fleets bundled before Fleet kept a record of what it installs
+// (installedByFleet). The list is complete as it is: a newer Fleet's tree is in that Mac's record instead.
+var pastOffloadTrees = []string{
+	"4bb0282b14b231fe5336407f089c84511e546082",
+	"5a0eb9ceffce923e63fe60a88c03545dd4a6bb18",
+	"66101d05398a71a726d5a97dacb06f08c3d403ec",
+	"857db9356f5a7602a004e7787d6edf7fd52501b0",
+	"9948996fe7b1d38f79b515bad0de818c8253c5d9",
+	"a998e13f152a150f8f4cef8130ac625c804fb0ed",
+	"c0e9230a46ea6bfca42832ca258d6b8284fcdc46",
+	"d22fc38eba53fe28fcfcf7171a6ad3979a38fafc",
+}
+
 // RelayLogin is the relay login pairs use. It has no shell and opens only its pair's follower port.
 const RelayLogin = "offload"
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -291,6 +292,70 @@ func (s *Server) refreshOffload() {
 	if _, err := updateOffload(s, func(st *offloadrules.Setup) []string { return st.Reconcile(tunnel) }); err != nil {
 		s.logf("offload: refresh: %v", err)
 	}
+	s.autoUpdateOffload(ms)
+}
+
+// autoUpdateOffload starts an update, with nobody asking, of each pair that allows it and has a Mac whose offload
+// is from an earlier Fleet. Both Macs must say what their offload is: a Fleet too old to tell one it installed
+// from one it didn't is left to a person.
+func (s *Server) autoUpdateOffload(ms []*machines.Machine) {
+	type pair struct{ id, leader, follower string }
+	pairs, err := updateOffload(s, func(st *offloadrules.Setup) []pair {
+		var out []pair
+		for _, p := range st.AutoCandidates() {
+			out = append(out, pair{p.ID, p.Leader, p.Follower})
+		}
+		return out
+	})
+	if err != nil || len(pairs) == 0 {
+		return
+	}
+	byID := map[string]*machines.Machine{}
+	for _, m := range ms {
+		byID[m.ID] = m
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	status := map[string]map[string]any{}
+	read := func(id string) map[string]any {
+		if st, done := status[id]; done {
+			return st
+		}
+		var st map[string]any
+		if m := byID[id]; m != nil && s.Gateway.Online(m.Ports().Web) {
+			st = s.agentGet(ctx, m, "status")
+		}
+		status[id] = st
+		return st
+	}
+	for _, p := range pairs {
+		versions := autoVersions(read(p.leader), read(p.follower))
+		if versions == "" {
+			continue
+		}
+		started, err := updateOffload(s, func(st *offloadrules.Setup) bool { return st.AutoStart(p.id, versions) })
+		if err != nil {
+			s.logf("offload: auto update of %s: %v", p.id, err)
+		} else if started {
+			s.logf("offload: started an update of %s by itself (Fleet %s)", p.id, versions)
+		}
+	}
+}
+
+// autoVersions is the two Macs' Fleet versions, as "leader/follower", when their statuses call for an update the
+// relay may start by itself: one has an earlier Fleet's offload, and both say whether theirs is Fleet's at all.
+// "" otherwise.
+func autoVersions(leader, follower map[string]any) string {
+	_, lKnows := leader["offload_other"].(bool)
+	_, fKnows := follower["offload_other"].(bool)
+	lv, _ := leader["version"].(string)
+	fv, _ := follower["version"].(string)
+	_, lOK := versionKey(lv)
+	_, fOK := versionKey(fv)
+	if !lKnows || !fKnows || !lOK || !fOK || (leader["offload_stale"] != true && follower["offload_stale"] != true) {
+		return ""
+	}
+	return lv + "/" + fv
 }
 
 // offloadReply answers what act returned, or why it was refused.
@@ -340,9 +405,9 @@ func offloadView(p *offloadrules.Pair) map[string]any {
 	}
 	return map[string]any{"id": p.ID, "leader": p.Leader, "follower": p.Follower, "folders": p.Folders, "docker": p.Docker,
 		"by": p.By, "created": p.Created, "removed": p.Removed, "forwards": forwards, "connected": p.Access != nil,
-		"allow_forwards": allow, "forward_origins": origins,
+		"allow_forwards": allow, "forward_origins": origins, "auto_update": p.AutoOn(),
 		"run": map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "started": run.Started, "ended": run.Ended,
-			"why": run.Why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked,
+			"why": run.Why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto,
 			"macs": macs, "requests": requests}}
 }
 
@@ -416,6 +481,8 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 				p = st.Update(id, user, get("forwards"))
 			case "forwarding":
 				p = st.SetForwarding(id, user, get("on"), get("only"))
+			case "auto-update":
+				p = st.SetAutoUpdate(id, user, get("on"))
 			case "plan":
 				p = st.DecidePlan(id, get("run"), get("machine"), get("digest"), get("approve"), user)
 			case "decide":

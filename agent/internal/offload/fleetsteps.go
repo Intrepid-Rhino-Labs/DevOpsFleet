@@ -121,6 +121,10 @@ func InstallOffload(home, bundle string) (string, error) {
 			return "", err
 		}
 	}
+	// Recorded before the link moves: a tree Fleet pointed at is always one a later Fleet may replace.
+	if err := recordInstalled(base, OffloadTree); err != nil {
+		return "", err
+	}
 	if err := point(OffloadTree, filepath.Join(base, "current")); err != nil {
 		return "", err
 	}
@@ -234,14 +238,50 @@ func installedTree(home string) string {
 	return filepath.Base(target)
 }
 
+// installedByFleet is the record of the offload trees Fleet installed on this Mac, one to a line. offload/install
+// from a checkout never writes it, so a copy from there isn't taken for one of Fleet's.
+const installedByFleet = "installed-by-fleet"
+
+func recordInstalled(base, tree string) error {
+	path := filepath.Join(base, installedByFleet)
+	if data, err := os.ReadFile(path); err == nil && slices.Contains(strings.Fields(string(data)), tree) {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(tree + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// fleets says Fleet installed this tree: this Fleet's, one in this Mac's record, or one an earlier Fleet bundled.
+func fleets(home, tree string) bool {
+	if tree == OffloadTree || slices.Contains(pastOffloadTrees, tree) {
+		return true
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".local", "share", "fleet-offload", installedByFleet))
+	return err == nil && slices.Contains(strings.Fields(string(data)), tree)
+}
+
 // Stale says this Mac has an offload from an earlier Fleet: a leader's installed tree, or a follower's entry
-// script. A pair it's in can then be updated.
+// script. A pair it's in can then be updated, by Fleet itself if the pair allows that.
 func Stale(home string) bool {
-	if tree := installedTree(home); tree != "" && tree != OffloadTree {
+	if tree := installedTree(home); tree != "" && tree != OffloadTree && fleets(home, tree) {
 		return true
 	}
 	data, err := os.ReadFile(filepath.Join(home, "offload", "entry.py"))
 	return err == nil && pastEntry(data)
+}
+
+// Other says this Mac's offload isn't one Fleet installed, such as one from a checkout. Fleet never replaces
+// it by itself: it may be newer than Fleet's.
+func Other(home string) bool {
+	tree := installedTree(home)
+	return tree != "" && !fleets(home, tree)
 }
 
 // point replaces a link in one step.

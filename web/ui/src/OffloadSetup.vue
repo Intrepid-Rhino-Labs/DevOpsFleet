@@ -13,6 +13,7 @@ const props = defineProps({
   labels: { type: Object, default: () => ({}) }, // machine id → its name on the dashboard
   stale: { type: Boolean, default: false }, // a Mac in it has an offload from an earlier Fleet
   blocked: { type: String, default: '' }, // why it can't be updated now: a Mac of it is busy in another run
+  other: { type: String, default: '' }, // the name of a Mac in it whose offload isn't one Fleet installed
 });
 const emit = defineEmits(['changed']);
 
@@ -47,6 +48,8 @@ const askText = computed(() => `Opening port ${run.value.asked} (asked for by ${
 const stateText = computed(() => {
   const r = run.value;
   if (asking.value) return ACTIVE.includes(r.state) ? `${askText.value}: ${FORWARD[r.state]}` : 'Ready';
+  // An update Fleet started by itself: the relay approves its plans, so nothing waits for you.
+  if (updating.value && r.auto && r.state === 'planned') return 'Updating offload: approved by the relay';
   return (removing.value && r.state !== 'ready' ? 'Removing: ' : '')
     + ((removing.value && REMOVAL[r.state]) || (updating.value && UPDATE[r.state]) || STATES[r.state] || visible(r.state));
 });
@@ -116,6 +119,8 @@ function saveForwarding() {
   forwardingError.value = '';
   act(() => offloadApi.forwarding(props.pair.id, allowOn.value, only));
 }
+// A pair that nobody set either way updates by itself.
+const autoUpdate = computed(() => props.pair.auto_update !== false);
 const portsError = ref('');
 function parsePorts(text) {
   const parts = text.split(/[\s,]+/).filter(Boolean);
@@ -155,6 +160,9 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         <button v-if="isSettled && stale" type="button" class="btn btn-primary" :disabled="busy || !!blocked" data-test="update-offload"
                 :title="blocked ? `Update waits: ${blocked}` : 'A newer offload comes with this Fleet. Each Mac\'s plan is shown for you to approve first.'"
                 @click="act(() => offloadApi.update(pair.id))">Update offload</button>
+        <button v-else-if="isSettled && other && pair.connected" type="button" class="btn" :disabled="busy || !!blocked" data-test="replace-offload"
+                :title="blocked ? `Update waits: ${blocked}` : `${other} runs an offload Fleet didn't install, which may be newer than Fleet's. Each Mac's plan is shown for you to approve first.`"
+                @click="act(() => offloadApi.update(pair.id))">Replace with Fleet's offload</button>
         <button v-if="isSettled" type="button" class="btn" data-test="details" :aria-expanded="open" @click="open = !open">
           {{ open ? 'Hide details' : 'Details' }}
         </button>
@@ -163,6 +171,9 @@ const portsChanging = computed(() => updating.value && run.value.forwards
 
     <template v-if="isSettled">
       <p v-if="askFailed" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="ask-failed">{{ askFailed }}</p>
+      <p v-if="other && pair.connected" class="m-0 mt-1 text-xs text-(--color-muted)" data-test="other-offload">
+        {{ other }} runs an offload that isn't Fleet's copy, so Fleet leaves it alone.
+      </p>
       <div v-if="open" class="mt-2 border-t border-(--color-border) pt-3" data-test="summary">
         <dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
           <dt class="text-(--color-muted)">Set up</dt><dd class="m-0">{{ day(run.started) }} by {{ visible(pair.by) }}</dd>
@@ -200,6 +211,15 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         <p class="m-0 mt-1 text-xs text-(--color-muted)">
           Changing them runs an offload update. While a job that uses one of these ports runs, anything on
           {{ name(pair.follower) }} can reach that port on {{ name(pair.leader) }}. Leave it empty to allow none.
+        </p>
+        <label class="mt-3 flex items-center gap-1.5 text-xs">
+          <input type="checkbox" :checked="autoUpdate" :disabled="busy" data-test="auto-update"
+                 @change="act(() => offloadApi.autoUpdate(pair.id, $event.target.checked))">
+          Update offload automatically when a newer one comes with Fleet
+        </label>
+        <p class="m-0 mt-1 text-xs text-(--color-muted)">
+          With it on, the relay starts the update and approves both plans itself, and only plans that change nothing
+          but offload and its entry script. Anything more waits for you, and so does an offload Fleet didn't install.
         </p>
         <p class="m-0 mt-2 text-xs text-(--color-muted)">
           {{ name(pair.leader) }} can run anything on {{ name(pair.follower) }} as that Mac's user. Removing the pair ends that at once.

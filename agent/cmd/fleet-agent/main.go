@@ -249,6 +249,7 @@ func run(dir string) error {
 	srv.Version = version
 	if home, err := os.UserHomeDir(); err == nil {
 		srv.OffloadStale = func() bool { return offload.Stale(home) }
+		srv.OffloadOther = func() bool { return offload.Other(home) }
 		srv.OffloadJobs = cachedJobs(home, 5*time.Second)
 		srv.Jobs = func() any { return jobHistory(home) }
 	}

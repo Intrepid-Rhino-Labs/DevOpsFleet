@@ -147,6 +147,41 @@ describe('OffloadSetup', () => {
     expect(w.emitted('changed')).toHaveLength(1);
   });
 
+  it("leaves an offload Fleet didn't install alone, and only replaces it when asked", async () => {
+    const ready = pair('ready', { connected: true });
+    const w = mount(OffloadSetup, { props: { pair: ready, now: NOW, other: 'M5' } });
+    expect(w.find('[data-test="update-offload"]').exists()).toBe(false);
+    expect(w.find('[data-test="other-offload"]').text()).toBe("M5 runs an offload that isn't Fleet's copy, so Fleet leaves it alone.");
+    expect(w.find('[data-test="replace-offload"]').attributes('title')).toContain('may be newer');
+    await w.find('[data-test="replace-offload"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/update');
+    // The follower's entry script is from an earlier Fleet: that is still an update.
+    const both = mount(OffloadSetup, { props: { pair: ready, now: NOW, stale: true, other: 'M5' } });
+    expect(both.find('[data-test="update-offload"]').exists()).toBe(true);
+    expect(both.find('[data-test="replace-offload"]').exists()).toBe(false);
+    expect(mount(OffloadSetup, { props: { pair: ready, now: NOW } }).find('[data-test="other-offload"]').exists()).toBe(false);
+  });
+
+  it('updates offload automatically unless that is turned off, and says when the relay approved', async () => {
+    const ready = pair('ready', { connected: true });
+    const w = mount(OffloadSetup, { props: { pair: ready, now: NOW } });
+    await w.find('[data-test="details"]').trigger('click');
+    const box = w.find('[data-test="auto-update"]');
+    expect(box.element.checked).toBe(true); // a pair nobody set either way
+    await box.setValue(false);
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/auto-update');
+    expect(JSON.parse(calls[0].body)).toEqual({ on: false });
+    const off = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true, auto_update: false }), now: NOW } });
+    await off.find('[data-test="details"]').trigger('click');
+    expect(off.find('[data-test="auto-update"]').element.checked).toBe(false);
+    const auto = pair('planned', { connected: true, run: { ...pair('planned').run, kind: 'update', auto: true } });
+    expect(mount(OffloadSetup, { props: { pair: auto, now: NOW } }).find('[data-test="state"]').text()).toBe('Updating offload: approved by the relay');
+    const mine = pair('planned', { connected: true, run: { ...pair('planned').run, kind: 'update' } });
+    expect(mount(OffloadSetup, { props: { pair: mine, now: NOW } }).find('[data-test="state"]').text()).toContain('waiting for you to approve');
+  });
+
   it("shows the pair's ports and changes them through an update", async () => {
     const ready = pair('ready', { connected: true, forwards: [] });
     const w = mount(OffloadSetup, { props: { pair: ready, now: NOW } });

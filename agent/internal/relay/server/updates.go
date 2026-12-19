@@ -208,6 +208,8 @@ func (s *Server) updateFields(m *machines.Machine, st map[string]any) map[string
 		"update_waiting": waiting, "update_request": req, "latest": nilIfEmpty(s.releaseVersion()),
 		// Its offload isn't the one its Fleet bundles: a pair it's in can be updated.
 		"offload_stale": st["offload_stale"] == true,
+		// Its offload isn't one Fleet installed, so Fleet leaves it alone. nil: its Fleet is too old to say.
+		"offload_other": st["offload_other"],
 	}
 }
 
