@@ -664,18 +664,25 @@ def system_rows(root):
                     "quit Docker Desktop there: Colima won't start beside it"))
     free = shutil.disk_usage(os.path.expanduser("~")).free // 10**9
     rows.append(row("disk", free >= 20, "%d GB free" % free, "%d GB free: jobs are refused below 20" % free))
+    horse, fixable = workhorse_row(root)
+    if horse:
+        rows.append(horse)
+        if fixable:
+            here.append("--workhorse")
     if here:
         rows.append(["on that mac", "needs you", " ".join([HERE] + [f for f in here if f])])
     return rows
 
 
 def setup_here(argv, stdout, root=None, run=None, tty=None):
-    """setup --here [--ios] [--ui]: run by a person in a terminal on this Mac. Does the steps that need an admin
-    password, one at a time, each shown first. sudo asks in the terminal; nothing here sees the password."""
+    """setup --here [--ios] [--ui] [--workhorse | --workhorse-undo]: run by a person in a terminal on this Mac.
+    Does the steps that need an admin password, one at a time, each shown first. sudo asks in the terminal; nothing
+    here sees the password."""
     root = root or ROOT
     flags = argv[2:]
-    if [f for f in flags if f not in ("--ios", "--ui")] or len(set(flags)) != len(flags):
-        stdout.write("usage: worker.py setup --here [--ios] [--ui]\n")
+    known = ("--ios", "--ui", "--workhorse", "--workhorse-undo")
+    if [f for f in flags if f not in known] or len(set(flags)) != len(flags) or set(known[2:]) <= set(flags):
+        stdout.write("usage: worker.py setup --here [--ios] [--ui] [--workhorse | --workhorse-undo]\n")
         return 2
     if not (sys.stdin.isatty() if tty is None else tty):
         stdout.write("offload: setup --here asks for a password, so run it in a terminal on this Mac\n")
@@ -714,6 +721,10 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
             return 1
         stdout.write("offload: the first on-screen test may still ask to control this Mac. Only someone at its "
                      "screen can allow that\n")
+    if "--workhorse" in flags and not workhorse_apply(root, do, stdout):
+        return 1
+    if "--workhorse-undo" in flags and not workhorse_undo(root, do, stdout):
+        return 1
     if not os.path.isfile(token_path(root)):
         stdout.write("offload: no Claude token, so offload agent can't run here. To add one:\n"
                      "  claude setup-token\n"
@@ -724,6 +735,138 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
         left += state != "ready"
     stdout.write("offload: setup here %s\n" % ("needs-you" if left else "ready"))
     return 1 if left else 0
+
+
+# ---- a Mac that only does offload's work: setup --here --workhorse ----
+#
+# A follower that is nobody's own Mac shouldn't index, wake to sync or update itself between jobs. This turns off
+# what macOS has a switch for. It's asked for on that Mac, and only a Mac where it was asked for is ever checked.
+#
+# It doesn't stop Apple's background helpers (Photos analysis, suggestions, Siri's and the rest). macOS 27 takes
+# "launchctl disable" for them, won't stop most of them, and has forgotten every one after a restart. What stops
+# their work is giving them nothing to do, and those steps are a person's: YOURS below.
+
+WORKHORSE = "workhorse"
+# (what it is, needs sudo, domain, key). Each is off only when it reads 0.
+PREFS = (
+    ("automatic downloads of updates", True, "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticDownload"),
+    ("automatic macOS updates", True, "/Library/Preferences/com.apple.SoftwareUpdate", "AutomaticallyInstallMacOSUpdates"),
+    ("automatic App Store updates", True, "/Library/Preferences/com.apple.commerce", "AutoUpdate"),
+    ("Siri", False, "com.apple.assistant.support", "Assistant Enabled"),
+)
+POWER = ("powernap", "standby")
+YOURS = """offload: the rest is yours, as nothing can do it for you. Staying signed in to iCloud, on this Mac:
+  1. System Settings > your name > iCloud: turn off Photos, iCloud Drive, Messages and every other app listed
+  2. Messages > Settings > iMessage: sign out
+  3. System Settings > Apple Intelligence & Siri: turn off Apple Intelligence
+  4. System Settings > General > AirDrop & Handoff: turn off AirPlay Receiver
+  5. Quit Photos, then move its library out of ~/Pictures or delete it
+"""
+
+
+def workhorse_path(root):
+    return os.path.join(root, WORKHORSE)
+
+
+def pref_argv(pref, action, *more):
+    return ["/usr/bin/defaults", action, pref[2], pref[3]] + list(more)
+
+
+def pref_id(pref):
+    return "%s %s" % (pref[2], pref[3])
+
+
+def photo_libraries():
+    return sorted(glob.glob(os.path.expanduser("~/Pictures/*.photoslibrary")))
+
+
+def workhorse_state(root):
+    """What on this Mac is still as a personal Mac has it. Nothing is changed. "prefs" has what each one that's
+    on reads now (None: it was never set, which is on)."""
+    text = output(["/usr/bin/mdutil", "-a", "-s"], root, 30, keep=4000)[1]
+    prefs = {}
+    for pref in PREFS:
+        ok, value = output(pref_argv(pref, "read"), root, 15)
+        if not (ok and value == "0"):
+            prefs[pref_id(pref)] = value if ok else None
+    power = output(["/usr/bin/pmset", "-g", "custom"], root, 15, keep=4000)[1]
+    return {"spotlight": "Indexing enabled" in text, "prefs": prefs,
+            "power": sorted(set(re.findall(r"(?m)^\s*(%s)\s+1\s*$" % "|".join(POWER), power))),
+            "photos": bool(photo_libraries())}
+
+
+def workhorse_left(state):
+    """(what setup --here --workhorse would change, what only a person can)"""
+    names = {pref_id(p): p[0] for p in PREFS}
+    mine = (["Spotlight indexing"] if state["spotlight"] else []) + [names[k] for k in state["prefs"]]
+    mine += ["Power Nap or standby"] if state["power"] else []
+    return mine, (["a Photos library is in ~/Pictures"] if state["photos"] else [])
+
+
+def workhorse_row(root):
+    """(the row for a Mac that was made a workhorse, whether the command would fix it), or None for any other."""
+    if not os.path.isfile(workhorse_path(root)):
+        return None, False
+    mine, yours = workhorse_left(workhorse_state(root))
+    if not mine and not yours:
+        return ["workhorse", "ready", "what macOS has a switch for is off"], False
+    how = ["%s still on: setup --here --workhorse" % ", ".join(mine)] if mine else []
+    return ["workhorse", "needs you", "; ".join(how + yours)], bool(mine)
+
+
+def workhorse_apply(root, do, stdout):
+    """Turns off what workhorse_state found, and records what it changed so that --workhorse-undo can put back
+    exactly that. False if a step failed."""
+    now, path = workhorse_state(root), workhorse_path(root)
+    mine = read_json(path) or {"spotlight": False, "prefs": {}, "power": []}
+
+    def save():
+        os.makedirs(root, exist_ok=True)
+        write_json(path, mine)
+
+    save()  # from here on this Mac is checked as a workhorse, even if a step below fails
+    if now["spotlight"]:
+        if not do("Spotlight is indexing", ["/usr/bin/mdutil", "-a", "-i", "off"]):
+            return False
+        mine["spotlight"] = True
+        save()
+    for pref in PREFS:
+        if pref_id(pref) in now["prefs"]:
+            if not do("%s is on" % pref[0], pref_argv(pref, "write", "-bool", "false"), sudo=pref[1]):
+                return False
+            mine["prefs"].setdefault(pref_id(pref), now["prefs"][pref_id(pref)])
+            save()
+    if now["power"]:
+        if not do("this Mac wakes to do background work",
+                  ["/usr/bin/pmset", "-a"] + [x for name in now["power"] for x in (name, "0")]):
+            return False
+        mine["power"] = sorted(set(mine["power"]) | set(now["power"]))
+        save()
+    stdout.write(YOURS)
+    return True
+
+
+def workhorse_undo(root, do, stdout):
+    """Puts back what workhorse_apply changed on this Mac, and nothing else."""
+    path = workhorse_path(root)
+    mine = read_json(path)
+    if mine is None:
+        stdout.write("offload: this Mac wasn't made a workhorse, so there's nothing to put back\n")
+        return True
+    if mine["spotlight"] and not do("Spotlight indexing was on", ["/usr/bin/mdutil", "-a", "-i", "on"]):
+        return False
+    for pref in PREFS:
+        if pref_id(pref) in mine["prefs"]:
+            was = mine["prefs"][pref_id(pref)]
+            back = pref_argv(pref, "delete") if was is None else pref_argv(pref, "write", "-bool", "true")
+            if not do("%s was on" % pref[0], back, sudo=pref[1]):
+                return False
+    if mine["power"] and not do("this Mac woke to do background work",
+                                ["/usr/bin/pmset", "-a"] + [x for name in mine["power"] for x in (name, "1")]):
+        return False
+    os.unlink(path)
+    stdout.write("offload: this Mac is no longer checked as a workhorse\n")
+    return True
 
 
 # ---- Docker, from a Colima of offload's own ----

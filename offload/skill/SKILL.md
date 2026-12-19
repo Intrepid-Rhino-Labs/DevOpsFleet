@@ -143,5 +143,6 @@ it as `none`. Tell the user, and don't delete the file.
   if the user asks; `offload setup --check` only reports, and is fine to run when a job is refused for a missing tool.
   Its last line for each follower is `offload: setup NAME ready`, `needs-you …` or `missing …`. `needs-you` is for the
   user: give them the row's text and the command setup printed to run on that Mac. Never run that command yourself.
+  A `workhorse` row is the same: that Mac was set to do only offload's work, and something is on again.
 - If an instruction file blocks a job, such as one edited on a follower, tell the user which follower and which file it is. Don't
   overwrite or remove it.
