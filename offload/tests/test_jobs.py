@@ -339,6 +339,29 @@ class Accept(unittest.TestCase):
         for need in ("docker", "go-9.9.9", "python", "made-up", "../x"):
             self.assertEqual(len(why([need])), 1, need)
 
+    def test_a_load_thats_over_doesnt_refuse_while_the_cpu_is_idle(self):
+        why = lambda **kw: w.refusals(dict(OK, **kw), (), LIMITS, "/nonexistent")
+        self.assertEqual(why(load=16.7, cpu_busy=0.06), [])  # what's left of a simulator that has shut down
+        self.assertEqual(why(load=3.25, cpu_busy=0.92), ["its load is 3.25 per thread, and its CPU is 92% busy"])
+        self.assertEqual(why(load=0.76, cpu_busy=0.75), [])  # each is a limit of its own, not included
+        self.assertEqual(len(why(load=0.76, cpu_busy=0.76)), 1)
+        self.assertEqual(why(load=0.1, cpu_busy=1.0), [])  # a busy moment alone never refused, and doesn't now
+        self.assertEqual(why(load=3.25, cpu_busy=None), ["its load is 3.25 per thread"])  # it couldn't be read
+        self.assertEqual(why(load=3.25), ["its load is 3.25 per thread"])
+        self.assertEqual(len(why(load=16.7, cpu_busy=0.06, memory_free=24)), 1)  # nothing else is let through
+
+    def test_the_cpu_reading_is_a_share_and_none_when_it_cant_be_read(self):
+        busy = w.cpu_busy(0.2)
+        self.assertTrue(0 <= busy <= 1, busy)
+        with mock.patch.object(w.time, "sleep"):
+            for ticks, want in (([[10, 10, 80, 0], [40, 20, 120, 0]], 0.5), ([[1, 1, 1, 0], [1, 1, 1, 0]], None),
+                                ([None, [1, 1, 1, 0]], None), ([[1, 1, 1, 0], None], None),
+                                ([[2**32 - 10, 0, 2**32 - 30, 0], [10, 0, 30, 0]], 0.25)):  # the counters wrapped
+                with mock.patch.object(w, "cpu_ticks", side_effect=ticks):
+                    self.assertEqual(w.cpu_busy(), want, ticks)
+        with mock.patch.object(w.LIBC, "host_processor_info", return_value=5):
+            self.assertIsNone(w.cpu_ticks())
+
     def test_real_readings_work_here(self):
         with tempfile.TemporaryDirectory() as root:
             now = w.readings(root)

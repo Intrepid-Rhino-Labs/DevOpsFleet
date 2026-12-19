@@ -136,7 +136,10 @@ def best(answers):
     ok = [(m, r) for m, (r, refusals) in answers.items() if r and not refusals]
     if not ok:
         return None
-    return min(ok, key=lambda mr: (num(mr[1].get("load")), -num(mr[1].get("memory_free")), num(mr[1].get("jobs")), mr[0]))[0]
+    # How busy its CPU is now comes first, if they all say: a load average can be what's left of work that ended.
+    said = all(isinstance(r.get("cpu_busy"), (int, float)) for _, r in ok)
+    return min(ok, key=lambda mr: (num(mr[1].get("cpu_busy")) if said else 0, num(mr[1].get("load")),
+                                   -num(mr[1].get("memory_free")), num(mr[1].get("jobs")), mr[0]))[0]
 
 
 def refusals(answers):
@@ -151,8 +154,10 @@ def show(m, r):
     more = "".join(", %s %s" % (label, has[k]) for k, label in (("xcode", "Xcode"), ("macos", "macOS")) if has.get(k))
     if has.get("colima"):
         more += ", its Colima is stopped (a Docker job starts it first)"
-    print("%s (%s): %s, load %.2f per thread, %s%% memory free, %d GB disk free, %d jobs%s" % (
-        m, r["chip"], power, r["load"], r["memory_free"], r["disk_free_gb"], r["jobs"], more))
+    busy = r.get("cpu_busy")
+    cpu = " (CPU %d%% busy)" % round(busy * 100) if isinstance(busy, (int, float)) else ""
+    print("%s (%s): %s, load %.2f per thread%s, %s%% memory free, %d GB disk free, %d jobs%s" % (
+        m, r["chip"], power, r["load"], cpu, r["memory_free"], r["disk_free_gb"], r["jobs"], more))
 
 
 def for_follower(config, machine, readings=None):
