@@ -194,7 +194,7 @@ def cmd_setup(args, config):
             print("== %s" % m)
         reply = remote.call(m, "setup", {"tools": tools, "check": args.check}, timeout=120 if args.check else 3600)
         for name, state, text in reply["tools"]:
-            print("%-16s %-10s %s" % (name, state, text))
+            print("%-16s %-10s %s" % (name, state, text.split("\n")[0]))  # a version can print several lines
         # "missing" is something setup installs and couldn't, or hasn't yet with --check. "needs you" is something
         # only a person at that Mac can do. Either way the follower isn't ready for every kind of job.
         left = {want: [n for n, state, _ in reply["tools"] if state == want and n != "on that mac"]

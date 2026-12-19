@@ -219,8 +219,11 @@ class Setup(unittest.TestCase):
             return cli.cmd_setup(args, config), out.getvalue()
 
     def test_the_last_line_says_what_is_left_and_only_ready_passes(self):
-        ready = [["node 22.23.3", "ready", "v22.23.3"], ["docker (colima)", "ready", "starts with a Docker job"]]
+        ready = [["node 22.23.3", "ready", "v22.23.3"], ["docker (colima)", "ready", "starts with a Docker job"],
+                 ["java 21.0.13.1", "installed", "openjdk 21.0.13.1\nOpenJDK Runtime Environment"]]
         code, out = self.run_setup(ready)
+        self.assertIn("java 21.0.13.1   installed  openjdk 21.0.13.1\n", out)
+        self.assertNotIn("Runtime", out)
         self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup mini ready"))
         code, out = self.run_setup(ready + [["xcode", "needs you", "install Xcode"], ["claude token", "needs you", "x"],
                                             ["on that mac", "needs you", "python3 … setup --here"]])
