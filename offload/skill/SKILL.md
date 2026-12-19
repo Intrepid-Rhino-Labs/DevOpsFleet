@@ -1,9 +1,9 @@
 ---
 name: offload
-description: Decide where a heavy background command should run and, when this Mac is busy or in a quiet period, run it on one of this Mac's followers (the user's other Macs, paired with this one on Fleet's dashboard). Use before starting a build, full test suite, type check, simulation or fuzzing run in a repo, when planning work that has independent parts to run in parallel, and when adding, checking or clearing this Mac's quiet periods. A project's own rules can limit what it offloads. Not for quick checks, deploys, releases, signing, Terraform, database migrations, device work, or anything that needs secrets, git history or ARM.
+description: Decide where background work should run and send it to one of this Mac's followers (the user's other Macs, paired with this one on Fleet's dashboard), as a command or as a whole task for a remote Claude agent. Use before starting a build, tests, type check, lint, dependency install, simulation or fuzzing run in a repo, before giving a self-contained task to a subagent, when planning work that has independent parts to run in parallel, and when adding, checking or clearing this Mac's quiet periods. A project's own rules can limit what it offloads. Not for quick checks, deploys, releases, signing, Terraform, database migrations, device work, or anything that needs secrets, git history or ARM.
 ---
 
-# Offload heavy commands to a follower
+# Offload work to a follower
 
 This Mac can have several followers: Macs paired with it on Fleet's dashboard. Offload picks the one with the most
 room. Followers may be slower than this Mac. The point is to keep load off this Mac, not to finish sooner.
@@ -12,14 +12,20 @@ room. Followers may be slower than this Mac. The point is to keep load off this 
 
 Followers are there so that more can happen at once. When work has independent parts, don't do them one after another:
 
-- Start heavy commands in the background, each where `check` says, and carry on with other work while they run.
-- Give separate parts to subagents when your instructions allow them. Tell each one to use this skill for its heavy commands.
+- Offload more than the heaviest commands. Good candidates: a single package's tests, lint, type checks, installs, code
+  generation, data processing, repeated runs to catch a flaky test, and the same check on another chip.
+- Offload whole tasks too, not only commands: `offload agent` (below) suits a self-contained fix, investigation,
+  review or write-up that needs only the repo's files.
+- Keep here what takes a few seconds, since copying costs more than it saves, and everything this skill says not to offload.
+- Start these in the background, each where `check` says, and carry on with other work while they run.
+- Give separate parts to subagents when your instructions allow them. Tell each one to use this skill too.
 - Keep parts that change the same files, or use the same database, port or device, one after another.
 - On this Mac, run one heavy command at a time. Put the others on followers, or let them wait.
 
 ## 1. Ask where it should run
 
-Run this right before each heavy command. Add `--needs` for tools it uses: `node`, `go`, `uv`, `python`, `java`,
+Run this right before each command you might offload. For work that isn't heavy, use `offload check --there`, and run it
+here if no follower would take it. Add `--needs` for tools it uses: `node`, `go`, `uv`, `python`, `java`,
 `xcodegen`, `xcode`, `ios`, `ui`, `jq` or `docker`. For iOS builds, simulator builds included, use `ios`: `xcode`
 alone doesn't cover them. For tests that drive the screen (XCUITest), add `ui`. Followers can have different Xcode
 versions: `check` shows each one's, and `xcode-27` takes only that major version. Say which Xcode a result came from.
@@ -37,8 +43,8 @@ The last line is the answer:
 Work that can't be offloaded also waits when the answer isn't `here`, unless the user says otherwise.
 
 `offload check --there --needs …` asks only whether a follower would take the job now, whatever this Mac's load. It
-ends with `offload: NAME` or `offload: refused`. It's for rules that try a follower first, such as the agents
-project's. General sessions use plain `check`. It's only a reading: `run` checks again when the job starts.
+ends with `offload: NAME` or `offload: refused`. Use it for work that isn't heavy, and for rules that try a follower first,
+such as the agents project's. For heavy commands, general sessions use plain `check`. It's only a reading: `run` checks again when the job starts.
 
 ## 2. Run it
 
@@ -90,8 +96,8 @@ Stopping `offload run`, including with TaskStop, **doesn't stop the job**. Use `
 ## Remote agents
 
 `offload agent` runs Claude on a follower, on the same copy a job gets, and brings back a report and a patch. Use it
-for self-contained work that needs many slow steps, such as fixing failing tests or an investigation that runs a
-suite repeatedly, when `offload check` names a follower. Pass it the same `--on NAME`. It follows the same rules as `run`: the same `check`
+for self-contained work, such as fixing failing tests, an investigation, a review or a contained change, when
+`offload check` names a follower. Pass it the same `--on NAME`. It follows the same rules as `run`: the same `check`
 first, quiet periods, `unknown`, and cancelling only your own jobs.
 
 ```
