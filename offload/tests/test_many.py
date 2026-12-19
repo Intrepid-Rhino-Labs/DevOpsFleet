@@ -108,6 +108,12 @@ class Choosing(unittest.TestCase):
         a = self.answers(intel=(readings(load=0.3, memory_free=30), []), mini=(readings(load=0.3, memory_free=70), []))
         self.assertEqual(cli.best(a), "mini")
 
+    def test_a_follower_whose_cpu_is_idle_now_comes_before_one_with_a_lower_load_average(self):
+        idle, busy = dict(readings(load=9.0), cpu_busy=0.05), dict(readings(load=0.4), cpu_busy=0.6)
+        self.assertEqual(cli.best(self.answers(intel=(busy, []), mini=(idle, []))), "mini")
+        # If one doesn't say, the load average decides, as before.
+        self.assertEqual(cli.best(self.answers(intel=(readings(load=0.4), []), mini=(idle, []))), "intel")
+
     def test_none_when_every_follower_refuses_or_cant_be_reached(self):
         a = self.answers(intel=remote.Failed("unreachable"), mini=(readings(), ["memory pressure is 2"]))
         self.assertIsNone(cli.best(a))
@@ -209,6 +215,16 @@ class Shown(unittest.TestCase):
             with redirect_stdout(io.StringIO()) as out:
                 cli.show("mini", dict(r, has=has) if has is not None else r)
             self.assertTrue(out.getvalue().strip().endswith(end), out.getvalue())
+
+
+    def test_a_followers_line_says_how_busy_its_cpu_is_now(self):
+        r = {"chip": "arm64", "power": "AC Power", "battery": None, "load": 3.25, "memory_free": 60, "disk_free_gb": 300,
+             "jobs": 0}
+        for more, want in (({"cpu_busy": 0.06}, "load 3.25 per thread (CPU 6% busy), 60%"), ({"cpu_busy": None}, "load 3.25 per thread, 60%"),
+                           ({}, "load 3.25 per thread, 60%")):
+            with redirect_stdout(io.StringIO()) as out:
+                cli.show("mini", dict(r, **more))
+            self.assertIn(want, out.getvalue())
 
 
 class Setup(unittest.TestCase):
