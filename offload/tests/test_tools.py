@@ -155,14 +155,115 @@ class Tools(unittest.TestCase):
             self.assertEqual(states, ["missing", "installed", "missing"])
             self.assertEqual(w.setup(tools, False, self.root)[1][1], "ready")
 
-    def test_system_tools_offload_doesnt_install_are_not_here_not_missing(self):
-        def absent(argv, root, timeout=30, more=(), keep=400):
-            if argv[0] in ("/usr/bin/xcodebuild", "/usr/bin/jq"):
-                return False, "not installed"
-            return self.output(argv, root, timeout, more, keep)
-        with mock.patch.object(w, "output", absent), mock.patch.object(w, "tool_ready", lambda *a: False):
-            rows = {r[0]: r[1] for r in w.setup({"archives": [], "python": "3.12"}, True, self.root)}
-        self.assertEqual([rows[n] for n in ("jq", "xcode", "ios")], ["not here"] * 3)
+    def system(self, **answers):
+        """system_rows on a Mac that answers like this; anything not named is as a ready Mac would say."""
+        said = {"/usr/bin/sw_vers": (True, "27.3"), "/usr/bin/xcodebuild": (True, "Xcode 27.3\nBuild version 27C47"),
+                "/usr/bin/xcode-select": (True, "/Applications/Xcode.app/Contents/Developer"),
+                "/usr/bin/stat": (True, os.path.basename(os.path.expanduser("~"))),
+                "/usr/bin/automationmodetool": (True, "Automation Mode is disabled.\nThis device DOES NOT REQUIRE user "
+                                                "authentication to enable Automation Mode.")}
+        said.update({"/usr/bin/" + k: v for k, v in answers.items() if k not in ("app", "ios", "desktop")})
+        isdir = os.path.isdir
+        with mock.patch.object(w, "output", lambda argv, *a, **k: said[argv[0]]), \
+                mock.patch.object(w, "tool_ready", lambda need, root: answers.get("ios", True)), \
+                mock.patch.object(w, "desktop_running", lambda: answers.get("desktop", False)), \
+                mock.patch.object(w, "docker_ready", lambda root: False), \
+                mock.patch.object(w.os.path, "isdir", lambda p: answers.get("app", True) if p == w.XCODE_DEV else isdir(p)):
+            return {r[0]: r[1:] for r in w.system_rows(self.root)}
+
+    def test_a_ready_mac_needs_only_what_it_really_lacks(self):
+        rows = self.system()
+        self.assertEqual(rows["xcode"], ["ready", "27.3 (27C47)"])
+        self.assertEqual(rows["macos"], ["ready", "27.3"])
+        self.assertEqual(rows["docker (colima)"], ["ready", "starts with a Docker job"])
+        self.assertEqual([n for n, r in rows.items() if r[0] != "ready"], ["claude token"])  # nothing made one here
+        self.assertNotIn("on that mac", rows)
+        with open(w.token_path(self.root), "w"):
+            pass
+        self.assertEqual({r[0] for r in self.system().values()}, {"ready"})
+
+    def test_what_only_a_person_can_do_needs_you_and_names_the_command(self):
+        rows = self.system(app=False)
+        self.assertEqual(rows["xcode"], ["needs you", "install Xcode from the App Store there, then: setup --here"])
+        self.assertEqual(rows["ios"][0], "needs you")
+        self.assertNotIn("on that mac", rows)  # nothing to run until Xcode is there
+        rows = self.system(**{"xcode-select": (True, "/Library/Developer/CommandLineTools"), "ios": False,
+                              "automationmodetool": (True, "Automation Mode is disabled.\nThis device requires user "
+                                                     "authentication to enable Automation Mode.")})
+        self.assertEqual(rows["xcode"], ["needs you", "Xcode isn't the selected developer folder: setup --here"])
+        self.assertEqual(rows["ios"][0], "needs you")
+        self.assertIn("setup --here --ui", rows["ui"][1])
+        self.assertEqual(rows["on that mac"], ["needs you", w.HERE + " --ios --ui"])
+        rows = self.system(stat=(True, "root"), desktop=True)
+        self.assertEqual(rows["ui"], ["needs you", "nobody is logged in at its screen as this user"])
+        self.assertEqual(rows["docker (colima)"][0], "needs you")
+        self.assertNotIn("on that mac", rows)
+
+    def here(self, flags, state, tty=True):
+        """Runs setup --here on a Mac in this state. Each step that runs fixes what it's for."""
+        ran, out = [], io.StringIO()
+        fixes = {"-s": "selected", "accept": "licence", "-runFirstLaunch": "launched", "-downloadPlatform": "ios",
+                 "enable-automationmode-without-authentication": "ui"}
+
+        def run(command):
+            ran.append(" ".join(command))
+            fixed = next(v for k, v in fixes.items() if k in command)
+            if fixed in state.get("fails", ()):
+                return 1
+            state[fixed] = True
+            return 0
+
+        def output(argv, *a, **k):
+            if argv[0] == "/usr/bin/xcode-select":
+                return True, w.XCODE_DEV if state.get("selected") else "/Library/Developer/CommandLineTools"
+            if argv[1:] == ["-license", "check"]:
+                return bool(state.get("licence")), ""
+            if argv[1:] == ["-checkFirstLaunchStatus"]:
+                return bool(state.get("launched")), ""
+            if argv[0] == "/usr/bin/xcodebuild":
+                return True, "Xcode 27.3\nBuild version 27C47"
+            if argv[0] == "/usr/bin/automationmodetool":
+                return True, "This device %s user authentication" % ("DOES NOT REQUIRE" if state.get("ui") else "requires")
+            return True, os.path.basename(os.path.expanduser("~")) if argv[0] == "/usr/bin/stat" else "27.3"
+
+        isdir = os.path.isdir
+        with mock.patch.object(w, "output", output), mock.patch.object(w, "desktop_running", lambda: False), \
+                mock.patch.object(w, "docker_ready", lambda root: False), \
+                mock.patch.object(w, "tool_ready", lambda need, root: bool(state.get("ios"))), \
+                mock.patch.object(w.os.path, "isdir", lambda p: state.get("app", True) if p == w.XCODE_DEV else isdir(p)):
+            code = w.setup_here(["setup", "--here"] + flags, out, self.root, run, tty)
+        return code, ran, out.getvalue()
+
+    def test_setup_here_runs_only_the_steps_this_mac_needs_in_order(self):
+        with open(w.token_path(self.root), "w"):
+            pass
+        code, ran, out = self.here(["--ios", "--ui"], {})
+        self.assertEqual(ran, ["/usr/bin/sudo -- /usr/bin/xcode-select -s " + w.XCODE_DEV,
+                               "/usr/bin/sudo -- /usr/bin/xcodebuild -license accept",
+                               "/usr/bin/sudo -- /usr/bin/xcodebuild -runFirstLaunch",
+                               "/usr/bin/xcodebuild -downloadPlatform iOS",
+                               "/usr/bin/sudo -- /usr/bin/automationmodetool enable-automationmode-without-authentication"])
+        self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup here ready"))
+        for step in ran:
+            self.assertLess(out.index(step), out.index("macos"))  # each is shown, before the report
+        done = {"selected": True, "licence": True, "launched": True, "ios": True, "ui": True}
+        self.assertEqual(self.here(["--ios", "--ui"], dict(done))[:2], (0, []))
+        code, ran, out = self.here([], {"selected": True, "licence": True})
+        self.assertEqual(ran, ["/usr/bin/sudo -- /usr/bin/xcodebuild -runFirstLaunch"])  # no flag, so no iOS or UI step
+        self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup here needs-you"))
+
+    def test_setup_here_stops_at_a_failed_step_and_needs_a_terminal_and_xcode(self):
+        code, ran, out = self.here(["--ui"], {"fails": ["licence"]})
+        self.assertEqual((code, len(ran)), (1, 2))
+        self.assertIn("that failed (exit 1), so setup stopped here", out)
+        code, ran, out = self.here([], {}, tty=False)
+        self.assertEqual((code, ran), (75, []))
+        code, ran, out = self.here(["--ios"], {"app": False})
+        self.assertEqual(ran, [])
+        self.assertIn("Install it from the App Store", out)
+        self.assertIn("claude setup-token", out)  # no token here either
+        for bad in (["--force"], ["--ui", "--ui"], ["x"]):
+            self.assertEqual(self.here(bad, {})[:2], (2, []))
 
     def test_xcode_and_ios_are_checked_by_running_them(self):
         xcode, listed = (True, "Xcode 26.3\nBuild version 17C529"), "== Runtimes ==\n"

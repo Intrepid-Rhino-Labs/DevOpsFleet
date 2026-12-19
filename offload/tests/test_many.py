@@ -205,12 +205,16 @@ class Setup(unittest.TestCase):
         with mock.patch.object(remote, "call", return_value={"tools": rows}), redirect_stdout(io.StringIO()) as out:
             return cli.cmd_setup(args, config), out.getvalue()
 
-    def test_tools_offload_doesnt_install_never_fail_setup(self):
-        code, out = self.run_setup([["node 22.23.3", "ready", "v22.23.3"], ["java 21", "not here", "no Java"],
-                                    ["xcode", "not here", "no Xcode"], ["docker (colima)", "stopped", ""]])
-        self.assertEqual(code, 0, out)
-        self.assertIn("java 21          not here", out)
-        self.assertEqual(self.run_setup([["node 22.23.3", "missing", "download failed"]])[0], 1)
+    def test_the_last_line_says_what_is_left_and_only_ready_passes(self):
+        ready = [["node 22.23.3", "ready", "v22.23.3"], ["docker (colima)", "ready", "starts with a Docker job"]]
+        code, out = self.run_setup(ready)
+        self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup mini ready"))
+        code, out = self.run_setup(ready + [["xcode", "needs you", "install Xcode"], ["claude token", "needs you", "x"],
+                                            ["on that mac", "needs you", "python3 … setup --here"]])
+        self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup mini needs-you xcode,claude-token"))
+        self.assertIn("on that mac      needs you  python3 … setup --here", out)
+        code, out = self.run_setup(ready + [["java 21.0.13.1", "missing", "download failed"], ["xcode", "needs you", "x"]])
+        self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup mini missing java-21.0.13.1"))
 
 
 class BatterySetting(unittest.TestCase):

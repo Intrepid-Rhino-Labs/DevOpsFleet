@@ -578,15 +578,143 @@ def setup(tools, check, root=None):
             results.append(["python " + tools["python"], did if ok else "missing", text])
         else:
             results.append(["python " + tools["python"], "missing", "needs uv"])
-    # The system's own tools, which offload never installs: "not here" isn't a failure, since only jobs that ask
-    # for one with --needs use it, and those are refused on a Mac without it.
-    for name, argv in (("jq", ["/usr/bin/jq", "--version"]),
-                       ("xcode", ["/usr/bin/xcodebuild", "-version"])):
-        ok, text = output(argv, root)
-        results.append([name, "ready" if ok else "not here", text.replace("\n", " ")])
-    results.append(["ios", "ready" if tool_ready("ios", root) else "not here", "Xcode's iOS platform"])
-    results.append(["docker (colima)", "ready" if docker_ready(root) else "stopped", "offload docker start|stop|status"])
-    return results
+    return results + system_rows(root)
+
+
+# ---- what offload can't install: someone has to do it on the Mac itself ----
+#
+# A row that isn't ready says "needs you", with what to do. Most of it is one command there: setup --here.
+
+XCODE_APP = "/Applications/Xcode.app"
+XCODE_DEV = XCODE_APP + "/Contents/Developer"
+HERE = '/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here'
+TOKEN_HOW = "in a terminal there: claude setup-token, then save it as ~/offload/claude-token (see offload's README)"
+
+
+def xcode_version(root):
+    """"27.3 (27C47)", or "" if Xcode can't be run."""
+    ok, text = output(["/usr/bin/xcodebuild", "-version"], root, 15)
+    m = re.search(r"(?m)^Xcode (\d[\d.]*)\s+Build version (\S+)", text) if ok else None
+    return "%s (%s)" % (m.group(1), m.group(2)) if m else ""
+
+
+def xcode_steps(root):
+    """The admin steps Xcode still needs, in order, as (why, command). Each is checked without changing anything.
+    A later one can't be checked until the ones before it are done, so it's only listed once they are."""
+    ok, selected = output(["/usr/bin/xcode-select", "-p"], root, 15)
+    if not (ok and re.match(r"/Applications/Xcode[^/]*\.app/Contents/Developer\Z", selected)):
+        return [("Xcode isn't the selected developer folder", ["/usr/bin/xcode-select", "-s", XCODE_DEV])]
+    if not output(["/usr/bin/xcodebuild", "-license", "check"], root, 30)[0]:
+        return [("Xcode's licence isn't accepted", ["/usr/bin/xcodebuild", "-license", "accept"])]
+    if not output(["/usr/bin/xcodebuild", "-checkFirstLaunchStatus"], root, 30)[0]:
+        return [("Xcode hasn't installed its own components", ["/usr/bin/xcodebuild", "-runFirstLaunch"])]
+    return []
+
+
+def ui_state(root):
+    """(ready, why not) for tests that drive the screen: this user is logged in at it, and Xcode may turn on
+    automation mode without asking for a password."""
+    ok, who = output(["/usr/bin/stat", "-f", "%Su", "/dev/console"], root, 15)
+    if not ok or who != os.path.basename(os.path.expanduser("~")):
+        return False, "nobody is logged in at its screen as this user"
+    ok, text = output(["/usr/bin/automationmodetool"], root, 15)
+    if ok and re.search(r"(?i)does not require user authentication|automation mode is enabled", text):
+        return True, ""
+    return False, "automation mode needs a password each time"
+
+
+def system_rows(root):
+    """[name, state, text] for what offload never installs. "needs you" says what to do, and never fails a job
+    that doesn't ask for it with --needs."""
+    def row(name, ok, text, how):
+        return [name, "ready" if ok else "needs you", text if ok else how]
+
+    rows = []
+    ok, os_version = output(["/usr/bin/sw_vers", "-productVersion"], root, 15)
+    rows.append(["macos", "ready", os_version if ok else "its version can't be read"])
+    rows.append(row("jq", os.path.exists("/usr/bin/jq"), "/usr/bin/jq", "it comes with macOS 15 and later"))
+    version, here = xcode_version(root), []
+    if not os.path.isdir(XCODE_DEV):
+        rows.append(row("xcode", False, "", "install Xcode from the App Store there, then: setup --here"))
+        rows.append(row("ios", False, "", "needs Xcode first"))
+    else:
+        steps = xcode_steps(root)
+        if steps or not version:
+            here.append("")
+        rows.append(row("xcode", version and not steps, version, "%s: setup --here" % (steps[0][0] if steps else "Xcode can't be run")))
+        ios = not steps and tool_ready("ios", root)
+        if not ios:
+            here.append("--ios")
+        rows.append(row("ios", ios, "Xcode's iOS platform", "Xcode's iOS platform isn't downloaded: setup --here --ios"))
+    ui, why = ui_state(root)
+    if not ui and "password" in why:
+        here.append("--ui")
+    rows.append(row("ui", ui, "on-screen tests can start by themselves", why + (": setup --here --ui" if "password" in why else "")))
+    rows.append(row("claude token", os.path.isfile(token_path(root)), "for offload agent", TOKEN_HOW))
+    desktop = desktop_running()
+    rows.append(row("docker (colima)", not desktop, "running" if docker_ready(root) else "starts with a Docker job",
+                    "quit Docker Desktop there: Colima won't start beside it"))
+    free = shutil.disk_usage(os.path.expanduser("~")).free // 10**9
+    rows.append(row("disk", free >= 20, "%d GB free" % free, "%d GB free: jobs are refused below 20" % free))
+    if here:
+        rows.append(["on that mac", "needs you", " ".join([HERE] + [f for f in here if f])])
+    return rows
+
+
+def setup_here(argv, stdout, root=None, run=None, tty=None):
+    """setup --here [--ios] [--ui]: run by a person in a terminal on this Mac. Does the steps that need an admin
+    password, one at a time, each shown first. sudo asks in the terminal; nothing here sees the password."""
+    root = root or ROOT
+    flags = argv[2:]
+    if [f for f in flags if f not in ("--ios", "--ui")] or len(set(flags)) != len(flags):
+        stdout.write("usage: worker.py setup --here [--ios] [--ui]\n")
+        return 2
+    if not (sys.stdin.isatty() if tty is None else tty):
+        stdout.write("offload: setup --here asks for a password, so run it in a terminal on this Mac\n")
+        return 75
+    run = run or (lambda command: subprocess.call(command))
+
+    def do(why, command, sudo=True):
+        command = (["/usr/bin/sudo", "--"] if sudo else []) + command
+        stdout.write("offload: %s. Running: %s\n" % (why, " ".join(command)))
+        stdout.flush()
+        code = run(command)
+        if code:
+            stdout.write("offload: that failed (exit %s), so setup stopped here\n" % code)
+        return code == 0
+
+    if not os.path.isdir(XCODE_DEV):
+        stdout.write("offload: Xcode isn't installed. Install it from the App Store, then run this again\n")
+    else:
+        for _ in range(4):  # each step uncovers the next
+            steps = xcode_steps(root)
+            if not steps:
+                break
+            if not do(*steps[0]):
+                return 1
+        else:
+            stdout.write("offload: Xcode still isn't ready after its steps\n")
+            return 1
+        if "--ios" in flags and not tool_ready("ios", root):
+            if not do("Xcode's iOS platform isn't downloaded (a large download)",
+                      ["/usr/bin/xcodebuild", "-downloadPlatform", "iOS"], sudo=False):
+                return 1
+    if "--ui" in flags and "password" in ui_state(root)[1]:
+        if not do("on-screen tests ask for a password each time",
+                  ["/usr/bin/automationmodetool", "enable-automationmode-without-authentication"]):
+            return 1
+        stdout.write("offload: the first on-screen test may still ask to control this Mac. Only someone at its "
+                     "screen can allow that\n")
+    if not os.path.isfile(token_path(root)):
+        stdout.write("offload: no Claude token, so offload agent can't run here. To add one:\n"
+                     "  claude setup-token\n"
+                     "  umask 077; read -rs T; printf '%s\\n' \"$T\" > ~/offload/claude-token; unset T\n")
+    left = 0
+    for name, state, text in system_rows(root):
+        stdout.write("%-16s %-10s %s\n" % (name, state, text))
+        left += state != "ready"
+    stdout.write("offload: setup here %s\n" % ("needs-you" if left else "ready"))
+    return 1 if left else 0
 
 
 # ---- Docker, from a Colima of offload's own ----
@@ -2372,6 +2500,8 @@ def release_here(argv, stdout):
 def main(argv, stdin, stdout):
     if argv[:2] == ["release", "--here"]:  # never reachable through entry.py, which passes one word
         return release_here(argv, stdout)
+    if argv[:2] == ["setup", "--here"]:  # nor this
+        return setup_here(argv, stdout)
     if len(argv) == 2 and argv[0] == "agent-run":  # nor this: it's an agent job's own command
         try:
             return agent_run(argv[1])

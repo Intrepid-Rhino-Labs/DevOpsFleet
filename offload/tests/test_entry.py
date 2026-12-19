@@ -47,7 +47,8 @@ class Entry(unittest.TestCase):
                         "offload run %s status extra" % sha, " offload run %s status" % sha,
                         "offload  run %s status" % sha, "offload run %s status" % sha.upper(),
                         "offload run ../../x status", "offload install " + sha[:-1], "offload install %s x" % sha,
-                        "offload 'run' %s status" % sha, "python3 -c 'print(1)'", "offload run %s release" % sha):
+                        "offload 'run' %s status" % sha, "python3 -c 'print(1)'", "offload run %s release" % sha,
+                        "offload run %s setup --here" % sha, "offload run %s release --here" % sha):
             rc, out, _ = self.ask(request, b"print('ran')")
             self.assertEqual((rc, out), (entry.REFUSED, b""), request)
         self.assertFalse(os.path.exists(made))

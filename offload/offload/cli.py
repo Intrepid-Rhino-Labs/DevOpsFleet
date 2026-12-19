@@ -184,15 +184,22 @@ def take(cwd, config):
 def cmd_setup(args, config):
     with open(os.path.join(REPO, "tools.json")) as f:
         tools = json.load(f)
-    worst, names = 0, every(args, config)
+    worst, names, last = 0, every(args, config), []
     for m in names:
         if len(names) > 1:
             print("== %s" % m)
         reply = remote.call(m, "setup", {"tools": tools, "check": args.check}, timeout=120 if args.check else 3600)
         for name, state, text in reply["tools"]:
             print("%-16s %-10s %s" % (name, state, text))
-        # Colima is started when it's needed, so "stopped" isn't a problem.
-        worst = max(worst, 1 if any(state == "missing" for _, state, _ in reply["tools"]) else 0)
+        # "missing" is something setup installs and couldn't, or hasn't yet with --check. "needs you" is something
+        # only a person at that Mac can do. Either way the follower isn't ready for every kind of job.
+        left = {want: [n for n, state, _ in reply["tools"] if state == want and n != "on that mac"]
+                for want in ("missing", "needs you")}
+        state = "missing" if left["missing"] else "needs-you" if left["needs you"] else "ready"
+        named = left["missing"] or left["needs you"]
+        last.append("offload: setup %s %s%s" % (m, state, " " + ",".join(n.replace(" ", "-") for n in named) if named else ""))
+        worst = max(worst, 0 if state == "ready" else 1)
+    print("\n".join(last))
     return worst
 
 
