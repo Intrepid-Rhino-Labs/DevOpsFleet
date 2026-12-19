@@ -81,6 +81,8 @@ export const approveEnrollment = (request, form) => adminPost(`/api/enrollments/
 export const rejectEnrollment = request => adminPost(`/api/enrollments/${encodeURIComponent(request)}/reject`);
 export const revokeMachine = id => adminPost(`/api/machines/${encodeURIComponent(id)}/revoke`);
 export const requestUpdate = id => adminPost(`/api/machines/${encodeURIComponent(id)}/update`);
+// Whether the relay asks this Mac to install each new Fleet release, with nobody asking.
+export const autoUpdateFleet = (id, on) => adminPost(`/api/machines/${encodeURIComponent(id)}/auto-update`, { on });
 
 // ---- saved screen sign-ins (ciphertext only; see vault.js) ----
 

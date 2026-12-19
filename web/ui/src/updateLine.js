@@ -45,9 +45,11 @@ export function updateLine(m) {
   // An agent before 0.2.11 says only this, such as "Fleet 0.2.10 starts once its terminal sessions end".
   if (m.update_waiting) return { text: `${base} · ${m.update_waiting}`, tone: 'warn', offer: null };
   const req = m.update_request;
-  if (req && !req.result) return { text: `${base} · updating to ${req.version}…`, tone: 'warn', offer: null };
+  // The relay asks by itself for a Mac set to install each release (its name for that is fixed in updates.go).
+  const itself = req?.by === 'relay (auto update)' ? ' by itself' : '';
+  if (req && !req.result) return { text: `${base} · updating to ${req.version}${itself}…`, tone: 'warn', offer: null };
   if (req && req.result && !req.result.ok) {
-    return { text: `${base} · update to ${req.version} failed: ${req.result.message}`, tone: 'danger', offer: behind };
+    return { text: `${base} · update to ${req.version}${itself} failed: ${req.result.message}`, tone: 'danger', offer: behind };
   }
   if (req && req.result?.ok) return { text: `${base} · ${req.version} installed, starting…`, tone: 'warn', offer: null };
   return { text: base, tone: 'muted', offer: behind };

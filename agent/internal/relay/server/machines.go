@@ -126,6 +126,9 @@ func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.endOffload(id)
+	if err := s.Updates.DropAuto(id); err != nil {
+		s.logf("update: forgetting %s's automatic updates: %v", id, err)
+	}
 	s.Gateway.Recheck()
 	httpx.Reply(w, 200, map[string]any{"revoked": id, "dropped": s.Gateway.Drop("machine:" + id)})
 }

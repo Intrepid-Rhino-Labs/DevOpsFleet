@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -137,6 +138,89 @@ func (u *Updates) Record(id, rid string, ok bool, message string) error {
 	return u.save(m)
 }
 
+// AutoBy is who asked, on a request the relay made itself for a Mac that installs releases automatically.
+const AutoBy = "relay (auto update)"
+
+// AutoUpdate is one entry of auto-update.json, by machine id: whether that Mac is asked to install each new
+// release with nobody asking. Tried is the last version it was asked for that way, so a release whose install
+// fails is asked for once, not at every tick.
+type AutoUpdate struct {
+	On    bool   `json:"on"`
+	By    string `json:"by"`
+	At    int64  `json:"at"`
+	Tried string `json:"tried,omitempty"`
+}
+
+func (u *Updates) autoPath() string { return u.Dir.Path("auto-update.json") }
+
+func (u *Updates) loadAuto() map[string]*AutoUpdate {
+	m := map[string]*AutoUpdate{}
+	if _, err := store.Load(u.autoPath(), &m); err != nil || m == nil {
+		return map[string]*AutoUpdate{} // a damaged file is every Mac off
+	}
+	return m
+}
+
+// SetAuto records an admin's choice for a machine.
+func (u *Updates) SetAuto(id string, on bool, by string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m := u.loadAuto()
+	m[id] = &AutoUpdate{On: on, By: by, At: time.Now().Unix()}
+	return store.Save(u.autoPath(), m, 0o600)
+}
+
+// DropAuto forgets a machine's choice: a Mac that joins again under its id starts off.
+func (u *Updates) DropAuto(id string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	m := u.loadAuto()
+	if m[id] == nil {
+		return nil
+	}
+	delete(m, id)
+	return store.Save(u.autoPath(), m, 0o600)
+}
+
+// Auto is the machines that install releases automatically.
+func (u *Updates) Auto() map[string]bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	on := map[string]bool{}
+	for id, a := range u.loadAuto() {
+		if a != nil && a.On {
+			on[id] = true
+		}
+	}
+	return on
+}
+
+// AutoAsk asks a machine that installs releases automatically for latest, as an admin's request would, and
+// says whether it did. It doesn't when the Mac runs latest or newer, doesn't say what it runs, is busy, was
+// asked for latest before (by the relay or by a person, whether or not that install worked), or is off.
+func (u *Updates) AutoAsk(id, have, latest string, busy bool) (bool, error) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	auto := u.loadAuto()
+	a := auto[id]
+	_, known := versionKey(have)
+	if _, ok := versionKey(latest); !ok || !known || a == nil || !a.On || busy || a.Tried == latest || meets(have, latest) {
+		return false, nil
+	}
+	m := u.load()
+	if r := m[id]; r != nil && r.Version == latest {
+		return false, nil
+	}
+	b := make([]byte, 8)
+	rand.Read(b)
+	m[id] = &UpdateRequest{ID: hex.EncodeToString(b), Version: latest, By: AutoBy, At: time.Now().Unix()}
+	if err := u.save(m); err != nil {
+		return false, err
+	}
+	a.Tried = latest
+	return true, store.Save(u.autoPath(), auto, 0o600)
+}
+
 // limited counts a call from a machine and says whether it is over the limit. A flood doesn't grow the list.
 func (u *Updates) limited(id string, now time.Time) bool {
 	u.mu.Lock()
@@ -206,6 +290,8 @@ func (s *Server) updateFields(m *machines.Machine, st map[string]any) map[string
 	return map[string]any{
 		"version": nilIfEmpty(have), "update_installed": nilIfEmpty(installed), "update_blocked_by": blocked,
 		"update_waiting": waiting, "update_request": req, "latest": nilIfEmpty(s.releaseVersion()),
+		// An admin's choice: the relay asks this Mac to install each new release itself.
+		"auto_update": s.Updates.Auto()[m.ID],
 		// Its offload isn't the one its Fleet bundles: a pair it's in can be updated.
 		"offload_stale": st["offload_stale"] == true,
 		// Its offload isn't one Fleet installed, so Fleet leaves it alone. nil: its Fleet is too old to say.
@@ -235,6 +321,63 @@ func (s *Server) askUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.Reply(w, 200, map[string]any{"request": req})
+}
+
+// setAutoUpdate: an admin says whether a Mac installs new releases with nobody asking.
+func (s *Server) setAutoUpdate(w http.ResponseWriter, r *http.Request) {
+	by := s.admin(w, r)
+	if by == nil {
+		return
+	}
+	m, err := s.Registry.Get(r.PathValue("id"))
+	if err != nil || m == nil || m.Status != "active" {
+		httpx.Error(w, httpx.Fail(404, "unknown machine"))
+		return
+	}
+	var b struct {
+		On any `json:"on"`
+	}
+	if err := httpx.ReadJSON(r, 4096, &b); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	on, ok := b.On.(bool)
+	if !ok {
+		httpx.Error(w, httpx.Fail(400, "on must be true or false"))
+		return
+	}
+	if err := s.Updates.SetAuto(m.ID, on, by.Name); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.Reply(w, 200, map[string]any{"auto_update": on})
+}
+
+// autoUpdateFleet asks each Mac that installs releases automatically, and runs an older Fleet than the relay's
+// release, to install it. The relay only asks, as an admin's click does: the Mac's agent fetches the release
+// itself and installs it only if it is newer, signed by its own team and notarized. A Mac with an offload job
+// running is asked once the job has ended, so the agent's restart doesn't cut it off.
+func (s *Server) autoUpdateFleet(ms []*machines.Machine) {
+	latest := s.releaseVersion()
+	on := s.Updates.Auto()
+	if latest == "" || len(on) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	for _, m := range ms {
+		if !on[m.ID] || !s.Gateway.Online(m.Ports().Web) {
+			continue
+		}
+		st := s.agentGet(ctx, m, "status")
+		have, _ := st["version"].(string)
+		asked, err := s.Updates.AutoAsk(m.ID, have, latest, len(offloadJobs(st, "offload_jobs", 1)) > 0)
+		if err != nil {
+			s.logf("update: asking %s to install Fleet %s: %v", m.ID, latest, err)
+		} else if asked {
+			s.logf("update: asked %s to install Fleet %s by itself", m.ID, latest)
+		}
+	}
 }
 
 // agentMachine is the active machine whose agent key r carries, or nil after replying 401.

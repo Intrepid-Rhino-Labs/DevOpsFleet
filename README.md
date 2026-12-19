@@ -11,7 +11,9 @@ any of them from the `fleet` command line or from a browser: a terminal, or a sc
   to it, reports the machine's status, and can lend spare capacity as compute slots under rules the owner
   sets (`fleet-agent run | enroll | check | state | compute pause|resume | leave`).
 - **Fleet.app** (`macapp/`, Swift): the Mac menu-bar app around the agent: join a fleet, offer slots, pause,
-  and update itself from the menu or the dashboard.
+  and update itself from the menu or the dashboard. A Mac an admin sets to install new releases automatically (in its
+  details on the dashboard) is asked by the relay for each release, once no offload job runs there; it still installs
+  only a newer build, signed and notarized as its own.
 - **`fleet`** (`fleet/`): the command line. `fleet sync HOST` lists the fleet's Macs through the relay's
   `admin` login, then `fleet screen|terminal [machine]` reaches them through it. Its key goes on your page
   of the dashboard.

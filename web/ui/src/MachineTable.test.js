@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { ref } from 'vue';
 import MachineTable from './MachineTable.vue';
 
 const now = Math.floor(Date.now() / 1000);
@@ -164,6 +165,34 @@ describe('MachineTable', () => {
     expect(job.find('b').exists()).toBe(false);
     await w.find('tr[data-machine="mbp"] [data-test="toggle-details"]').trigger('click');
     expect(w.find('[data-test="machine-details"]').exists()).toBe(false);
+  });
+
+  it('lets an admin set a Mac to install new Fleet releases by itself', async () => {
+    const calls = [];
+    vi.stubGlobal('fetch', vi.fn(async (url, opts) => {
+      calls.push([url, opts?.method, opts?.body]);
+      return { ok: true, json: async () => (String(url).endsWith('/jobs') ? { available: true, running: [], recent: [] } : { auto_update: true }) };
+    }));
+    const ms = machines().map(m => ({ ...m, checked: now, version: m.id === 'mbp' ? '0.2.35' : null, auto_update: false }));
+    const w = mount(MachineTable, { props: { machines: ms, pairs: [] } });
+    await w.find('tr[data-machine="mbp"] [data-test="toggle-details"]').trigger('click');
+    await flushPromises();
+    const box = w.find('[data-test="auto-update-fleet"]');
+    expect(box.element.checked).toBe(false);
+    await box.setValue(true);
+    await flushPromises();
+    expect(calls).toContainEqual(['/api/machines/mbp/auto-update', 'POST', JSON.stringify({ on: true })]);
+    expect(w.emitted('changed')).toHaveLength(1);
+    // The saved choice shows; a Mac too old to say its version, and a member, get no switch.
+    await w.setProps({ machines: ms.map(m => ({ ...m, auto_update: m.id === 'mbp' })) });
+    expect(w.find('[data-test="auto-update-fleet"]').element.checked).toBe(true);
+    await w.find('tr[data-machine="lender"] [data-test="toggle-details"]').trigger('click');
+    await flushPromises();
+    expect(w.findAll('[data-test="auto-update-fleet"]')).toHaveLength(1);
+    const member = mount(MachineTable, { props: { machines: ms, pairs: [] }, global: { provide: { isAdmin: ref(false) } } });
+    await member.find('tr[data-machine="mbp"] [data-test="toggle-details"]').trigger('click');
+    await flushPromises();
+    expect(member.find('[data-test="auto-update-fleet"]').exists()).toBe(false);
   });
 
   it('pages recent jobs ten at a time, newest first', async () => {
