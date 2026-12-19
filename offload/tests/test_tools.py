@@ -82,6 +82,54 @@ class Tools(unittest.TestCase):
             self.install()
         self.assertEqual(os.listdir(os.path.join(self.root, "tools")), ["tool-1.0"])
 
+    def test_a_zip_is_unpacked_like_a_tarball(self):
+        import zipfile
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for name, mode, data in (("top/bin/tool", 0o755, "#!/bin/sh\necho Version: 1.0\n"),
+                                     ("top/share/tool/presets.yml", 0o644, "a: 1\n")):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (0o100000 | mode) << 16
+                z.writestr(info, data)
+        self.archive = out.getvalue()
+        self.tool = dict(self.tool, expect="1.0", sha256=hashlib.sha256(self.archive).hexdigest())
+        self.install()
+        self.assertEqual(w.archive_state(self.tool, self.root), (True, "Version: 1.0"))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "tools", "tool-1.0", "share", "tool", "presets.yml")))
+
+    def test_java_is_the_pinned_one_first_then_the_macs_own(self):
+        system = [(True, "/Library/Java/JavaVirtualMachines/x/Contents/Home")]
+        with mock.patch.object(w, "output", lambda *a, **k: system[0]):
+            self.assertEqual(w.java_home(self.root), system[0][1])
+            self.assertTrue(w.tool_ready("java", self.root))
+            system[0] = (False, "Unable to locate a Java Runtime.")
+            self.assertIsNone(w.java_home(self.root))
+            self.assertFalse(w.tool_ready("java", self.root))
+            d = os.path.join(self.root, "tools", "java-21.0.13.1")
+            os.makedirs(os.path.join(d, "Contents", "Home", "bin"))
+            self.assertIsNone(w.java_home(self.root))  # a folder that setup didn't finish doesn't count
+            w.write_json(os.path.join(d, ".offload-tool.json"), {"sha256": "x"})
+            system[0] = (True, "/Library/Java/JavaVirtualMachines/x/Contents/Home")
+            self.assertEqual(w.java_home(self.root), os.path.join(d, "Contents", "Home"))
+            job = os.path.join(self.root, "job")
+            os.mkdir(job)
+            env = w.job_env(job, None, self.root)
+        self.assertEqual(env["JAVA_HOME"], os.path.join(d, "Contents", "Home"))
+        self.assertIn(os.path.join(d, "Contents", "Home", "bin"), env["PATH"].split(":"))
+
+    def test_xcodegen_is_on_a_jobs_path_once_installed(self):
+        self.assertFalse(w.tool_ready("xcodegen", self.root))
+        d = os.path.join(self.root, "tools", "xcodegen-2.49.1")
+        os.makedirs(os.path.join(d, "bin"))
+        w.write_json(os.path.join(d, ".offload-tool.json"), {"sha256": "x"})
+        self.assertTrue(w.tool_ready("xcodegen", self.root))
+        job = os.path.join(self.root, "job")
+        os.mkdir(job)
+        with mock.patch.object(w, "output", lambda *a, **k: (False, "")):
+            path = w.job_env(job, None, self.root)["PATH"].split(":")
+        self.assertIn(os.path.join(d, "bin"), path)
+        self.assertLess(path.index(os.path.join(d, "bin")), path.index("/usr/bin"))
+
     def test_colimas_folders_exist_before_even_its_version_check(self):
         self.archive = (b'#!/bin/sh\nfor d in "$COLIMA_HOME" "$LIMA_HOME" "$COLIMA_CACHE_HOME" "$DOCKER_CONFIG"; do\n'
                         b'  [ -d "$d" ] || { echo "missing $d"; exit 1; }\ndone\necho colima version v0.10.3\n')
@@ -107,14 +155,120 @@ class Tools(unittest.TestCase):
             self.assertEqual(states, ["missing", "installed", "missing"])
             self.assertEqual(w.setup(tools, False, self.root)[1][1], "ready")
 
-    def test_system_tools_offload_doesnt_install_are_not_here_not_missing(self):
-        def absent(argv, root, timeout=30, more=(), keep=400):
-            if argv[0] in ("/usr/libexec/java_home", "/usr/bin/xcodebuild", "/usr/bin/jq"):
-                return False, "not installed"
-            return self.output(argv, root, timeout, more, keep)
-        with mock.patch.object(w, "output", absent), mock.patch.object(w, "tool_ready", lambda *a: False):
-            rows = {r[0]: r[1] for r in w.setup({"archives": [], "python": "3.12"}, True, self.root)}
-        self.assertEqual([rows[n] for n in ("java 21", "jq", "xcode", "ios")], ["not here"] * 4)
+    def system(self, **answers):
+        """system_rows on a Mac that answers like this; anything not named is as a ready Mac would say."""
+        said = {"/usr/bin/sw_vers": (True, "27.3"), "/usr/bin/xcodebuild": (True, "Xcode 27.3\nBuild version 27C47"),
+                "/usr/bin/xcode-select": (True, "/Applications/Xcode.app/Contents/Developer"),
+                "/usr/bin/stat": (True, os.path.basename(os.path.expanduser("~"))),
+                "/usr/bin/automationmodetool": (True, "Automation Mode is disabled.\nThis device DOES NOT REQUIRE user "
+                                                "authentication to enable Automation Mode.")}
+        said.update({"/usr/bin/" + k: v for k, v in answers.items() if k not in ("app", "ios", "desktop")})
+        isdir = os.path.isdir
+        with mock.patch.object(w, "output", lambda argv, *a, **k: said[argv[0]]), \
+                mock.patch.object(w, "tool_ready", lambda need, root: answers.get("ios", True)), \
+                mock.patch.object(w, "desktop_running", lambda: answers.get("desktop", False)), \
+                mock.patch.object(w, "docker_ready", lambda root: False), \
+                mock.patch.object(w.os.path, "isdir", lambda p: answers.get("app", True) if p == w.XCODE_DEV else isdir(p)):
+            return {r[0]: r[1:] for r in w.system_rows(self.root)}
+
+    def test_a_ready_mac_needs_only_what_it_really_lacks(self):
+        rows = self.system()
+        self.assertEqual(rows["xcode"], ["ready", "27.3 (27C47)"])
+        self.assertEqual(rows["macos"], ["ready", "27.3"])
+        self.assertEqual(rows["docker (colima)"], ["ready", "starts with a Docker job"])
+        self.assertEqual([n for n, r in rows.items() if r[0] != "ready"], ["claude token"])  # nothing made one here
+        self.assertNotIn("on that mac", rows)
+        with open(w.token_path(self.root), "w"):
+            pass
+        self.assertEqual({r[0] for r in self.system().values()}, {"ready"})
+
+    def test_what_only_a_person_can_do_needs_you_and_names_the_command(self):
+        rows = self.system(app=False)
+        self.assertEqual(rows["xcode"], ["needs you", "install Xcode from the App Store there, then: setup --here"])
+        self.assertEqual(rows["ios"][0], "needs you")
+        self.assertNotIn("on that mac", rows)  # nothing to run until Xcode is there
+        rows = self.system(**{"xcode-select": (True, "/Library/Developer/CommandLineTools"), "ios": False,
+                              "automationmodetool": (True, "Automation Mode is disabled.\nThis device requires user "
+                                                     "authentication to enable Automation Mode.")})
+        self.assertEqual(rows["xcode"], ["needs you", "Xcode isn't the selected developer folder: setup --here"])
+        self.assertEqual(rows["ios"][0], "needs you")
+        self.assertIn("setup --here --ui", rows["ui"][1])
+        self.assertEqual(rows["on that mac"], ["needs you", w.HERE + " --ios --ui"])
+        with mock.patch.object(w, "xcode_steps", lambda root: [(w.FIRST_LAUNCH, ["x"])]):
+            rows = self.system()
+        self.assertEqual(rows["xcode"], ["ready", "27.3 (27C47); Xcode has components of its own to install (setup --here)"])
+        self.assertEqual(rows["ios"][0], "ready")
+        self.assertNotIn("on that mac", rows)
+        rows = self.system(stat=(True, "root"), desktop=True)
+        self.assertEqual(rows["ui"], ["needs you", "nobody is logged in at its screen as this user"])
+        self.assertEqual(rows["docker (colima)"][0], "needs you")
+        self.assertNotIn("on that mac", rows)
+
+    def here(self, flags, state, tty=True):
+        """Runs setup --here on a Mac in this state. Each step that runs fixes what it's for."""
+        ran, out = [], io.StringIO()
+        fixes = {"-s": "selected", "accept": "licence", "-runFirstLaunch": "launched", "-downloadPlatform": "ios",
+                 "enable-automationmode-without-authentication": "ui"}
+
+        def run(command):
+            ran.append(" ".join(command))
+            fixed = next(v for k, v in fixes.items() if k in command)
+            if fixed in state.get("fails", ()):
+                return 1
+            state[fixed] = True
+            return 0
+
+        def output(argv, *a, **k):
+            if argv[0] == "/usr/bin/xcode-select":
+                return True, w.XCODE_DEV if state.get("selected") else "/Library/Developer/CommandLineTools"
+            if argv[1:] == ["-license", "check"]:
+                return bool(state.get("licence")), ""
+            if argv[1:] == ["-checkFirstLaunchStatus"]:
+                return bool(state.get("launched")), ""
+            if argv[0] == "/usr/bin/xcodebuild":
+                return True, "Xcode 27.3\nBuild version 27C47"
+            if argv[0] == "/usr/bin/automationmodetool":
+                return True, "This device %s user authentication" % ("DOES NOT REQUIRE" if state.get("ui") else "requires")
+            return True, os.path.basename(os.path.expanduser("~")) if argv[0] == "/usr/bin/stat" else "27.3"
+
+        isdir = os.path.isdir
+        with mock.patch.object(w, "output", output), mock.patch.object(w, "desktop_running", lambda: False), \
+                mock.patch.object(w, "docker_ready", lambda root: False), \
+                mock.patch.object(w, "tool_ready", lambda need, root: bool(state.get("ios"))), \
+                mock.patch.object(w.os.path, "isdir", lambda p: state.get("app", True) if p == w.XCODE_DEV else isdir(p)):
+            code = w.setup_here(["setup", "--here"] + flags, out, self.root, run, tty)
+        return code, ran, out.getvalue()
+
+    def test_setup_here_runs_only_the_steps_this_mac_needs_in_order(self):
+        with open(w.token_path(self.root), "w"):
+            pass
+        code, ran, out = self.here(["--ios", "--ui"], {})
+        self.assertEqual(ran, ["/usr/bin/sudo -- /usr/bin/xcode-select -s " + w.XCODE_DEV,
+                               "/usr/bin/sudo -- /usr/bin/xcodebuild -license accept",
+                               "/usr/bin/sudo -- /usr/bin/xcodebuild -runFirstLaunch",
+                               "/usr/bin/xcodebuild -downloadPlatform iOS",
+                               "/usr/bin/automationmodetool enable-automationmode-without-authentication"])  # it refuses sudo
+        self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup here ready"))
+        for step in ran:
+            self.assertLess(out.index(step), out.index("macos"))  # each is shown, before the report
+        done = {"selected": True, "licence": True, "launched": True, "ios": True, "ui": True}
+        self.assertEqual(self.here(["--ios", "--ui"], dict(done))[:2], (0, []))
+        code, ran, out = self.here([], {"selected": True, "licence": True})
+        self.assertEqual(ran, ["/usr/bin/sudo -- /usr/bin/xcodebuild -runFirstLaunch"])  # no flag, so no iOS or UI step
+        self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup here needs-you"))
+
+    def test_setup_here_stops_at_a_failed_step_and_needs_a_terminal_and_xcode(self):
+        code, ran, out = self.here(["--ui"], {"fails": ["licence"]})
+        self.assertEqual((code, len(ran)), (1, 2))
+        self.assertIn("that failed (exit 1), so setup stopped here", out)
+        code, ran, out = self.here([], {}, tty=False)
+        self.assertEqual((code, ran), (75, []))
+        code, ran, out = self.here(["--ios"], {"app": False})
+        self.assertEqual(ran, [])
+        self.assertIn("Install it from the App Store", out)
+        self.assertIn("claude setup-token", out)  # no token here either
+        for bad in (["--force"], ["--ui", "--ui"], ["x"]):
+            self.assertEqual(self.here(bad, {})[:2], (2, []))
 
     def test_xcode_and_ios_are_checked_by_running_them(self):
         xcode, listed = (True, "Xcode 26.3\nBuild version 17C529"), "== Runtimes ==\n"
@@ -144,13 +298,29 @@ class Tools(unittest.TestCase):
                 self.assertFalse(w.tool_ready("xcode", "/x"))
                 self.assertFalse(w.tool_ready("ios", "/x"))
 
+    def test_a_major_version_of_xcode_and_on_screen_tests_can_be_asked_for(self):
+        said = {"/usr/bin/xcodebuild": (True, "Xcode 27.3\nBuild version 27C47"), "/usr/bin/sw_vers": (True, "27.3"),
+                "/usr/bin/stat": (True, os.path.basename(os.path.expanduser("~"))),
+                "/usr/bin/automationmodetool": (True, "This device DOES NOT REQUIRE user authentication to enable it.")}
+        with mock.patch.object(w, "output", lambda argv, *a, **k: said[argv[0]]):
+            self.assertEqual([w.tool_ready(n, "/x") for n in ("xcode-27", "xcode-26", "xcode-2", "xcode-27.3", "ui")],
+                             [True, False, False, False, True])
+            self.assertEqual(w.has(["node", "xcode-27"], "/x"), {"xcode": "27.3 (27C47)", "macos": "27.3"})
+            self.assertEqual(w.has(["node", "java"], "/x"), {})
+            said["/usr/bin/automationmodetool"] = (True, "This device requires user authentication to enable it.")
+            self.assertFalse(w.tool_ready("ui", "/x"))
+            said["/usr/bin/xcodebuild"] = (False, "xcode-select: error: tool 'xcodebuild' requires Xcode")
+            self.assertFalse(w.tool_ready("xcode-27", "/x"))
+            self.assertEqual(w.has(["ios"], "/x"), {"xcode": None, "macos": "27.3"})
+
     def test_pinned_tools_are_complete(self):
         with open(os.path.join(os.path.dirname(remote.WORKER), "tools.json")) as f:
             tools = json.load(f)
         hashes = []
         for listed in tools["archives"]:
-            self.assertEqual(set(listed["chips"]), {"x86_64", "arm64"})
-            for name in listed["chips"]:
+            universal = set(listed["chips"]) == {"universal"}
+            self.assertTrue(universal or set(listed["chips"]) == {"x86_64", "arm64"}, listed["name"])
+            for name in ("x86_64", "arm64"):
                 t = w.for_chip(listed, name)
                 w.archive_dir(t, "/")
                 self.assertNotIn("chips", t)
@@ -159,13 +329,18 @@ class Tools(unittest.TestCase):
                 self.assertIn(t["version"], t["url"])
                 wrong = ("arm64", "aarch64") if name == "x86_64" else ("x86_64", "x64", "amd64")
                 self.assertFalse([x for x in wrong if x in t["url"]], t["url"])
-                hashes.append(t["sha256"])
+                if not universal or name == "arm64":
+                    hashes.append(t["sha256"])
         self.assertEqual(len(hashes), len(set(hashes)))
+        self.assertEqual({t["name"] for t in tools["archives"]},
+                         {"node", "go", "uv", "java", "xcodegen", "lima", "colima", "docker", "claude"})
 
     def test_the_real_chip_is_used_and_a_missing_build_is_refused(self):
         for answer, name in (((True, "1"), "arm64"), ((True, "0"), "x86_64"), ((False, "unknown oid"), "x86_64")):
             with mock.patch.object(w, "output", lambda *a, **k: answer):
                 self.assertEqual(w.chip(), name)
+        both = {"name": "x", "chips": {"universal": {"url": "u", "sha256": "s"}}}
+        self.assertEqual([w.for_chip(both, c)["url"] for c in ("arm64", "x86_64")], ["u", "u"])
         with self.assertRaisesRegex(w.Refused, "no pinned build for arm64"):
             w.for_chip({"name": "x", "chips": {"x86_64": {"url": "u", "sha256": "s"}}}, "arm64")
 
@@ -186,11 +361,32 @@ class Docker(unittest.TestCase):
             self.ran.append(args[0])
             self.ready = args[0] == "start"
 
-        for patch in (mock.patch.object(w, "run_colima", run), mock.patch.object(w, "docker_ready", lambda r: self.ready),
+        # Whether this Mac has a docker client of its own must not matter.
+        for patch in (mock.patch.object(w, "DOCKER", "/bin/sh"),
+                      mock.patch.object(w, "run_colima", run), mock.patch.object(w, "docker_ready", lambda r: self.ready),
                       mock.patch.object(w, "docker", lambda *a: (self.ready, "info")),
                       mock.patch.object(w, "desktop_running", lambda: self.desktop)):
             patch.start()
             self.addCleanup(patch.stop)
+
+    def test_a_mac_without_docker_uses_the_pinned_client_and_one_with_it_keeps_its_own(self):
+        d = os.path.join(self.root, "tools", "docker-29.10.2")
+        with mock.patch.object(w, "DOCKER", os.path.join(self.root, "none", "docker")):
+            self.assertEqual(w.cant_start_colima(self.root), "it has no docker command (offload setup)")
+            with self.assertRaisesRegex(w.Refused, "no docker command"):
+                w.control_docker("start", self.root)
+            os.mkdir(d)
+            w.write_json(os.path.join(d, ".offload-tool.json"), {"sha256": "x"})
+            with open(os.path.join(d, "docker"), "w"):
+                pass
+            self.assertEqual(w.docker_program(self.root), os.path.join(d, "docker"))
+            self.assertEqual(w.cant_start_colima(self.root), "")
+        self.assertEqual(w.colima_env(self.root)["PATH"].split(":")[-1], d)  # Colima looks for docker on its PATH
+        own = os.path.join(self.root, "docker")
+        with open(own, "w"):
+            pass
+        with mock.patch.object(w, "DOCKER", own):
+            self.assertEqual(w.docker_program(self.root), own)
 
     def test_start_stop_and_status(self):
         self.assertFalse(w.control_docker("status", self.root)["running"])

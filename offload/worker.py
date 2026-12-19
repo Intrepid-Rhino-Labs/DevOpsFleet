@@ -477,7 +477,7 @@ def chip():
 
 def for_chip(tool, name):
     """The tool with this chip's download."""
-    build = tool["chips"].get(name)
+    build = tool["chips"].get(name) or tool["chips"].get("universal")  # one download that runs on both
     if not build:
         raise Refused("there's no pinned build for " + name)
     return dict({k: v for k, v in tool.items() if k != "chips"}, url=build["url"], sha256=build["sha256"])
@@ -526,6 +526,7 @@ def install_archive(tool, root):
             os.rename(archive, os.path.join(out, tool["file"]))
             os.chmod(os.path.join(out, tool["file"]), 0o755)
         else:
+            # bsdtar works out the format by itself, so this unpacks a .zip as well as a .tar.gz.
             ok, text = output(["/usr/bin/tar", "-xzf", archive, "-C", out, "--strip-components", str(tool["strip"])],
                               root, 600)
             if not ok:
@@ -577,16 +578,152 @@ def setup(tools, check, root=None):
             results.append(["python " + tools["python"], did if ok else "missing", text])
         else:
             results.append(["python " + tools["python"], "missing", "needs uv"])
-    # The system's own tools, which offload never installs: "not here" isn't a failure, since only jobs that ask
-    # for one with --needs use it, and those are refused on a Mac without it.
-    for name, argv in (("java 21", ["/usr/libexec/java_home", "-F", "-v", "21"]),
-                       ("jq", ["/usr/bin/jq", "--version"]),
-                       ("xcode", ["/usr/bin/xcodebuild", "-version"])):
-        ok, text = output(argv, root)
-        results.append([name, "ready" if ok else "not here", text.replace("\n", " ")])
-    results.append(["ios", "ready" if tool_ready("ios", root) else "not here", "Xcode's iOS platform"])
-    results.append(["docker (colima)", "ready" if docker_ready(root) else "stopped", "offload docker start|stop|status"])
-    return results
+    return results + system_rows(root)
+
+
+# ---- what offload can't install: someone has to do it on the Mac itself ----
+#
+# A row that isn't ready says "needs you", with what to do. Most of it is one command there: setup --here.
+
+XCODE_APP = "/Applications/Xcode.app"
+XCODE_DEV = XCODE_APP + "/Contents/Developer"
+HERE = '/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here'
+TOKEN_HOW = "in a terminal there: claude setup-token, then save it as ~/offload/claude-token (see offload's README)"
+
+
+FIRST_LAUNCH = "Xcode has components of its own to install"
+
+
+def xcode_version(root):
+    """"27.3 (27C47)", or "" if Xcode can't be run."""
+    ok, text = output(["/usr/bin/xcodebuild", "-version"], root, 15)
+    m = re.search(r"(?m)^Xcode (\d[\d.]*)\s+Build version (\S+)", text) if ok else None
+    return "%s (%s)" % (m.group(1), m.group(2)) if m else ""
+
+
+def xcode_steps(root):
+    """The admin steps Xcode still needs, in order, as (why, command). Each is checked without changing anything.
+    A later one can't be checked until the ones before it are done, so it's only listed once they are."""
+    ok, selected = output(["/usr/bin/xcode-select", "-p"], root, 15)
+    if not (ok and re.match(r"/Applications/Xcode[^/]*\.app/Contents/Developer\Z", selected)):
+        return [("Xcode isn't the selected developer folder", ["/usr/bin/xcode-select", "-s", XCODE_DEV])]
+    if not output(["/usr/bin/xcodebuild", "-license", "check"], root, 30)[0]:
+        return [("Xcode's licence isn't accepted", ["/usr/bin/xcodebuild", "-license", "accept"])]
+    if not output(["/usr/bin/xcodebuild", "-checkFirstLaunchStatus"], root, 30)[0]:
+        return [(FIRST_LAUNCH, ["/usr/bin/xcodebuild", "-runFirstLaunch"])]
+    return []
+
+
+def ui_state(root):
+    """(ready, why not) for tests that drive the screen: this user is logged in at it, and Xcode may turn on
+    automation mode without asking for a password."""
+    ok, who = output(["/usr/bin/stat", "-f", "%Su", "/dev/console"], root, 15)
+    if not ok or who != os.path.basename(os.path.expanduser("~")):
+        return False, "nobody is logged in at its screen as this user"
+    ok, text = output(["/usr/bin/automationmodetool"], root, 15)
+    if ok and re.search(r"(?i)does not require user authentication|automation mode is enabled", text):
+        return True, ""
+    return False, "automation mode needs a password each time"
+
+
+def system_rows(root):
+    """[name, state, text] for what offload never installs. "needs you" says what to do, and never fails a job
+    that doesn't ask for it with --needs."""
+    def row(name, ok, text, how):
+        return [name, "ready" if ok else "needs you", text if ok else how]
+
+    rows = []
+    ok, os_version = output(["/usr/bin/sw_vers", "-productVersion"], root, 15)
+    rows.append(["macos", "ready", os_version if ok else "its version can't be read"])
+    rows.append(row("jq", os.path.exists("/usr/bin/jq"), "/usr/bin/jq", "it comes with macOS 15 and later"))
+    version, here = xcode_version(root), []
+    if not os.path.isdir(XCODE_DEV):
+        rows.append(row("xcode", False, "", "install Xcode from the App Store there, then: setup --here"))
+        rows.append(row("ios", False, "", "needs Xcode first"))
+    else:
+        steps = xcode_steps(root)
+        # An Xcode that runs with components still to install has been seen building and testing as usual, so
+        # that alone is only mentioned. setup --here installs them when someone runs it for anything else.
+        pending = bool(steps) and steps[0][0] == FIRST_LAUNCH
+        ok = bool(version) and (not steps or pending)
+        if not ok:
+            here.append("")
+        rows.append(row("xcode", ok, version + ("; %s (setup --here)" % FIRST_LAUNCH if pending else ""),
+                        "%s: setup --here" % (steps[0][0] if steps else "Xcode can't be run")))
+        ios = tool_ready("ios", root)
+        if not ios:
+            here.append("--ios")
+        rows.append(row("ios", ios, "Xcode's iOS platform", "Xcode's iOS platform isn't downloaded: setup --here --ios"))
+    ui, why = ui_state(root)
+    if not ui and "password" in why:
+        here.append("--ui")
+    rows.append(row("ui", ui, "on-screen tests can start by themselves", why + (": setup --here --ui" if "password" in why else "")))
+    rows.append(row("claude token", os.path.isfile(token_path(root)), "for offload agent", TOKEN_HOW))
+    desktop = desktop_running()
+    rows.append(row("docker (colima)", not desktop, "running" if docker_ready(root) else "starts with a Docker job",
+                    "quit Docker Desktop there: Colima won't start beside it"))
+    free = shutil.disk_usage(os.path.expanduser("~")).free // 10**9
+    rows.append(row("disk", free >= 20, "%d GB free" % free, "%d GB free: jobs are refused below 20" % free))
+    if here:
+        rows.append(["on that mac", "needs you", " ".join([HERE] + [f for f in here if f])])
+    return rows
+
+
+def setup_here(argv, stdout, root=None, run=None, tty=None):
+    """setup --here [--ios] [--ui]: run by a person in a terminal on this Mac. Does the steps that need an admin
+    password, one at a time, each shown first. sudo asks in the terminal; nothing here sees the password."""
+    root = root or ROOT
+    flags = argv[2:]
+    if [f for f in flags if f not in ("--ios", "--ui")] or len(set(flags)) != len(flags):
+        stdout.write("usage: worker.py setup --here [--ios] [--ui]\n")
+        return 2
+    if not (sys.stdin.isatty() if tty is None else tty):
+        stdout.write("offload: setup --here asks for a password, so run it in a terminal on this Mac\n")
+        return 75
+    run = run or (lambda command: subprocess.call(command))
+
+    def do(why, command, sudo=True):
+        command = (["/usr/bin/sudo", "--"] if sudo else []) + command
+        stdout.write("offload: %s. Running: %s\n" % (why, " ".join(command)))
+        stdout.flush()
+        code = run(command)
+        if code:
+            stdout.write("offload: that failed (exit %s), so setup stopped here\n" % code)
+        return code == 0
+
+    if not os.path.isdir(XCODE_DEV):
+        stdout.write("offload: Xcode isn't installed. Install it from the App Store, then run this again\n")
+    else:
+        for _ in range(4):  # each step uncovers the next
+            steps = xcode_steps(root)
+            if not steps:
+                break
+            if not do(*steps[0]):
+                return 1
+        else:
+            stdout.write("offload: Xcode still isn't ready after its steps\n")
+            return 1
+        if "--ios" in flags and not tool_ready("ios", root):
+            if not do("Xcode's iOS platform isn't downloaded (a large download)",
+                      ["/usr/bin/xcodebuild", "-downloadPlatform", "iOS"], sudo=False):
+                return 1
+    if "--ui" in flags and "password" in ui_state(root)[1]:
+        # Not through sudo: the tool refuses to run as root, and asks for the password itself.
+        if not do("on-screen tests ask for a password each time",
+                  ["/usr/bin/automationmodetool", "enable-automationmode-without-authentication"], sudo=False):
+            return 1
+        stdout.write("offload: the first on-screen test may still ask to control this Mac. Only someone at its "
+                     "screen can allow that\n")
+    if not os.path.isfile(token_path(root)):
+        stdout.write("offload: no Claude token, so offload agent can't run here. To add one:\n"
+                     "  claude setup-token\n"
+                     "  umask 077; read -rs T; printf '%s\\n' \"$T\" > ~/offload/claude-token; unset T\n")
+    left = 0
+    for name, state, text in system_rows(root):
+        stdout.write("%-16s %-10s %s\n" % (name, state, text))
+        left += state != "ready"
+    stdout.write("offload: setup here %s\n" % ("needs-you" if left else "ready"))
+    return 1 if left else 0
 
 
 # ---- Docker, from a Colima of offload's own ----
@@ -597,6 +734,19 @@ def setup(tools, check, root=None):
 # Where the docker command may be: Docker Desktop's, or Homebrew's on Apple silicon. It's only used as a client.
 DOCKERS = ("/usr/local/bin/docker", "/opt/homebrew/bin/docker")
 DOCKER = next((p for p in DOCKERS if os.path.exists(p)), DOCKERS[0])
+
+
+def pinned_dockers(root):
+    """The folders of the docker client setup installed, for a Mac with none of its own."""
+    return [os.path.dirname(p) for p in sorted(glob.glob(os.path.join(glob.escape(os.path.join(root, "tools")),
+                                                                    "docker-*", ".offload-tool.json")))]
+
+
+def docker_program(root):
+    """The Mac's own docker client if it has one, or else the pinned one."""
+    if os.path.exists(DOCKER):
+        return DOCKER
+    return next((os.path.join(d, "docker") for d in pinned_dockers(root)), DOCKER)
 DESKTOP_PLUGINS = "/Applications/Docker.app/Contents/Resources/cli-plugins"
 PROFILE = "offload"
 
@@ -614,7 +764,7 @@ def colima_env(root):
     # Short names: Lima's sockets are in these folders, and macOS limits socket paths to 104 characters.
     return {"COLIMA_HOME": os.path.join(root, "c"), "LIMA_HOME": os.path.join(root, "l"),
             "COLIMA_CACHE_HOME": os.path.join(root, "colima-cache"), "DOCKER_CONFIG": os.path.join(root, "d"),
-            "PATH": ":".join(found + system_path())}
+            "PATH": ":".join(found + system_path() + pinned_dockers(root))}
 
 
 def make_colima_folders(root):
@@ -630,7 +780,7 @@ def docker_socket(root):
 
 def docker(args, root, timeout=30):
     """Runs docker against offload's Colima only."""
-    return output([DOCKER, "--host", "unix://" + docker_socket(root)] + args, root, timeout, colima_env(root))
+    return output([docker_program(root), "--host", "unix://" + docker_socket(root)] + args, root, timeout, colima_env(root))
 
 
 def docker_ready(root):
@@ -654,33 +804,57 @@ def colima_start_args(root):
             "--mount-inotify=false", "--binfmt=false", "--template=false"]
 
 
+def colima_program(root):
+    tools = os.path.join(root, "tools")
+    programs = glob.glob(os.path.join(glob.escape(tools), "colima-*", "colima"))
+    if len(programs) != 1 or not glob.glob(os.path.join(glob.escape(tools), "lima-*", ".offload-tool.json")):
+        raise Refused("Colima and Lima aren't installed (offload setup)")
+    return programs[0]
+
+
+def cant_start_colima(root):
+    """Why offload's Colima couldn't be started now, or "". It changes nothing."""
+    try:
+        colima_program(root)
+    except Refused as e:
+        return str(e)
+    if not os.path.exists(docker_program(root)):
+        return "it has no docker command (offload setup)"
+    return "Docker Desktop is running, and the two shouldn't run together" if desktop_running() else ""
+
+
+def start_colima(root):
+    """Starts offload's Colima if it isn't running. Call it with docker.lock held: a Docker job holds it too."""
+    if docker_ready(root):
+        return
+    why = cant_start_colima(root)
+    if why:
+        raise Refused(why)
+    make_colima_folders(root)
+    os.makedirs(os.path.join(root, "work"), mode=0o700, exist_ok=True)
+    config = os.path.join(colima_env(root)["DOCKER_CONFIG"], "config.json")
+    if not os.path.exists(config):
+        write_json(config, {"cliPluginsExtraDirs": [DESKTOP_PLUGINS]})
+    run_colima(colima_program(root), colima_start_args(root), root)
+    if not docker_ready(root):
+        raise Refused("Colima started, but its Docker doesn't answer (see ~/offload/colima.log)")
+
+
 def control_docker(action, root=None):
     root = root or ROOT
     if action not in ("start", "stop", "status"):
         raise Refused("docker start, stop or status")
-    tools = os.path.join(root, "tools")
-    programs = glob.glob(os.path.join(glob.escape(tools), "colima-*", "colima"))
     if action != "status":
-        if len(programs) != 1 or not glob.glob(os.path.join(glob.escape(tools), "lima-*", ".offload-tool.json")):
-            raise Refused("Colima and Lima aren't installed (offload setup)")
+        program = colima_program(root)
         with open(os.path.join(root, "docker.lock"), "a") as lock:  # also held by a Docker job
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise Refused("a Docker job is running, or Colima is already starting or stopping")
-            if action == "start" and not docker_ready(root):
-                if desktop_running():
-                    raise Refused("Docker Desktop is running, and the two shouldn't run together")
-                make_colima_folders(root)
-                os.makedirs(os.path.join(root, "work"), mode=0o700, exist_ok=True)
-                config = os.path.join(colima_env(root)["DOCKER_CONFIG"], "config.json")
-                if not os.path.exists(config):
-                    write_json(config, {"cliPluginsExtraDirs": [DESKTOP_PLUGINS]})
-                run_colima(programs[0], colima_start_args(root), root)
-                if not docker_ready(root):
-                    raise Refused("Colima started, but its Docker doesn't answer (see ~/offload/colima.log)")
-            elif action == "stop":
-                run_colima(programs[0], ["stop", "--profile", PROFILE], root)
+            if action == "start":
+                start_colima(root)
+            else:
+                run_colima(program, ["stop", "--profile", PROFILE], root)
     ok, text = docker(["info", "--format", "{{.ServerVersion}} {{.OSType}}/{{.Architecture}}, {{.NCPU}} CPUs, "
                        "{{.MemTotal}} bytes of memory, {{.Containers}} containers"], root)
     return {"running": ok, "text": text if ok else "not running", "desktop": desktop_running()}
@@ -705,7 +879,7 @@ def run_colima(program, args, root):
 
 def container_ids(root):
     """Every container, as {id: [name, state]}, or None if they can't be listed."""
-    code, text = run_helper([DOCKER, "--host", "unix://" + docker_socket(root), "ps", "-a", "--no-trunc", "--format",
+    code, text = run_helper([docker_program(root), "--host", "unix://" + docker_socket(root), "ps", "-a", "--no-trunc", "--format",
                              "{{.ID}} {{.State}} {{.Names}}"], dict(tool_env(root), **colima_env(root)), 30,
                             errors=False)
     try:
@@ -779,6 +953,19 @@ def readings(root=None):
 BATTERY_MIN = 25
 
 
+def has(needs, root=None):
+    """What this Mac has of what a job asked for, where a name alone doesn't say: a pass on one Xcode proves
+    nothing about another."""
+    root = root or ROOT
+    out = {}
+    if any(n == "ios" or n == "ui" or n.startswith("xcode") for n in needs):
+        ok, text = output(["/usr/bin/sw_vers", "-productVersion"], root, 15)
+        out.update(xcode=xcode_version(root) or None, macos=text if ok else None)
+    if "docker" in needs and not docker_ready(root):
+        out["colima"] = "stopped"
+    return out
+
+
 def refusals(now, needs, limits, root=None):
     """Why a job would be refused right now. Empty means it would be accepted."""
     root = root or ROOT
@@ -803,31 +990,44 @@ def refusals(now, needs, limits, root=None):
         why.append("it's already running %d jobs" % now["jobs"])
     for need in needs:
         if need == "docker":
-            if not docker_ready(root):
-                why.append("its Colima isn't running (offload docker start)")
-            elif lock_busy(os.path.join(root, "docker.lock")):
+            # A stopped Colima isn't a reason: the job starts it. Only what would stop it starting is.
+            if lock_busy(os.path.join(root, "docker.lock")):
                 why.append("it's already running a Docker job")
             else:
-                why += [b for b in [blocked(root, docker=True)] if b]
+                cant = "" if docker_ready(root) else cant_start_colima(root)
+                why += [b for b in [cant or blocked(root, docker=True)] if b]
         elif not tool_ready(need, root):
             why.append("it doesn't have " + need)
     return why
+
+
+def java_home(root):
+    """Java 21's home: the pinned one if setup installed it, or else the Mac's own. None if there's neither."""
+    pinned = sorted(glob.glob(os.path.join(glob.escape(os.path.join(root, "tools")), "java-21.*", ".offload-tool.json")))
+    if pinned:
+        return os.path.join(os.path.dirname(pinned[-1]), "Contents", "Home")
+    ok, found = output(["/usr/libexec/java_home", "-F", "-v", "21"], root)
+    return found if ok and found else None
 
 
 def tool_ready(need, root):
     tools = os.path.join(root, "tools")
     if re.match(r"(node|go|uv)-[0-9.]+\Z", need):
         return os.path.isfile(os.path.join(tools, need, ".offload-tool.json"))
-    if need in ("node", "go", "uv"):
+    if need in ("node", "go", "uv", "xcodegen"):
         return bool(glob.glob(os.path.join(glob.escape(tools), need + "-*", ".offload-tool.json")))
     if need == "python":
         return bool(glob.glob(os.path.join(glob.escape(tools), "python", "cpython-3.12*")))
     if need == "java":
-        return output(["/usr/libexec/java_home", "-F", "-v", "21"], root)[0]
+        return java_home(root) is not None
     if need == "jq":
         return os.path.exists("/usr/bin/jq")
     if need == "xcode":
         return xcode_ready(root)
+    if re.match(r"xcode-\d+\Z", need):  # one major version, for work that a newer or older Xcode would change
+        return xcode_version(root).split(".")[0] == need[6:]
+    if need == "ui":
+        return ui_state(root)[0]
     if need == "ios":
         return xcode_ready(root) and ios_ready(root)
     return False
@@ -1123,7 +1323,8 @@ def start(req, root=None):
                 except OSError:
                     raise Refused("it's already running a Docker job")
                 if not docker_ready(root):
-                    raise Refused("its Colima isn't running (offload docker start)")
+                    set_phase(d, "starting Colima")  # the first start downloads its VM image, so it can take a while
+                    start_colima(root)
                 unsafe = blocked(root, docker=True)
                 if unsafe:
                     raise Refused(unsafe)
@@ -1227,7 +1428,11 @@ def job_env(d, node, root, docker_job=False):
         path.append(os.path.join(tools, "node-" + node, "bin"))
     path += [os.path.join(g, "bin") for g in sorted(glob.glob(os.path.join(glob.escape(tools), "go-*")))]
     path += sorted(glob.glob(os.path.join(glob.escape(tools), "uv-*")))
-    path += system_path()
+    path += [os.path.join(g, "bin") for g in sorted(glob.glob(os.path.join(glob.escape(tools), "xcodegen-*")))]
+    java = java_home(root)
+    if java:
+        path.append(os.path.join(java, "bin"))  # a Mac with no Java of its own has only a stub in /usr/bin
+    path += system_path() + pinned_dockers(root)  # after the Mac's own docker, if it has one
     result = dict(tool_env(root), PATH=":".join(path), TMPDIR=tmp, CI="1", GRADLE_OPTS="-Dorg.gradle.daemon=false",
                   AWS_EC2_METADATA_DISABLED="true",
                   # Never Docker Desktop, or the sign-ins in ~/.docker. Without --needs docker, there's no Docker.
@@ -1236,8 +1441,7 @@ def job_env(d, node, root, docker_job=False):
     if docker_job:
         # Testcontainers mounts the socket into a container, so it needs the socket's path inside the VM.
         result["TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE"] = "/var/run/docker.sock"
-    ok, java = output(["/usr/libexec/java_home", "-F", "-v", "21"], root)
-    if ok:
+    if java:
         result["JAVA_HOME"] = java
     return result
 
@@ -2360,6 +2564,8 @@ def release_here(argv, stdout):
 def main(argv, stdin, stdout):
     if argv[:2] == ["release", "--here"]:  # never reachable through entry.py, which passes one word
         return release_here(argv, stdout)
+    if argv[:2] == ["setup", "--here"]:  # nor this
+        return setup_here(argv, stdout)
     if len(argv) == 2 and argv[0] == "agent-run":  # nor this: it's an agent job's own command
         try:
             return agent_run(argv[1])
@@ -2386,7 +2592,7 @@ def main(argv, stdin, stdout):
             return fetch(req["job"], stdout)
         elif command == "machine":
             now = readings()
-            reply = {"readings": now, "refusals": refusals(now, req["needs"], req["limits"])}
+            reply = {"readings": dict(now, has=has(req["needs"])), "refusals": refusals(now, req["needs"], req["limits"])}
         elif command == "docker":
             reply = {"docker": control_docker(req["action"])}
         elif command == "setup":
