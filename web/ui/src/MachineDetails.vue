@@ -1,7 +1,7 @@
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, inject, onMounted, ref, watch } from 'vue';
 import { bytes, duration } from './format.js';
-import { fetchJobs } from './api.js';
+import { autoUpdateFleet, fetchJobs } from './api.js';
 import { historyLine, jobLine, offloadRole } from './offloadJobs.js';
 import { updateLine } from './updateLine.js';
 import { visible } from './visible.js';
@@ -12,6 +12,24 @@ const props = defineProps({
   machine: { type: Object, required: true }, pairs: { type: Array, default: () => [] },
   labels: { type: Object, default: () => ({}) }, cols: { type: Number, required: true },
 });
+
+const emit = defineEmits(['changed']);
+// Only admins change a Mac. Without a provider (tests, older pages) it shows.
+const isAdmin = inject('isAdmin', ref(true));
+const saving = ref(false);
+const autoError = ref('');
+async function setAuto(on) {
+  saving.value = true;
+  autoError.value = '';
+  try {
+    await autoUpdateFleet(props.machine.id, on);
+    emit('changed');
+  } catch (e) {
+    autoError.value = e.message;
+  } finally {
+    saving.value = false;
+  }
+}
 
 const jobs = ref(null);
 const error = ref('');
@@ -61,6 +79,18 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
             </template>
           </dl>
           <p class="m-0 mt-2 text-xs" data-test="role">{{ role }}</p>
+          <template v-if="isAdmin && machine.version">
+            <label class="mt-3 flex items-center gap-1.5 text-xs">
+              <input type="checkbox" :checked="machine.auto_update === true" :disabled="saving" data-test="auto-update-fleet"
+                     @change="setAuto($event.target.checked)">
+              Install new Fleet releases automatically
+            </label>
+            <p class="m-0 mt-1 text-xs text-(--color-muted)">
+              With it on, the relay asks this Mac for each new release, as the Update button does, once no offload job
+              runs here. The Mac still installs only a newer build that is signed and notarized as its own.
+            </p>
+            <p v-if="autoError" class="m-0 mt-1 text-xs text-(--color-danger)" role="alert">{{ autoError }}</p>
+          </template>
         </section>
 
         <section class="min-w-0">

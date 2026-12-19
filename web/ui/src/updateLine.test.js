@@ -27,6 +27,13 @@ describe('updateLine', () => {
     expect(updateLine(mac({ version: null })).text).toBe('Fleet 0.2.8 or older: update it on the Mac');
     expect(updateLine(mac({ version: null, online: false }))).toBe(null);
   });
+  it("says when the relay asked by itself", () => {
+    const req = { id: 'r', version: '0.2.10', by: 'relay (auto update)', result: null };
+    expect(updateLine(mac({ latest: '0.2.10', update_request: req })).text).toBe('Fleet 0.2.9 · updating to 0.2.10 by itself…');
+    expect(updateLine(mac({ latest: '0.2.10', update_request: { ...req, result: { ok: false, message: 'no' } } })).text)
+      .toBe('Fleet 0.2.9 · update to 0.2.10 by itself failed: no');
+    expect(updateLine(mac({ latest: '0.2.10', update_request: { ...req, by: 'Ada' } })).text).toBe('Fleet 0.2.9 · updating to 0.2.10…');
+  });
   it('follows a request through', () => {
     const req = { id: 'r', version: '0.2.10', result: null };
     expect(updateLine(mac({ latest: '0.2.10', update_request: req }))).toEqual(

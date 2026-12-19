@@ -100,7 +100,8 @@ const COLS = 11;
               </div>
             </td>
           </tr>
-          <MachineDetails v-if="open.has(`${m.id}:details`)" :machine="m" :pairs="pairs" :labels="labels" :cols="COLS" />
+          <MachineDetails v-if="open.has(`${m.id}:details`)" :machine="m" :pairs="pairs" :labels="labels" :cols="COLS"
+                          @changed="emit('changed')" />
           <SessionRows v-if="m.online && open.has(`${m.id}:sessions`)" :machine="m.id" :sessions="m.sessions"
                        :cols="COLS" @changed="emit('changed')" />
           <ScreenRows v-if="m.screens && open.has(`${m.id}:screens`)" :machine="m.id" :screens="m.screens"
