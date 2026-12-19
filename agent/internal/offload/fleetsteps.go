@@ -306,9 +306,26 @@ func fleets(home, tree string) bool {
 	return err == nil && slices.Contains(strings.Fields(string(data)), tree)
 }
 
+// adopt puts the installed offload in this Mac's record when it is exactly the one this Fleet bundles, whoever
+// installed it: one from a checkout that matches a release is that release's. Without this, a later Fleet would
+// take it for a copy that isn't Fleet's and never update it. Its files are checked once, before it's recorded.
+func adopt(home string) {
+	base := filepath.Join(home, ".local", "share", "fleet-offload")
+	if installedTree(home) != OffloadTree {
+		return
+	}
+	if data, err := os.ReadFile(filepath.Join(base, installedByFleet)); err == nil && slices.Contains(strings.Fields(string(data)), OffloadTree) {
+		return
+	}
+	if got, err := TreeHash(filepath.Join(base, OffloadTree)); err == nil && got == OffloadTree {
+		recordInstalled(base, OffloadTree)
+	}
+}
+
 // Stale says this Mac has an offload from an earlier Fleet: a leader's installed tree, or a follower's entry
 // script. A pair it's in can then be updated, by Fleet itself if the pair allows that.
 func Stale(home string) bool {
+	adopt(home)
 	if tree := installedTree(home); tree != "" && tree != OffloadTree && fleets(home, tree) {
 		return true
 	}
