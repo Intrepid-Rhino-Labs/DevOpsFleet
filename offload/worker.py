@@ -591,6 +591,9 @@ HERE = '/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup
 TOKEN_HOW = "in a terminal there: claude setup-token, then save it as ~/offload/claude-token (see offload's README)"
 
 
+FIRST_LAUNCH = "Xcode has components of its own to install"
+
+
 def xcode_version(root):
     """"27.3 (27C47)", or "" if Xcode can't be run."""
     ok, text = output(["/usr/bin/xcodebuild", "-version"], root, 15)
@@ -607,7 +610,7 @@ def xcode_steps(root):
     if not output(["/usr/bin/xcodebuild", "-license", "check"], root, 30)[0]:
         return [("Xcode's licence isn't accepted", ["/usr/bin/xcodebuild", "-license", "accept"])]
     if not output(["/usr/bin/xcodebuild", "-checkFirstLaunchStatus"], root, 30)[0]:
-        return [("Xcode hasn't installed its own components", ["/usr/bin/xcodebuild", "-runFirstLaunch"])]
+        return [(FIRST_LAUNCH, ["/usr/bin/xcodebuild", "-runFirstLaunch"])]
     return []
 
 
@@ -639,10 +642,15 @@ def system_rows(root):
         rows.append(row("ios", False, "", "needs Xcode first"))
     else:
         steps = xcode_steps(root)
-        if steps or not version:
+        # An Xcode that runs with components still to install has been seen building and testing as usual, so
+        # that alone is only mentioned. setup --here installs them when someone runs it for anything else.
+        pending = bool(steps) and steps[0][0] == FIRST_LAUNCH
+        ok = bool(version) and (not steps or pending)
+        if not ok:
             here.append("")
-        rows.append(row("xcode", version and not steps, version, "%s: setup --here" % (steps[0][0] if steps else "Xcode can't be run")))
-        ios = not steps and tool_ready("ios", root)
+        rows.append(row("xcode", ok, version + ("; %s (setup --here)" % FIRST_LAUNCH if pending else ""),
+                        "%s: setup --here" % (steps[0][0] if steps else "Xcode can't be run")))
+        ios = tool_ready("ios", root)
         if not ios:
             here.append("--ios")
         rows.append(row("ios", ios, "Xcode's iOS platform", "Xcode's iOS platform isn't downloaded: setup --here --ios"))

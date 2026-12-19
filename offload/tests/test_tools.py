@@ -194,6 +194,11 @@ class Tools(unittest.TestCase):
         self.assertEqual(rows["ios"][0], "needs you")
         self.assertIn("setup --here --ui", rows["ui"][1])
         self.assertEqual(rows["on that mac"], ["needs you", w.HERE + " --ios --ui"])
+        with mock.patch.object(w, "xcode_steps", lambda root: [(w.FIRST_LAUNCH, ["x"])]):
+            rows = self.system()
+        self.assertEqual(rows["xcode"], ["ready", "27.3 (27C47); Xcode has components of its own to install (setup --here)"])
+        self.assertEqual(rows["ios"][0], "ready")
+        self.assertNotIn("on that mac", rows)
         rows = self.system(stat=(True, "root"), desktop=True)
         self.assertEqual(rows["ui"], ["needs you", "nobody is logged in at its screen as this user"])
         self.assertEqual(rows["docker (colima)"][0], "needs you")
