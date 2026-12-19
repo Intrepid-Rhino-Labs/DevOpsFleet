@@ -87,7 +87,7 @@ or update itself between jobs. Add `--workhorse` to the command above, on that M
 Then it prints the steps that are yours, because nothing can do them for you: in System Settings turn off every
 app under iCloud, Apple Intelligence and AirPlay Receiver, sign out in Messages, and move the Photos library out of
 `~/Pictures`. Only a Mac where `--workhorse` was run has a `workhorse` row. An update of macOS can turn some of
-this back on; then the row says `needs you`.
+this back on; then the row says `needs you`. macOS makes an empty Photos library again by itself, and that one doesn't count.
 
 What it doesn't do:
 
