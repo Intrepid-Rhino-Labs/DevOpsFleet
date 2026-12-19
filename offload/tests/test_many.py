@@ -198,6 +198,19 @@ class JobIndex(unittest.TestCase):
         self.assertEqual(out.getvalue().splitlines()[-1], "offload: job=aaaaaaaaaaaa state=passed exit=0 on=mini")
 
 
+class Shown(unittest.TestCase):
+    def test_a_followers_line_names_its_xcode_and_a_stopped_colima(self):
+        r = {"chip": "arm64", "power": "AC Power", "battery": None, "load": 0.5, "memory_free": 60, "disk_free_gb": 300,
+             "jobs": 0}
+        for has, end in (({}, "0 jobs"), (None, "0 jobs"),
+                         ({"xcode": "27.3 (27C47)", "macos": "27.3"}, "0 jobs, Xcode 27.3 (27C47), macOS 27.3"),
+                         ({"xcode": None, "macos": "27.3", "colima": "stopped"},
+                          "0 jobs, macOS 27.3, its Colima is stopped (a Docker job starts it first)")):
+            with redirect_stdout(io.StringIO()) as out:
+                cli.show("mini", dict(r, has=has) if has is not None else r)
+            self.assertTrue(out.getvalue().strip().endswith(end), out.getvalue())
+
+
 class Setup(unittest.TestCase):
     def run_setup(self, rows):
         args = mock.Mock(on="mini", check=True)

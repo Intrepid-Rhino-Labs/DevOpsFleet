@@ -782,33 +782,55 @@ def colima_start_args(root):
             "--mount-inotify=false", "--binfmt=false", "--template=false"]
 
 
+def colima_program(root):
+    tools = os.path.join(root, "tools")
+    programs = glob.glob(os.path.join(glob.escape(tools), "colima-*", "colima"))
+    if len(programs) != 1 or not glob.glob(os.path.join(glob.escape(tools), "lima-*", ".offload-tool.json")):
+        raise Refused("Colima and Lima aren't installed (offload setup)")
+    return programs[0]
+
+
+def cant_start_colima(root):
+    """Why offload's Colima couldn't be started now, or "". It changes nothing."""
+    try:
+        colima_program(root)
+    except Refused as e:
+        return str(e)
+    return "Docker Desktop is running, and the two shouldn't run together" if desktop_running() else ""
+
+
+def start_colima(root):
+    """Starts offload's Colima if it isn't running. Call it with docker.lock held: a Docker job holds it too."""
+    if docker_ready(root):
+        return
+    why = cant_start_colima(root)
+    if why:
+        raise Refused(why)
+    make_colima_folders(root)
+    os.makedirs(os.path.join(root, "work"), mode=0o700, exist_ok=True)
+    config = os.path.join(colima_env(root)["DOCKER_CONFIG"], "config.json")
+    if not os.path.exists(config):
+        write_json(config, {"cliPluginsExtraDirs": [DESKTOP_PLUGINS]})
+    run_colima(colima_program(root), colima_start_args(root), root)
+    if not docker_ready(root):
+        raise Refused("Colima started, but its Docker doesn't answer (see ~/offload/colima.log)")
+
+
 def control_docker(action, root=None):
     root = root or ROOT
     if action not in ("start", "stop", "status"):
         raise Refused("docker start, stop or status")
-    tools = os.path.join(root, "tools")
-    programs = glob.glob(os.path.join(glob.escape(tools), "colima-*", "colima"))
     if action != "status":
-        if len(programs) != 1 or not glob.glob(os.path.join(glob.escape(tools), "lima-*", ".offload-tool.json")):
-            raise Refused("Colima and Lima aren't installed (offload setup)")
+        program = colima_program(root)
         with open(os.path.join(root, "docker.lock"), "a") as lock:  # also held by a Docker job
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except OSError:
                 raise Refused("a Docker job is running, or Colima is already starting or stopping")
-            if action == "start" and not docker_ready(root):
-                if desktop_running():
-                    raise Refused("Docker Desktop is running, and the two shouldn't run together")
-                make_colima_folders(root)
-                os.makedirs(os.path.join(root, "work"), mode=0o700, exist_ok=True)
-                config = os.path.join(colima_env(root)["DOCKER_CONFIG"], "config.json")
-                if not os.path.exists(config):
-                    write_json(config, {"cliPluginsExtraDirs": [DESKTOP_PLUGINS]})
-                run_colima(programs[0], colima_start_args(root), root)
-                if not docker_ready(root):
-                    raise Refused("Colima started, but its Docker doesn't answer (see ~/offload/colima.log)")
-            elif action == "stop":
-                run_colima(programs[0], ["stop", "--profile", PROFILE], root)
+            if action == "start":
+                start_colima(root)
+            else:
+                run_colima(program, ["stop", "--profile", PROFILE], root)
     ok, text = docker(["info", "--format", "{{.ServerVersion}} {{.OSType}}/{{.Architecture}}, {{.NCPU}} CPUs, "
                        "{{.MemTotal}} bytes of memory, {{.Containers}} containers"], root)
     return {"running": ok, "text": text if ok else "not running", "desktop": desktop_running()}
@@ -907,6 +929,19 @@ def readings(root=None):
 BATTERY_MIN = 25
 
 
+def has(needs, root=None):
+    """What this Mac has of what a job asked for, where a name alone doesn't say: a pass on one Xcode proves
+    nothing about another."""
+    root = root or ROOT
+    out = {}
+    if any(n == "ios" or n == "ui" or n.startswith("xcode") for n in needs):
+        ok, text = output(["/usr/bin/sw_vers", "-productVersion"], root, 15)
+        out.update(xcode=xcode_version(root) or None, macos=text if ok else None)
+    if "docker" in needs and not docker_ready(root):
+        out["colima"] = "stopped"
+    return out
+
+
 def refusals(now, needs, limits, root=None):
     """Why a job would be refused right now. Empty means it would be accepted."""
     root = root or ROOT
@@ -931,12 +966,12 @@ def refusals(now, needs, limits, root=None):
         why.append("it's already running %d jobs" % now["jobs"])
     for need in needs:
         if need == "docker":
-            if not docker_ready(root):
-                why.append("its Colima isn't running (offload docker start)")
-            elif lock_busy(os.path.join(root, "docker.lock")):
+            # A stopped Colima isn't a reason: the job starts it. Only what would stop it starting is.
+            if lock_busy(os.path.join(root, "docker.lock")):
                 why.append("it's already running a Docker job")
             else:
-                why += [b for b in [blocked(root, docker=True)] if b]
+                cant = "" if docker_ready(root) else cant_start_colima(root)
+                why += [b for b in [cant or blocked(root, docker=True)] if b]
         elif not tool_ready(need, root):
             why.append("it doesn't have " + need)
     return why
@@ -965,6 +1000,10 @@ def tool_ready(need, root):
         return os.path.exists("/usr/bin/jq")
     if need == "xcode":
         return xcode_ready(root)
+    if re.match(r"xcode-\d+\Z", need):  # one major version, for work that a newer or older Xcode would change
+        return xcode_version(root).split(".")[0] == need[6:]
+    if need == "ui":
+        return ui_state(root)[0]
     if need == "ios":
         return xcode_ready(root) and ios_ready(root)
     return False
@@ -1260,7 +1299,8 @@ def start(req, root=None):
                 except OSError:
                     raise Refused("it's already running a Docker job")
                 if not docker_ready(root):
-                    raise Refused("its Colima isn't running (offload docker start)")
+                    set_phase(d, "starting Colima")  # the first start downloads its VM image, so it can take a while
+                    start_colima(root)
                 unsafe = blocked(root, docker=True)
                 if unsafe:
                     raise Refused(unsafe)
@@ -2528,7 +2568,7 @@ def main(argv, stdin, stdout):
             return fetch(req["job"], stdout)
         elif command == "machine":
             now = readings()
-            reply = {"readings": now, "refusals": refusals(now, req["needs"], req["limits"])}
+            reply = {"readings": dict(now, has=has(req["needs"])), "refusals": refusals(now, req["needs"], req["limits"])}
         elif command == "docker":
             reply = {"docker": control_docker(req["action"])}
         elif command == "setup":

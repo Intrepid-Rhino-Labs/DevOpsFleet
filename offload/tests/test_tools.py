@@ -293,6 +293,21 @@ class Tools(unittest.TestCase):
                 self.assertFalse(w.tool_ready("xcode", "/x"))
                 self.assertFalse(w.tool_ready("ios", "/x"))
 
+    def test_a_major_version_of_xcode_and_on_screen_tests_can_be_asked_for(self):
+        said = {"/usr/bin/xcodebuild": (True, "Xcode 27.3\nBuild version 27C47"), "/usr/bin/sw_vers": (True, "27.3"),
+                "/usr/bin/stat": (True, os.path.basename(os.path.expanduser("~"))),
+                "/usr/bin/automationmodetool": (True, "This device DOES NOT REQUIRE user authentication to enable it.")}
+        with mock.patch.object(w, "output", lambda argv, *a, **k: said[argv[0]]):
+            self.assertEqual([w.tool_ready(n, "/x") for n in ("xcode-27", "xcode-26", "xcode-2", "xcode-27.3", "ui")],
+                             [True, False, False, False, True])
+            self.assertEqual(w.has(["node", "xcode-27"], "/x"), {"xcode": "27.3 (27C47)", "macos": "27.3"})
+            self.assertEqual(w.has(["node", "java"], "/x"), {})
+            said["/usr/bin/automationmodetool"] = (True, "This device requires user authentication to enable it.")
+            self.assertFalse(w.tool_ready("ui", "/x"))
+            said["/usr/bin/xcodebuild"] = (False, "xcode-select: error: tool 'xcodebuild' requires Xcode")
+            self.assertFalse(w.tool_ready("xcode-27", "/x"))
+            self.assertEqual(w.has(["ios"], "/x"), {"xcode": None, "macos": "27.3"})
+
     def test_pinned_tools_are_complete(self):
         with open(os.path.join(os.path.dirname(remote.WORKER), "tools.json")) as f:
             tools = json.load(f)

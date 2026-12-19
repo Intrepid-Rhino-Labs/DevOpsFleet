@@ -26,6 +26,17 @@ import worker as w
 req, root, settings = json.load(sys.stdin)
 if settings.pop("TUNNEL_READY", None):
     w.tunnel_ready = lambda port, root: True  # stands in for the leader's ssh session holding the port
+desktop = settings.pop("FAKE_COLIMA", None)
+if desktop is not None:  # a Colima that starts by making a file, beside a Docker Desktop that's running or not
+    import os
+    def run_colima(program, args, r):
+        with open(os.path.join(r, "colima-ran"), "a") as f:
+            f.write("%%s %%s\\n" %% (args[0], w.lock_busy(os.path.join(r, "docker.lock"))))
+        open(os.path.join(r, "colima-up"), "w").close()
+    w.run_colima = run_colima
+    w.docker_ready = lambda r: os.path.exists(os.path.join(r, "colima-up"))
+    w.desktop_running = lambda: desktop
+    w.container_ids = lambda r: {}
 for name, value in settings.items():
     setattr(w, name, value)
 w.readings = lambda root=None: dict(%r, jobs=sum(w.slot_busy(root, n) for n in range(w.SLOTS)))
@@ -177,11 +188,38 @@ class Jobs(unittest.TestCase):
 
     def test_docker_jobs_need_our_colima_and_run_one_at_a_time(self):
         r = self.start("true", needs=["docker"])
-        self.assertEqual((r["state"], "Colima isn't running" in r["note"]), ("refused", True))
+        self.assertEqual((r["state"], "Colima and Lima aren't installed" in r["note"]), ("refused", True))
         with open(os.path.join(self.root, "docker.lock"), "a") as f, mock.patch.object(w, "docker_ready", lambda root: True):
             self.assertEqual(w.refusals(OK, ["docker"], LIMITS, self.root), [])
             fcntl.flock(f, fcntl.LOCK_EX)
             self.assertEqual(w.refusals(OK, ["docker"], LIMITS, self.root), ["it's already running a Docker job"])
+
+    def test_a_docker_job_starts_a_stopped_colima_while_it_holds_the_lock(self):
+        for path in ("tools/colima-1/colima", "tools/lima-1/.offload-tool.json"):
+            os.makedirs(os.path.dirname(os.path.join(self.root, path)))
+            with open(os.path.join(self.root, path), "w"):
+                pass
+        ran, desktop = os.path.join(self.root, "colima-ran"), [True]
+        with mock.patch.object(w, "docker_ready", lambda root: os.path.exists(os.path.join(root, "colima-up"))), \
+                mock.patch.object(w, "desktop_running", lambda: desktop[0]):
+            self.assertEqual(w.refusals(OK, ["docker"], LIMITS, self.root),
+                             ["Docker Desktop is running, and the two shouldn't run together"])
+            r = self.start("true", needs=["docker"], settings={"FAKE_COLIMA": True})
+            self.assertEqual((r["state"], os.path.exists(ran)), ("refused", False), r)
+            self.assertIn("Docker Desktop is running", r["note"])
+            desktop[0] = False
+            self.assertEqual(w.refusals(OK, ["docker"], LIMITS, self.root), [])  # stopped isn't a reason any more
+            self.assertEqual(w.has(["docker"], self.root), {"colima": "stopped"})
+            r = self.wait(self.start("true", needs=["docker"], key="c" * 16, settings={"FAKE_COLIMA": False})["job"])
+            self.assertEqual(r["state"], "passed", r)
+            with open(ran) as f:
+                # Started once, with the lock held: nobody else could start or stop it, or begin a Docker job.
+                self.assertEqual(f.read(), "start True\n")
+            self.assertEqual(w.has(["docker"], self.root), {})
+            r = self.wait(self.start("true", needs=["docker"], key="d" * 16, settings={"FAKE_COLIMA": False})["job"])
+            self.assertEqual(r["state"], "passed", r)
+            with open(ran) as f:
+                self.assertEqual(f.read(), "start True\n")  # already up, so it isn't started again
 
     def test_children_left_behind_are_ended(self):
         r = self.run_job("sleep 60 & echo $!")

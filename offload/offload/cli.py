@@ -147,8 +147,12 @@ def show(m, r):
     power = r["power"]
     if power and power != "AC Power" and r.get("battery") is not None:
         power = "%s %d%%" % (power, r["battery"])
-    print("%s (%s): %s, load %.2f per thread, %s%% memory free, %d GB disk free, %d jobs" % (
-        m, r["chip"], power, r["load"], r["memory_free"], r["disk_free_gb"], r["jobs"]))
+    has = r.get("has") or {}
+    more = "".join(", %s %s" % (label, has[k]) for k, label in (("xcode", "Xcode"), ("macos", "macOS")) if has.get(k))
+    if has.get("colima"):
+        more += ", its Colima is stopped (a Docker job starts it first)"
+    print("%s (%s): %s, load %.2f per thread, %s%% memory free, %d GB disk free, %d jobs%s" % (
+        m, r["chip"], power, r["load"], r["memory_free"], r["disk_free_gb"], r["jobs"], more))
 
 
 def for_follower(config, machine, readings=None):
@@ -493,7 +497,8 @@ def main(argv=None):
     p.add_argument("--on", metavar="NAME", help="one follower; without it, every follower in turn")
     p.set_defaults(run=cmd_sync)
     needs = dict(type=lambda t: [n for n in t.split(",") if n], default=[], metavar="TOOL,TOOL",
-                 help="tools it must have: node, go, uv, python, java, xcode, ios, jq or docker")
+                 help="tools it must have: node, go, uv, python, java, xcodegen, xcode, xcode-MAJOR (such as xcode-27), "
+                      "ios, ui (on-screen tests), jq or docker")
     p = sub.add_parser("check", help="where a heavy job should run now: here, the other Mac, or wait")
     p.add_argument("--needs", **needs)
     p.add_argument("--there", action="store_true",
