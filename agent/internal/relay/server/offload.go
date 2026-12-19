@@ -292,6 +292,7 @@ func (s *Server) refreshOffload() {
 	if _, err := updateOffload(s, func(st *offloadrules.Setup) []string { return st.Reconcile(tunnel) }); err != nil {
 		s.logf("offload: refresh: %v", err)
 	}
+	s.autoUpdateFleet(ms)
 	s.autoUpdateOffload(ms)
 }
 

@@ -83,6 +83,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/machines/{id}/revoke", s.revoke)
 	mux.HandleFunc("POST /api/machines/{id}/screens/{n}/end", s.endScreen)
 	mux.HandleFunc("POST /api/machines/{id}/update", s.askUpdate)
+	mux.HandleFunc("POST /api/machines/{id}/auto-update", s.setAutoUpdate)
 	mux.HandleFunc("POST /api/agent/update", s.agentUpdate)
 	mux.HandleFunc("GET /api/vault", s.vaultIndex)
 	mux.HandleFunc("PUT /api/vault/passkey", s.vaultPasskey)

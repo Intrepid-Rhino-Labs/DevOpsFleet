@@ -181,14 +181,27 @@ type mac struct {
 	cancel context.CancelFunc
 	mu     sync.Mutex
 	seen   []*http.Request
+	status map[string]any // what /status answers, when a test sets it
+}
+
+func (m *mac) says(status map[string]any) {
+	m.mu.Lock()
+	m.status = status
+	m.mu.Unlock()
 }
 
 func (m *mac) handler() http.Handler {
 	up := websocket.Upgrader{CheckOrigin: term.SameOrigin}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{id}/status", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{"version": "1.4.0", "system": map[string]any{"cpu": 3},
-			"sessions": []any{map[string]any{"id": "s1"}}})
+		m.mu.Lock()
+		status := m.status
+		m.mu.Unlock()
+		if status == nil {
+			status = map[string]any{"version": "1.4.0", "system": map[string]any{"cpu": 3},
+				"sessions": []any{map[string]any{"id": "s1"}}}
+		}
+		json.NewEncoder(w).Encode(status)
 	})
 	mux.HandleFunc("/{id}/display", func(w http.ResponseWriter, r *http.Request) {
 		m.mu.Lock()
