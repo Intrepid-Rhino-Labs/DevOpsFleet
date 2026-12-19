@@ -128,6 +128,8 @@ export const offloadApi = {
   update: (id, forwards) => adminPost(pairPath(id, 'update'), forwards === undefined ? undefined : { forwards }),
   // Whether the leader may open a port itself, with no one approving it; only: the ports it may (empty: any).
   forwarding: (id, on, only) => adminPost(pairPath(id, 'forwarding'), { on, only }),
+  // Whether Fleet updates this pair's offload by itself when a Mac in it has one from an earlier Fleet.
+  autoUpdate: (id, on) => adminPost(pairPath(id, 'auto-update'), { on }),
   decidePlan: (id, run, machine, digest, approve) => adminPost(pairPath(id, 'plan'), { run, machine, digest, approve }),
   decide: (id, run, request, digest, approve) => adminPost(pairPath(id, 'decide'), { run, request, digest, approve }),
 };

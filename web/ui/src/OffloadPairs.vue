@@ -73,6 +73,8 @@ const blocked = p => {
   return '';
 };
 const stale = p => props.machines.some(m => (m.id === p.leader || m.id === p.follower) && m.offload_stale === true);
+// The name of a Mac in the pair whose offload isn't one Fleet installed, such as one from a checkout.
+const other = p => { const m = props.machines.find(x => (x.id === p.leader || x.id === p.follower) && x.offload_other === true); return m ? (m.label || m.id) : ''; };
 const labels = computed(() => Object.fromEntries(props.machines.map(m => [m.id, m.label || m.id])));
 
 async function start() {
@@ -138,7 +140,7 @@ async function start() {
 
     <p v-if="!shown.length && !adding" class="m-0 text-sm text-(--color-muted)">No pairs.</p>
     <div class="space-y-2">
-      <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :blocked="blocked(p)" @changed="refresh" />
+      <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :other="other(p)" :blocked="blocked(p)" @changed="refresh" />
     </div>
     <template v-if="removed.length">
       <button type="button" class="btn mt-3" data-test="show-removed" :aria-expanded="showRemoved" @click="showRemoved = !showRemoved">
