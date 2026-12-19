@@ -44,7 +44,7 @@ func TestInstallOffloadLeadsTheCommandToTheBundledTree(t *testing.T) {
 		t.Fatal(real, err)
 	}
 	if _, err := os.Lstat(filepath.Join(h, ".claude", "skills", "offload")); err == nil {
-		t.Fatal("installed the skill, which needs its own approval")
+		t.Fatal("installed the skill, which only an approved step that names it may do")
 	}
 	if _, err := InstallOffload(h, b); err != nil {
 		t.Fatal("installing again:", err)
@@ -63,6 +63,47 @@ func TestInstallOffloadLeadsTheCommandToTheBundledTree(t *testing.T) {
 	put(t, filepath.Join(h2, ".local", "bin", "offload"), "mine", 0o755)
 	if _, err := InstallOffload(h2, b); err == nil || !strings.Contains(err.Error(), "isn't a link") {
 		t.Fatal(err)
+	}
+}
+
+func TestInstallSkillLinksItAndNeverReplacesAnything(t *testing.T) {
+	h, b := home(t), bundle(t)
+	if _, err := InstallOffload(h, b); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(h, ".claude", "skills", "offload")
+	for range 2 {
+		if _, err := InstallSkill(h); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(skill, "SKILL.md")); err != nil || !strings.Contains(string(data), "## Work in parallel") {
+		t.Fatal(string(data), err)
+	}
+	// The user's own skill with that name, as a folder or as a link: left alone, and the plan says why.
+	for _, link := range []bool{false, true} {
+		h := home(t)
+		mine := filepath.Join(h, ".claude", "skills", "offload")
+		if link {
+			put(t, filepath.Join(h, "mine", "SKILL.md"), "mine", 0o644)
+			if err := os.MkdirAll(filepath.Dir(mine), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(h, "mine"), mine); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			put(t, filepath.Join(mine, "SKILL.md"), "mine", 0o644)
+		}
+		if _, err := InstallSkill(h); err == nil {
+			t.Fatal("replaced the user's own skill")
+		}
+		if data, _ := os.ReadFile(filepath.Join(mine, "SKILL.md")); string(data) != "mine" {
+			t.Fatal("changed it anyway")
+		}
+		if s := withSkill(h, Step{Input: map[string]string{}}); s.Input["skill"] != "" || !strings.Contains(s.Why, "isn't Fleet's") {
+			t.Fatal(s)
+		}
 	}
 }
 

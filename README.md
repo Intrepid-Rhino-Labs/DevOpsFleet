@@ -18,9 +18,10 @@ any of them from the `fleet` command line or from a browser: a terminal, or a sc
 - **offload** (`offload/`, Python): runs heavy commands on another of your Macs. A leader Mac sends jobs to its
   followers over a key that can only run offload's entry script, and can share one of its loopback ports with a
   job. Fleet sets up and removes leader and follower pairs from the dashboard, each Mac's plan approved first,
-  and installs the copy of offload it bundles.
+  and installs the copy of offload it bundles, with the Claude skill that tells sessions on the leader to work in
+  parallel and send heavy commands to followers. A skill of your own named `offload` is left alone.
   When a Mac's Fleet is updated, the relay updates its pairs' offload by itself: it starts the update and approves
-  both plans, but only plans that change nothing except offload and its entry script. Anything more waits for a
+  both plans, but only plans that change nothing except offload and its entry script, and add no skill. Anything more waits for a
   person, and a pair can turn this off on the dashboard. An offload Fleet didn't install, such as one from
   `offload/install` in a checkout, is never replaced unless someone asks for that.
 - **The relay** (`fleet-relay`: `agent/cmd/fleet-relay`, `agent/internal/relay`, Go): one binary for any

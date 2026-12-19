@@ -25,7 +25,7 @@ import (
 
 // OffloadTree is the git tree of the offload/ folder Fleet.app bundles. A test keeps it in step with the
 // repo, and the bundle is installed only if it still has this tree.
-const OffloadTree = "0d19c567c1b2eb44da2d9aca316556e241658493"
+const OffloadTree = "6b2bf8171b09fa12b10dbbee1cc21c5f59d08259"
 
 // legacyKeyHome is the one pair key a leader had before it could lead several followers. A pair set up
 // then keeps using it until it's removed.
@@ -78,8 +78,47 @@ func MakePairKey(ctx context.Context, home, follower string) (string, error) {
 	return key, nil
 }
 
-// InstallOffload installs the bundled offload on the leader, as offload/install does, but without its
-// skill: automatic offloading is turned on separately. The bundle must be OffloadTree.
+// skillHome is where Claude Code finds offload's skill, which tells every session on the leader to work in
+// parallel and when to send heavy commands to a follower. It's a link into the installed offload, so it's
+// updated with it.
+const skillHome = "~/.claude/skills/offload"
+
+func skillTarget(home string) string {
+	return filepath.Join(home, ".local", "share", "fleet-offload", "current", "skill")
+}
+
+// skillState says whether offload's skill is linked on this Mac, and whether the link can be made: nothing is
+// there yet. A skill of the user's own with that name is neither, and is left alone.
+func skillState(home string) (linked, free bool) {
+	link := expand(home, skillHome)
+	if _, err := os.Lstat(link); err != nil {
+		return false, errors.Is(err, fs.ErrNotExist)
+	}
+	target, err := os.Readlink(link)
+	return err == nil && target == skillTarget(home), false
+}
+
+// InstallSkill links offload's skill for this user's Claude sessions. It never replaces anything.
+func InstallSkill(home string) (string, error) {
+	linked, free := skillState(home)
+	switch {
+	case linked:
+		return "Its skill was already installed.", nil
+	case !free:
+		return "", fmt.Errorf("%s is already there and isn't Fleet's, so it wasn't replaced", skillHome)
+	}
+	link := expand(home, skillHome)
+	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+		return "", err
+	}
+	if err := os.Symlink(skillTarget(home), link); err != nil {
+		return "", err
+	}
+	return "Installed its skill: Claude sessions started from now on can use it.", nil
+}
+
+// InstallOffload installs the bundled offload on the leader, as offload/install does. Its skill is
+// InstallSkill's, only when the approved step names it. The bundle must be OffloadTree.
 func InstallOffload(home, bundle string) (string, error) {
 	if got, err := TreeHash(bundle); err != nil || got != OffloadTree {
 		return "", errors.New("Fleet's copy of offload isn't the one this build expects")

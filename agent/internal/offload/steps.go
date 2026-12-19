@@ -134,8 +134,8 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 		}
 	}
 	p.Steps = []Step{
-		{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload", "tree": OffloadTree},
-			Why: "Fleet's own copy of offload, checked against this tree. Its skill isn't installed."},
+		withSkill(home, Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload", "tree": OffloadTree},
+			Why: "Fleet's own copy of offload, checked against this tree."}),
 		{Name: "make_pair_key", Asks: true, Input: map[string]string{"path": keyHome},
 			Why: "The pair's SSH key. If it's already there from an earlier run, it's used again. The private key never leaves this Mac."},
 		{Name: "request_relay_access", Asks: true, Input: map[string]string{"key": "<the pair key's public half>",
@@ -161,6 +161,19 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 	}
 	p.Steps = append(p.Steps, offloadSteps()...)
 	return p
+}
+
+// withSkill has an install_offload step install offload's skill too, and says so to whoever approves it.
+func withSkill(home string, s Step) Step {
+	switch linked, free := skillState(home); {
+	case linked:
+	case free:
+		s.Input["skill"] = skillHome
+		s.Why += " Its skill tells this user's Claude sessions to work in parallel and send heavy commands to followers."
+	default:
+		s.Why += " Its skill isn't installed: " + skillHome + " is already there and isn't Fleet's."
+	}
+	return s
 }
 
 // offloadSteps run once both Macs are set up: offload's own setup of the follower, over the pair's connection.
@@ -212,17 +225,28 @@ func UpdatePlan(home string, t Task) Plan {
 		problem("the follower's name can't be part of a file name")
 		return p
 	}
+	// The relay's own update never adds the skill: a person approves that.
+	skill := func(s Step) Step {
+		if t.Auto {
+			return s
+		}
+		return withSkill(home, s)
+	}
 	switch tree := installedTree(home); {
 	case tree == OffloadTree:
+		if _, free := skillState(home); free && !t.Auto {
+			p.Steps = append(p.Steps, skill(Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
+				"tree": OffloadTree}, Why: "This Fleet's copy of offload is already installed, without its skill."}))
+		}
 	case tree == "" || fleets(home, tree):
-		p.Steps = append(p.Steps, Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
-			"tree": OffloadTree, "replaces": orNone(tree)}, Why: "This Fleet's copy of offload, checked against this tree, in place of the one installed before."})
+		p.Steps = append(p.Steps, skill(Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
+			"tree": OffloadTree, "replaces": orNone(tree)}, Why: "This Fleet's copy of offload, checked against this tree, in place of the one installed before."}))
 	case t.Auto:
 		// Left as it is: it isn't Fleet's, and may be newer. Only a person can ask for it to be replaced.
 	default:
-		p.Steps = append(p.Steps, Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
+		p.Steps = append(p.Steps, skill(Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
 			"tree": OffloadTree, "replaces": tree, "not_fleets": "yes"},
-			Why: "This Fleet's copy of offload in place of one Fleet didn't install, which may be newer. Deny this if that copy should stay."})
+			Why: "This Fleet's copy of offload in place of one Fleet didn't install, which may be newer. Deny this if that copy should stay."}))
 	}
 	p.Steps = append(p.Steps, offloadSteps()...)
 	switch s, err := allowForwardStep(home, t); {
@@ -403,7 +427,15 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 	home := d.r.Home
 	switch s.Name {
 	case "install_offload":
-		return InstallOffload(home, d.r.Bundle)
+		text, err := InstallOffload(home, d.r.Bundle)
+		if err != nil || s.Input["skill"] == "" {
+			return text, err
+		}
+		skill, err := InstallSkill(home)
+		if err != nil {
+			return "", err
+		}
+		return text + " " + skill, nil
 	case "install_entry":
 		return InstallEntry(home, d.r.Bundle)
 	case "update_entry":
