@@ -649,3 +649,32 @@ func TestOffloadJobsAreCheckedAndASecretIsHidden(t *testing.T) {
 		t.Fatal(jobs)
 	}
 }
+
+func TestTheRelayUpdatesByItselfOnlyWhenBothMacsSayWhatTheirOffloadIs(t *testing.T) {
+	mac := func(version string, stale, other any) map[string]any {
+		m := map[string]any{"version": version, "offload_stale": stale}
+		if other != nil {
+			m["offload_other"] = other
+		}
+		return m
+	}
+	for _, c := range []struct {
+		what             string
+		leader, follower map[string]any
+		want             string
+	}{
+		{"the leader's is from an earlier Fleet", mac("0.2.31", true, false), mac("0.2.30", false, false), "0.2.31/0.2.30"},
+		{"the follower's entry is", mac("0.2.31", false, false), mac("0.2.31", true, false), "0.2.31/0.2.31"},
+		{"the leader's isn't Fleet's, and the follower's entry is old", mac("0.2.31", false, true), mac("0.2.31", true, false), "0.2.31/0.2.31"},
+		{"neither is", mac("0.2.31", false, false), mac("0.2.31", false, false), ""},
+		{"the leader's isn't Fleet's", mac("0.2.31", false, true), mac("0.2.31", false, false), ""},
+		{"a Fleet too old to say", mac("0.2.30", true, nil), mac("0.2.31", false, false), ""},
+		{"a Mac that's offline", mac("0.2.31", true, false), nil, ""},
+		{"a version that isn't one", mac("<script>", true, false), mac("0.2.31", false, false), ""},
+		{"stale said some other way", mac("0.2.31", "yes", false), mac("0.2.31", false, false), ""},
+	} {
+		if got := autoVersions(c.leader, c.follower); got != c.want {
+			t.Fatalf("%s: %q, want %q", c.what, got, c.want)
+		}
+	}
+}

@@ -49,6 +49,26 @@ var Steps = []string{"install_offload", "make_pair_key", "request_relay_access",
 // it shares.
 var forwardSteps = map[string][]string{"follower": {"update_pair_key"}, "leader": {"allow_forward"}}
 
+// autoSteps: an update the relay started by itself (Run.Auto) is approved by the relay too, so its plans may hold
+// only what replacing an earlier Fleet's offload needs: the leader's offload and its setup of the follower, and
+// the follower's entry script. A step that would replace an offload Fleet didn't install is never among them.
+var autoSteps = map[string][]string{"follower": {"update_entry", "install_entry"}, "leader": {"install_offload", "offload"}}
+
+// AutoBy is who an update the relay started is by, in the log and on the dashboard.
+const AutoBy = "relay (auto update)"
+
+// relaySteps are the steps the relay approves by itself in this run, for a Mac in this role, and on whose
+// behalf. nil: a person approves this run.
+func relaySteps(p *Pair, role string) ([]string, string) {
+	switch run := p.Run; {
+	case run.Kind == "forward":
+		return forwardSteps[role], "relay (port asked for by " + p.Leader + ")"
+	case run.Kind == "update" && run.Auto:
+		return autoSteps[role], AutoBy
+	}
+	return nil, ""
+}
+
 var (
 	idRE     = regexp.MustCompile(`\A[0-9a-f]{16}\z`)
 	bootRE   = regexp.MustCompile(`\A[0-9a-f]{32}\z`)
@@ -192,6 +212,16 @@ type AllowForwards struct {
 	At   int64  `json:"at"`
 }
 
+// AutoUpdate: whether the relay updates this pair's offload by itself when a Mac in it has one from an earlier
+// Fleet. Tried is the two Macs' Fleet versions at its last try: it tries once for each, so a failure doesn't
+// repeat, and a person can still update the pair.
+type AutoUpdate struct {
+	On    bool   `json:"on"`
+	By    string `json:"by,omitempty"`
+	At    int64  `json:"at,omitempty"`
+	Tried string `json:"tried,omitempty"`
+}
+
 type Pair struct {
 	ID       string            `json:"id"`
 	Leader   string            `json:"leader"`
@@ -211,7 +241,11 @@ type Pair struct {
 	Forwards       *[]int             `json:"forwards,omitempty"`
 	ForwardOrigins map[string]*Origin `json:"forward_origins,omitempty"`
 	AllowForwards  *AllowForwards     `json:"allow_forwards,omitempty"`
+	AutoUpdate     *AutoUpdate        `json:"auto_update,omitempty"` // nil is on
 }
+
+// AutoOn: a pair nobody has set either way updates by itself.
+func (p *Pair) AutoOn() bool { return p.AutoUpdate == nil || p.AutoUpdate.On }
 
 func (p *Pair) forwards() []int {
 	if p.Forwards == nil {
@@ -268,6 +302,7 @@ type Run struct {
 	Forwards      *[]int              `json:"forwards,omitempty"`
 	By            *string             `json:"by,omitempty"`
 	Asked         *int                `json:"asked,omitempty"`
+	Auto          bool                `json:"auto,omitempty"` // an update the relay started and approves itself
 }
 
 // RequestIDs is the run's requests in the order they were sent.
@@ -637,6 +672,63 @@ func (st *Setup) Update(pairID any, user string, forwards any) *Pair {
 	return p
 }
 
+// SetAutoUpdate sets whether the relay updates this pair's offload by itself.
+func (st *Setup) SetAutoUpdate(pairID any, user string, on any) *Pair {
+	p := st.pair(pairID)
+	o, ok := on.(bool)
+	need(ok, 400, "say whether Fleet may update offload by itself")
+	need(!p.removed() && !p.Gone, 409, "that pair has been removed")
+	tried := ""
+	if p.AutoUpdate != nil {
+		tried = p.AutoUpdate.Tried
+	}
+	p.AutoUpdate = &AutoUpdate{On: o, By: user, At: st.Now, Tried: tried}
+	st.log("auto-update-set", p, "by", user, "on", o)
+	return p
+}
+
+// AutoCandidates are the pairs the relay could update by itself now, if a Mac in one turns out to have an
+// earlier Fleet's offload: set up, allowed, and with neither Mac in a run.
+func (st *Setup) AutoCandidates() []*Pair {
+	var out []*Pair
+	for _, p := range st.S.Pairs {
+		if st.autoReady(p) {
+			out = append(out, p)
+		}
+	}
+	slices.SortFunc(out, func(a, b *Pair) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+func (st *Setup) autoReady(p *Pair) bool {
+	return p.AutoOn() && !p.removed() && !p.Gone && p.Access != nil && p.Run != nil && p.Run.Host != nil &&
+		!isActive(p.Run.State) && !st.running(p.Leader, p) && !st.running(p.Follower, p)
+}
+
+// AutoStart starts the relay's own update of a pair whose Macs run these Fleet versions, unless it already
+// tried for them. It says whether it started one.
+func (st *Setup) AutoStart(pairID, versions string) bool {
+	p := st.S.Pairs[pairID]
+	if p == nil || !st.autoReady(p) || versions == "" || (p.AutoUpdate != nil && p.AutoUpdate.Tried == versions) {
+		return false
+	}
+	if p.AutoUpdate == nil {
+		p.AutoUpdate = &AutoUpdate{On: true}
+	}
+	p.AutoUpdate.Tried = versions // before it starts: a try that can't start isn't repeated either
+	var err error
+	func() {
+		defer catch(&err)
+		st.Update(pairID, AutoBy, nil)
+	}()
+	if err != nil {
+		st.log("auto-update-not-started", p, "why", err.Error())
+		return false
+	}
+	p.Run.Auto = true
+	return true
+}
+
 // ---- ports the leader asks for ----
 
 // SetForwarding sets whether the pair's leader may open a port on its own (offload run --forward), with no one
@@ -948,6 +1040,7 @@ type Task struct {
 	Docker        bool      `json:"docker"`
 	FollowerPort  *int      `json:"follower_port"`
 	Forwards      []int     `json:"forwards"`
+	Auto          bool      `json:"auto"`
 	FollowerHost  *Host     `json:"follower_host"`
 	PairKey       *string   `json:"pair_key"`
 	InstallClaude bool      `json:"install_claude"`
@@ -986,7 +1079,7 @@ func (st *Setup) Task(machine string, boot any) *Task {
 			continue
 		}
 		t := &Task{Run: run.ID, Kind: run.Kind, State: run.State, Role: mac.Role, Leader: p.Leader, Follower: p.Follower,
-			Folders: p.Folders, Docker: p.Docker, FollowerHost: run.Host, InstallClaude: run.InstallClaude}
+			Folders: p.Folders, Docker: p.Docker, FollowerHost: run.Host, InstallClaude: run.InstallClaude, Auto: run.Auto}
 		if port := st.SSHPort(p.Follower); port != 0 {
 			t.FollowerPort = &port
 		}
@@ -1073,22 +1166,27 @@ func (st *Setup) SubmitPlan(machine string, runID, boot, text, sent any) string 
 	}
 	mac.Plan = &Plan{Text: text.(string), Digest: sent.(string), Status: "pending", Sent: st.Now}
 	st.log("plan-sent", p, "machine", machine, "digest", sent, "text", text)
-	if run.Kind == "forward" {
-		// No one approves a port the leader asked for: the relay does, and only for a plan that changes nothing
-		// but the pair's ports.
-		allowed := forwardSteps[mac.Role]
+	if allowed, by := relaySteps(p, mac.Role); allowed != nil {
+		// No one approves a port the leader asked for, or an update the relay started: the relay does, and only
+		// for a plan that does nothing but that.
 		ok := says == ""
 		for _, s := range steps {
-			if !slices.Contains(allowed, s.(map[string]any)["step"].(string)) {
+			step := s.(map[string]any)
+			_, notFleets := step["input"].(map[string]any)["not_fleets"]
+			if !slices.Contains(allowed, step["step"].(string)) || notFleets {
 				ok = false
 			}
 		}
 		if !ok {
-			st.end(p, "failed", fmt.Sprintf("a port the leader asks for may only change the pair's ports, and %s's plan does more", machine))
+			why := fmt.Sprintf("a port the leader asks for may only change the pair's ports, and %s's plan does more", machine)
+			if run.Kind == "update" {
+				why = fmt.Sprintf("Fleet updates offload by itself only when nothing else changes, and %s's plan does more: use Update offload to read and approve it", machine)
+			}
+			st.end(p, "failed", why)
 			return "denied"
 		}
 		mac.Plan.Status = "approved"
-		st.log("plan-approved", p, "machine", machine, "digest", sent, "by", "relay (port asked for by "+p.Leader+")")
+		st.log("plan-approved", p, "machine", machine, "digest", sent, "by", by)
 		st.advance(p) // to planned once both plans are in, then on, as both are approved already
 	}
 	st.advance(p)
@@ -1209,23 +1307,26 @@ func (st *Setup) Request(machine string, runID, boot, request, kind, text, sent 
 		Expires: st.Now + Expires}
 	run.Requests[rid] = r
 	st.log("asked", p, "machine", machine, "request", rid, "kind", k, "digest", sent, "text", text)
-	if run.Kind == "forward" {
-		role := run.Macs[machine].Role
+	if steps, by := relaySteps(p, run.Macs[machine].Role); steps != nil {
 		tool, _ := value["tool"].(string)
 		allowed := false
-		for _, s := range forwardSteps[role] {
+		for _, s := range steps {
 			if tool == "fleet:"+s {
 				allowed = true
 			}
 		}
 		if k == "action" && allowed {
-			by, now := "relay", st.Now
-			r.Status, r.By, r.Decided = "approved", &by, &now
-			st.log("approved", p, "machine", machine, "request", rid, "digest", sent, "by", "relay (port asked for by "+p.Leader+")")
+			who, now := "relay", st.Now
+			r.Status, r.By, r.Decided = "approved", &who, &now
+			st.log("approved", p, "machine", machine, "request", rid, "digest", sent, "by", by)
 			// Still "pending" to the Mac: an approval is only ever given out by take, once.
 			return "pending"
 		}
-		st.end(p, "failed", "a port the leader asks for may only change the pair's ports")
+		if run.Kind == "update" {
+			st.end(p, "failed", "Fleet updates offload by itself only when nothing else changes: use Update offload to read and approve this")
+		} else {
+			st.end(p, "failed", "a port the leader asks for may only change the pair's ports")
+		}
 		return "denied"
 	}
 	return "pending"
