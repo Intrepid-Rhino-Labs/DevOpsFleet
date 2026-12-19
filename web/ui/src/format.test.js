@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ago, bytes, computeLine, duration, level, load, loadLevel, loadRatios, pct, percent } from './format.js';
+import { ago, bytes, computeLine, duration, level, load, loadLevel, loadRatios, pct, percent, usage } from './format.js';
 
 describe('format', () => {
   it('computeLine', () => {
@@ -8,6 +8,13 @@ describe('format', () => {
     expect(computeLine({ mode: 'both', online: true, compute: { vm: 'running', cpus: 4, memory_gib: 8, boxes: 1 } }))
       .toBe('also runs containers · VM running · 4 CPU · 8 GiB · 1 box');
     expect(computeLine({ mode: 'container', online: true, compute: { vm: 'stopped', boxes: 0 } })).toBe('runs containers · VM stopped · 0 boxes');
+  });
+
+  it('usage names a shared unit once', () => {
+    expect(usage(8e9, 16e9)).toBe('7.5 / 14.9 GB');
+    expect(usage(5e8, 16e9)).toBe('477 MB / 14.9 GB');
+    expect(usage(undefined, undefined)).toBe('— / —');
+    expect(usage(0, 16e9)).toBe('0 B / 14.9 GB');
   });
 
   it('bytes', () => {

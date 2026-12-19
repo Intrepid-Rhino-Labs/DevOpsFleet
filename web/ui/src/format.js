@@ -10,6 +10,13 @@ export function bytes(n) {
   return `${n >= 100 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
 }
 
+// "21.8 / 59.6 GB": used and total, with the unit once when they share it, so the line fits under its bar.
+export function usage(used, total) {
+  const [u, t] = [bytes(used), bytes(total)];
+  const [n, unit] = u.split(' ');
+  return unit && t.endsWith(` ${unit}`) ? `${n} / ${t}` : `${u} / ${t}`;
+}
+
 export function percent(used, total) {
   if (!ok(used) || !ok(total) || total <= 0) return null;
   return Math.min(100, Math.max(0, (100 * used) / total));

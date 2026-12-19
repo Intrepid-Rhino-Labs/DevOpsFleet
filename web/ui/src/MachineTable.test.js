@@ -60,7 +60,8 @@ describe('MachineTable', () => {
     expect(up.text()).toContain('at the Mac: ada');
     expect(up.find('[data-test="toggle-sessions"]').text()).toContain('2');
     expect(up.find('[data-test="open-terminal"]').attributes('href')).toBe('/mbp/');
-    expect(up.find('[data-test="open-terminal"]').text()).toBe('Open Terminal');
+    expect(up.find('[data-test="open-terminal"]').text()).toBe('Terminal');
+    expect(up.text()).toContain('7.5 / 14.9 GB');
     expect(up.find('[data-test="new-session"]').exists()).toBe(false);
   });
 

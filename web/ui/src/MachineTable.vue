@@ -33,15 +33,15 @@ const COLS = 11;
         <tr class="border-b border-(--color-border) font-mono text-[11px] tracking-wider text-(--color-muted) uppercase">
           <th class="w-6 py-2.5 pl-4"><span class="sr-only">Status</span></th>
           <th class="px-3 py-2.5 font-medium">Machine</th>
-          <th class="px-3 py-2.5 font-medium">Sessions</th>
-          <th class="px-3 py-2.5 font-medium">Screens</th>
-          <th class="px-3 py-2.5 font-medium" title="Offload jobs this Mac runs for its leader">Jobs</th>
-          <th class="px-3 py-2.5 font-medium">CPU</th>
-          <th class="px-3 py-2.5 font-medium">Memory</th>
-          <th class="px-3 py-2.5 font-medium">Disk</th>
-          <th class="px-3 py-2.5 font-medium">Load</th>
-          <th class="px-3 py-2.5 font-medium">Uptime</th>
-          <th class="py-2.5 pr-4 pl-3 text-right font-medium">Actions</th>
+          <th class="px-2 py-2.5 font-medium">Sessions</th>
+          <th class="px-2 py-2.5 font-medium">Screens</th>
+          <th class="px-2 py-2.5 font-medium" title="Offload jobs this Mac runs for its leader">Jobs</th>
+          <th class="px-2 py-2.5 font-medium">CPU</th>
+          <th class="px-2 py-2.5 font-medium">Memory</th>
+          <th class="px-2 py-2.5 font-medium">Disk</th>
+          <th class="px-2 py-2.5 font-medium">Load</th>
+          <th class="px-2 py-2.5 font-medium">Uptime</th>
+          <th class="py-2.5 pr-4 pl-2 text-right font-medium">Actions</th>
         </tr>
       </thead>
       <tbody>
@@ -59,41 +59,41 @@ const COLS = 11;
               <div v-if="m.mode && m.mode !== 'native'" class="font-mono text-xs whitespace-nowrap text-(--color-accent)" data-test="compute">
                 {{ computeLine(m) }}
               </div>
-              <div v-if="notes[m.id]" class="text-xs whitespace-nowrap" data-test="offload-note"
+              <div v-if="notes[m.id]" class="max-w-64 text-xs text-pretty" data-test="offload-note"
                    :class="{ ready: 'text-(--color-accent)', busy: 'text-(--color-ok)' }[notes[m.id].state] || 'text-(--color-warn)'">{{ notes[m.id].text }}</div>
               <div v-if="m.system?.console_user" class="font-mono text-xs whitespace-nowrap text-(--color-faint)">at the Mac: {{ m.system.console_user }}</div>
               <UpdateLine :machine="m" @changed="emit('changed')" />
             </td>
-            <td class="px-3 py-3">
+            <td class="px-2 py-3">
               <button type="button" class="btn" :disabled="!m.online || m.mode === 'container'" data-test="toggle-sessions"
                       :aria-expanded="open.has(`${m.id}:sessions`)" @click="toggle(`${m.id}:sessions`)">
                 {{ m.online && m.mode !== 'container' ? m.sessions.length : '—' }}
                 <span class="text-(--color-muted)">{{ open.has(`${m.id}:sessions`) ? '▴' : '▾' }}</span>
               </button>
             </td>
-            <td class="px-3 py-3">
+            <td class="px-2 py-3">
               <button type="button" class="btn" :disabled="!m.screens" data-test="toggle-screens"
                       :aria-expanded="open.has(`${m.id}:screens`)" @click="toggle(`${m.id}:screens`)">
                 {{ m.screens ? m.screens.length : '—' }}
                 <span class="text-(--color-muted)">{{ open.has(`${m.id}:screens`) ? '▴' : '▾' }}</span>
               </button>
             </td>
-            <td class="px-3 py-3">
+            <td class="px-2 py-3">
               <button type="button" class="btn" :disabled="!runsJobs(m)" data-test="toggle-jobs"
                       :aria-expanded="open.has(`${m.id}:jobs`)" @click="toggle(`${m.id}:jobs`)">
                 {{ runsJobs(m) ? (m.offload_jobs || []).length : '—' }}
                 <span class="text-(--color-muted)">{{ open.has(`${m.id}:jobs`) ? '▴' : '▾' }}</span>
               </button>
             </td>
-            <td class="px-3 py-3 font-mono text-xs">{{ pct(m.system?.cpu) }}</td>
-            <td class="px-3 py-3"><UsageBar :used="m.system?.mem_used" :total="m.system?.mem_total" /></td>
-            <td class="px-3 py-3"><UsageBar :used="m.system?.disk_used" :total="m.system?.disk_total" /></td>
-            <td class="px-3 py-3"><LoadCell :load="m.system?.load" :threads="m.system?.cpus" /></td>
-            <td class="px-3 py-3 font-mono text-xs whitespace-nowrap">{{ duration(m.system?.uptime) }}</td>
-            <td class="py-3 pr-4 pl-3">
+            <td class="px-2 py-3 font-mono text-xs">{{ pct(m.system?.cpu) }}</td>
+            <td class="px-2 py-3"><UsageBar :used="m.system?.mem_used" :total="m.system?.mem_total" /></td>
+            <td class="px-2 py-3"><UsageBar :used="m.system?.disk_used" :total="m.system?.disk_total" /></td>
+            <td class="px-2 py-3"><LoadCell :load="m.system?.load" :threads="m.system?.cpus" /></td>
+            <td class="px-2 py-3 font-mono text-xs whitespace-nowrap">{{ duration(m.system?.uptime) }}</td>
+            <td class="py-3 pr-4 pl-2">
               <div class="flex justify-end gap-1.5">
                 <template v-if="m.mode !== 'container'">
-                  <a class="btn btn-primary" :href="`/${m.id}/`" :aria-disabled="!m.online || undefined" data-test="open-terminal">Open Terminal</a>
+                  <a class="btn btn-primary" :href="`/${m.id}/`" :aria-disabled="!m.online || undefined" title="Open a terminal on this Mac" data-test="open-terminal">Terminal</a>
                   <ScreenShareButton :machine="m.id" :disabled="!m.online" />
                 </template>
                 <MachineMenu :machine="m" @changed="emit('changed')" />

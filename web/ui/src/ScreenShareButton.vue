@@ -104,8 +104,8 @@ defineExpose({ launch, fallback });
 
 <template>
   <span ref="anchor" class="inline-flex">
-    <button type="button" class="btn rounded-r-none" :disabled="disabled" data-test="screen-share" @click="launch()">
-      Screen Share
+    <button type="button" class="btn rounded-r-none" :disabled="disabled" title="Share this Mac's screen" data-test="screen-share" @click="launch()">
+      Screen
     </button>
     <button type="button" class="btn rounded-l-none border-l-0 px-1.5" :disabled="disabled" aria-label="Screen share options"
             :aria-expanded="menuOpen" data-test="screen-menu" @click="menuOpen = !menuOpen">▾</button>
