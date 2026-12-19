@@ -2532,6 +2532,16 @@ def check_init(m):
     return None
 
 
+def report_text(result, stopped):
+    """report.md. Claude can finish before it's stopped, so its own report never hides that it was."""
+    report = (result or {}).get("result")
+    if not (isinstance(report, str) and report.strip()):
+        return "Claude gave no report (%s).\n" % (stopped or (result or {}).get("subtype") or "no result")
+    if stopped:
+        return "**This job was stopped: %s.** Don't rely on Claude's report, which follows.\n\n%s" % (stopped, report)
+    return report
+
+
 def describe(m):
     """A short line for each step Claude takes, for the log."""
     out = []
@@ -2680,10 +2690,8 @@ def agent_run(d, root=None, home=None):
     if result:
         summary.update(outcome=result.get("subtype"), error=result.get("is_error"), turns=result.get("num_turns"),
                        cost=result.get("total_cost_usd"), seconds=(result.get("duration_ms") or 0) / 1000)
-    report = (result or {}).get("result")
     with open(os.path.join(a, "report.md"), "w") as f:
-        f.write(report if isinstance(report, str) and report.strip() else
-                "Claude gave no report (%s).\n" % (stopped or (result or {}).get("subtype") or "no result"))
+        f.write(report_text(result, stopped))
     if told:
         # The supervisor kills the job's group soon, which could cut a patch off part way, so none is made.
         write_json(os.path.join(a, "agent.json"), summary)
