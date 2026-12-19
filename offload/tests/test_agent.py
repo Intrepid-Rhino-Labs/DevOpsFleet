@@ -344,6 +344,15 @@ class Agents(unittest.TestCase):
         self.assertIn("sandbox is off", self.read(self.job_file(r["job"], "outputs", "agent", "report.md")))
         self.assertIn("stopped: Claude's sandbox is off", w.log_tail(r["job"], 100, self.root))
 
+    def test_the_report_says_it_was_stopped_even_if_claude_finished_first(self):
+        done = {"subtype": "success", "result": "I changed a.txt."}
+        self.assertEqual(w.report_text(done, None), "I changed a.txt.")
+        text = w.report_text(done, "Claude's sandbox is off")
+        self.assertTrue(text.startswith("**This job was stopped: Claude's sandbox is off.**"), text)
+        self.assertIn("I changed a.txt.", text)
+        self.assertEqual(w.report_text(None, "Claude's sandbox is off"), "Claude gave no report (Claude's sandbox is off).\n")
+        self.assertEqual(w.report_text({"subtype": "error_max_turns"}, None), "Claude gave no report (error_max_turns).\n")
+
     def test_a_claude_that_doesnt_say_how_it_started_is_stopped(self):
         r = self.run_agent("no init")
         self.assertEqual(r["state"], "failed")
