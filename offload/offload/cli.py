@@ -287,6 +287,8 @@ def cmd_check(args, config):
 
     def refused():
         answers = ask_all(config, args.needs)
+        if not answers:
+            return ["no follower is set up for this Mac: pair one on Fleet's dashboard"]
         for m in sorted(answers):
             if answers[m][0]:
                 show(m, answers[m][0])
