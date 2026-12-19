@@ -30,6 +30,9 @@ type Task struct {
 	FollowerPort int      `json:"follower_port"`
 	// Forwards are the follower's loopback ports the pair's key may listen on (forward.go).
 	Forwards     []int `json:"forwards"`
+	// Auto: the relay started this update and approves its plans itself, so it may only do what an update
+	// from an earlier Fleet's offload needs.
+	Auto bool `json:"auto"`
 	FollowerHost *struct {
 		Key   string `json:"key"`
 		Login string `json:"login"`

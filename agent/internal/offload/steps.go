@@ -212,9 +212,17 @@ func UpdatePlan(home string, t Task) Plan {
 		problem("the follower's name can't be part of a file name")
 		return p
 	}
-	if tree := installedTree(home); tree != OffloadTree {
+	switch tree := installedTree(home); {
+	case tree == OffloadTree:
+	case tree == "" || fleets(home, tree):
 		p.Steps = append(p.Steps, Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
 			"tree": OffloadTree, "replaces": orNone(tree)}, Why: "This Fleet's copy of offload, checked against this tree, in place of the one installed before."})
+	case t.Auto:
+		// Left as it is: it isn't Fleet's, and may be newer. Only a person can ask for it to be replaced.
+	default:
+		p.Steps = append(p.Steps, Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload",
+			"tree": OffloadTree, "replaces": tree, "not_fleets": "yes"},
+			Why: "This Fleet's copy of offload in place of one Fleet didn't install, which may be newer. Deny this if that copy should stay."})
 	}
 	p.Steps = append(p.Steps, offloadSteps()...)
 	switch s, err := allowForwardStep(home, t); {

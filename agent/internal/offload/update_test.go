@@ -72,11 +72,29 @@ func TestStaleIsAnEarlierFleetsOffloadOrEntry(t *testing.T) {
 		t.Fatal("this Fleet's offload is stale")
 	}
 	current := filepath.Join(h, ".local/share/fleet-offload/current")
-	if err := point("0000000000000000000000000000000000000000", current); err != nil {
+	if err := point(pastOffloadTrees[0], current); err != nil {
 		t.Fatal(err)
 	}
-	if !Stale(h) {
-		t.Fatal("an earlier tree isn't stale")
+	if !Stale(h) || Other(h) {
+		t.Fatal("a tree an earlier Fleet bundled isn't stale")
+	}
+	// One from a checkout, which may be newer than Fleet's: not stale, so nothing offers to replace it.
+	mine := "0000000000000000000000000000000000000000"
+	if err := point(mine, current); err != nil {
+		t.Fatal(err)
+	}
+	if Stale(h) || !Other(h) {
+		t.Fatal("a tree Fleet never installed is stale")
+	}
+	// A tree Fleet installed here is in this Mac's record, and stays Fleet's once a later Fleet has another.
+	if err := recordInstalled(filepath.Dir(current), mine); err != nil {
+		t.Fatal(err)
+	}
+	if !Stale(h) || Other(h) {
+		t.Fatal("a tree in this Mac's record isn't stale")
+	}
+	if data, _ := os.ReadFile(filepath.Join(filepath.Dir(current), installedByFleet)); string(data) != OffloadTree+"\n"+mine+"\n" {
+		t.Fatalf("the record is %q", data)
 	}
 	h = home(t)
 	put(t, filepath.Join(h, "offload/entry.py"), string(keptEntry(t, firstEntry)), 0o644)
@@ -111,10 +129,27 @@ func TestTheLeadersUpdateInstallsOffloadOnlyIfItsFromAnEarlierFleet(t *testing.T
 	if p = UpdatePlan(h, tk); len(p.Problems) != 0 || !slices.Equal(names(p), later) {
 		t.Fatal(p)
 	}
-	if err := point("0000000000000000000000000000000000000000", filepath.Join(h, ".local/share/fleet-offload/current")); err != nil {
+	// An offload Fleet didn't install: a person's update says so on the step, and the relay's own leaves it.
+	current := filepath.Join(h, ".local/share/fleet-offload/current")
+	if err := point("0000000000000000000000000000000000000000", current); err != nil {
 		t.Fatal(err)
 	}
-	if p = UpdatePlan(h, tk); p.Steps[0].Name != "install_offload" || p.Steps[0].Input["replaces"] != strings.Repeat("0", 40) {
+	p = UpdatePlan(h, tk)
+	if len(p.Problems) != 0 || len(p.Steps) != 3 || p.Steps[0].Input["not_fleets"] != "yes" ||
+		!strings.Contains(p.Steps[0].Why, "may be newer") {
+		t.Fatal(p)
+	}
+	tk.Auto = true
+	if p = UpdatePlan(h, tk); len(p.Problems) != 0 || !slices.Equal(names(p), later) {
+		t.Fatal(p)
+	}
+	if err := point(pastOffloadTrees[0], current); err != nil {
+		t.Fatal(err)
+	}
+	if p = UpdatePlan(h, tk); len(p.Steps) != 3 || p.Steps[0].Input["not_fleets"] != "" {
+		t.Fatal(p)
+	}
+	if p.Steps[0].Name != "install_offload" || p.Steps[0].Input["replaces"] != pastOffloadTrees[0] {
 		t.Fatal(p)
 	}
 	os.Remove(filepath.Join(h, ".local/bin/offload"))
