@@ -107,6 +107,54 @@ func TestStaleIsAnEarlierFleetsOffloadOrEntry(t *testing.T) {
 	}
 }
 
+// An offload installed from a checkout that is exactly this Fleet's is recorded as Fleet's, so that the next
+// Fleet updates it instead of leaving it alone as someone's own copy.
+func TestAnOffloadThatMatchesThisFleetsIsRecordedAsFleets(t *testing.T) {
+	h, b := home(t), bundle(t)
+	base := filepath.Join(h, ".local/share/fleet-offload")
+	record := filepath.Join(base, installedByFleet)
+	if err := os.MkdirAll(filepath.Join(base, OffloadTree), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyTree(b, filepath.Join(base, OffloadTree)); err != nil { // as offload/install leaves it
+		t.Fatal(err)
+	}
+	if err := point(OffloadTree, filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if Stale(h) || Other(h) {
+		t.Fatal("this Fleet's own tree is stale or someone else's")
+	}
+	if data, _ := os.ReadFile(record); string(data) != OffloadTree+"\n" {
+		t.Fatalf("the record is %q", data)
+	}
+	Stale(h)
+	if data, _ := os.ReadFile(record); string(data) != OffloadTree+"\n" {
+		t.Fatalf("recorded twice: %q", data)
+	}
+	// One whose files aren't that tree's, or that is some other tree, is never recorded.
+	h = home(t)
+	base = filepath.Join(h, ".local/share/fleet-offload")
+	put(t, filepath.Join(base, OffloadTree, "README.md"), "changed", 0o644)
+	if err := point(OffloadTree, filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	Stale(h)
+	if _, err := os.Stat(filepath.Join(base, installedByFleet)); err == nil {
+		t.Fatal("a changed copy was recorded")
+	}
+	mine := "0000000000000000000000000000000000000000"
+	if err := point(mine, filepath.Join(base, "current")); err != nil {
+		t.Fatal(err)
+	}
+	if Stale(h) || !Other(h) {
+		t.Fatal("another tree became Fleet's")
+	}
+	if _, err := os.Stat(filepath.Join(base, installedByFleet)); err == nil {
+		t.Fatal("another tree was recorded")
+	}
+}
+
 func TestTheLeadersUpdateInstallsOffloadOnlyIfItsFromAnEarlierFleet(t *testing.T) {
 	h, b := home(t), bundle(t)
 	tk := task()
