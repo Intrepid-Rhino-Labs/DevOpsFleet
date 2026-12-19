@@ -760,7 +760,7 @@ YOURS = """offload: the rest is yours, as nothing can do it for you. Staying sig
   2. Messages > Settings > iMessage: sign out
   3. System Settings > Apple Intelligence & Siri: turn off Apple Intelligence
   4. System Settings > General > AirDrop & Handoff: turn off AirPlay Receiver
-  5. Quit Photos, then move its library out of ~/Pictures or delete it
+  5. Quit Photos, then move its library out of ~/Pictures or delete it (macOS makes an empty one again)
 """
 
 
@@ -776,8 +776,25 @@ def pref_id(pref):
     return "%s %s" % (pref[2], pref[3])
 
 
+EMPTY_LIBRARY = 200 * 10**6
+
+
+def holds_photos(library):
+    """Whether a Photos library has more in it than the empty one macOS makes again by itself at login."""
+    size = 0
+    for folder, _, files in os.walk(library):
+        for name in files:
+            try:
+                size += os.lstat(os.path.join(folder, name)).st_size
+            except OSError:
+                pass
+            if size > EMPTY_LIBRARY:
+                return True
+    return False
+
+
 def photo_libraries():
-    return sorted(glob.glob(os.path.expanduser("~/Pictures/*.photoslibrary")))
+    return [p for p in sorted(glob.glob(os.path.expanduser("~/Pictures/*.photoslibrary"))) if holds_photos(p)]
 
 
 def workhorse_state(root):
@@ -800,7 +817,7 @@ def workhorse_left(state):
     names = {pref_id(p): p[0] for p in PREFS}
     mine = (["Spotlight indexing"] if state["spotlight"] else []) + [names[k] for k in state["prefs"]]
     mine += ["Power Nap or standby"] if state["power"] else []
-    return mine, (["a Photos library is in ~/Pictures"] if state["photos"] else [])
+    return mine, (["a Photos library with photos in it is in ~/Pictures"] if state["photos"] else [])
 
 
 def workhorse_row(root):

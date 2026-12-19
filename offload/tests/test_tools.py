@@ -355,7 +355,7 @@ class Tools(unittest.TestCase):
     def test_a_workhorse_needs_you_for_what_came_back_on_and_for_a_photos_library(self):
         mac = self.personal(photos=True)
         code, ran, out, rows = self.horse(["--workhorse"], mac)
-        self.assertEqual(rows["workhorse"], ["needs you", "a Photos library is in ~/Pictures"])
+        self.assertEqual(rows["workhorse"], ["needs you", "a Photos library with photos in it is in ~/Pictures"])
         self.assertNotIn("on that mac", rows)  # the command has nothing left to do
         self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup here needs-you"))
         mac.update(spotlight=True)  # as after an update of macOS
@@ -363,7 +363,7 @@ class Tools(unittest.TestCase):
         mac["power"]["powernap"] = "1"
         rows = self.horse(None, mac)[3]
         self.assertEqual(rows["workhorse"], ["needs you", "Spotlight indexing, automatic macOS updates, Power Nap or "
-                                             "standby still on: setup --here --workhorse; a Photos library is in ~/Pictures"])
+                                             "standby still on: setup --here --workhorse; a Photos library with photos in it is in ~/Pictures"])
         self.assertEqual(rows["on that mac"], ["needs you", w.HERE + " --workhorse"])
 
     def test_workhorse_stops_at_a_failed_step_and_is_still_checked(self):
@@ -393,6 +393,16 @@ class Tools(unittest.TestCase):
         code, ran, out, rows = self.horse(["--workhorse-undo"], mac)
         self.assertEqual((code, ran), (0, []))
         self.assertIn("wasn't made a workhorse", out)
+
+    def test_the_empty_photos_library_macos_makes_again_is_not_one(self):
+        library = os.path.join(self.root, "Photos Library.photoslibrary", "database")
+        os.makedirs(library)
+        with open(os.path.join(library, "Photos.sqlite"), "wb") as f:
+            f.truncate(6 * 10**6)
+        self.assertFalse(w.holds_photos(os.path.dirname(library)))
+        with open(os.path.join(library, "originals"), "wb") as f:
+            f.truncate(w.EMPTY_LIBRARY)
+        self.assertTrue(w.holds_photos(os.path.dirname(library)))
 
     def test_workhorse_flags(self):
         for bad in (["--workhorse", "--workhorse-undo"], ["--workhorse", "--workhorse"], ["--horse"]):
