@@ -1606,6 +1606,7 @@ func TestTheRelayUpdatesAPairByItselfAndApprovesOnlyWhatAnUpdateNeeds(t *testing
 func TestTheRelayLeavesAnythingMoreThanAnUpdateToAPerson(t *testing.T) {
 	for what, steps := range map[string][]any{
 		"an offload Fleet didn't install": {autoStep("install_offload", "tree", "x", "not_fleets", "yes")},
+		"offload's skill":                 {autoStep("install_offload", "tree", "x", "skill", "~/.claude/skills/offload")},
 		"a step of another kind":          {autoStep("update_pair_key", "x", "y")},
 	} {
 		f := newFx(t)

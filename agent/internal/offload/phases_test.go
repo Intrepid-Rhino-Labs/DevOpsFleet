@@ -229,6 +229,9 @@ func TestTheLeadersPlanWritesOnlyOffloadsSettings(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Fatal(names)
 	}
+	if s := p.Steps[0]; s.Input["skill"] != skillHome || !strings.Contains(s.Why, "send heavy commands to followers") {
+		t.Fatal("pairing doesn't install the skill, or doesn't say so", s)
+	}
 	for _, s := range p.Steps {
 		if s.Name == "write_file" {
 			if _, err := writeFile(f.home, s.Input); err != nil {

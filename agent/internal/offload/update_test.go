@@ -126,6 +126,18 @@ func TestTheLeadersUpdateInstallsOffloadOnlyIfItsFromAnEarlierFleet(t *testing.T
 	if _, err := InstallOffload(h, b); err != nil {
 		t.Fatal(err)
 	}
+	// A pair from before Fleet installed the skill: a person's update adds it, the relay's own doesn't.
+	if p = UpdatePlan(h, tk); len(p.Steps) != 3 || p.Steps[0].Input["skill"] != skillHome {
+		t.Fatal(p)
+	}
+	tk.Auto = true
+	if p = UpdatePlan(h, tk); len(p.Problems) != 0 || !slices.Equal(names(p), later) {
+		t.Fatal(p)
+	}
+	tk.Auto = false
+	if _, err := InstallSkill(h); err != nil {
+		t.Fatal(err)
+	}
 	if p = UpdatePlan(h, tk); len(p.Problems) != 0 || !slices.Equal(names(p), later) {
 		t.Fatal(p)
 	}

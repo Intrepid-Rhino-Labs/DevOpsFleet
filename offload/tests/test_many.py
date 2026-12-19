@@ -159,6 +159,9 @@ class Choosing(unittest.TestCase):
         lines = check({"intel": (None, ["unreachable"]), "mini": (readings(), ["on battery"])})
         self.assertEqual(lines[-1], "offload: wait")
         self.assertIn("intel: unreachable", "\n".join(lines))
+        lines = check({})  # the skill can be there before the first follower is ready, or after the last is removed
+        self.assertEqual(lines[-1], "offload: wait")
+        self.assertIn("no follower is set up", "\n".join(lines))
 
 
 class JobIndex(unittest.TestCase):
