@@ -477,7 +477,7 @@ def chip():
 
 def for_chip(tool, name):
     """The tool with this chip's download."""
-    build = tool["chips"].get(name)
+    build = tool["chips"].get(name) or tool["chips"].get("universal")  # one download that runs on both
     if not build:
         raise Refused("there's no pinned build for " + name)
     return dict({k: v for k, v in tool.items() if k != "chips"}, url=build["url"], sha256=build["sha256"])
@@ -526,6 +526,7 @@ def install_archive(tool, root):
             os.rename(archive, os.path.join(out, tool["file"]))
             os.chmod(os.path.join(out, tool["file"]), 0o755)
         else:
+            # bsdtar works out the format by itself, so this unpacks a .zip as well as a .tar.gz.
             ok, text = output(["/usr/bin/tar", "-xzf", archive, "-C", out, "--strip-components", str(tool["strip"])],
                               root, 600)
             if not ok:
@@ -579,8 +580,7 @@ def setup(tools, check, root=None):
             results.append(["python " + tools["python"], "missing", "needs uv"])
     # The system's own tools, which offload never installs: "not here" isn't a failure, since only jobs that ask
     # for one with --needs use it, and those are refused on a Mac without it.
-    for name, argv in (("java 21", ["/usr/libexec/java_home", "-F", "-v", "21"]),
-                       ("jq", ["/usr/bin/jq", "--version"]),
+    for name, argv in (("jq", ["/usr/bin/jq", "--version"]),
                        ("xcode", ["/usr/bin/xcodebuild", "-version"])):
         ok, text = output(argv, root)
         results.append([name, "ready" if ok else "not here", text.replace("\n", " ")])
@@ -814,16 +814,25 @@ def refusals(now, needs, limits, root=None):
     return why
 
 
+def java_home(root):
+    """Java 21's home: the pinned one if setup installed it, or else the Mac's own. None if there's neither."""
+    pinned = sorted(glob.glob(os.path.join(glob.escape(os.path.join(root, "tools")), "java-21.*", ".offload-tool.json")))
+    if pinned:
+        return os.path.join(os.path.dirname(pinned[-1]), "Contents", "Home")
+    ok, found = output(["/usr/libexec/java_home", "-F", "-v", "21"], root)
+    return found if ok and found else None
+
+
 def tool_ready(need, root):
     tools = os.path.join(root, "tools")
     if re.match(r"(node|go|uv)-[0-9.]+\Z", need):
         return os.path.isfile(os.path.join(tools, need, ".offload-tool.json"))
-    if need in ("node", "go", "uv"):
+    if need in ("node", "go", "uv", "xcodegen"):
         return bool(glob.glob(os.path.join(glob.escape(tools), need + "-*", ".offload-tool.json")))
     if need == "python":
         return bool(glob.glob(os.path.join(glob.escape(tools), "python", "cpython-3.12*")))
     if need == "java":
-        return output(["/usr/libexec/java_home", "-F", "-v", "21"], root)[0]
+        return java_home(root) is not None
     if need == "jq":
         return os.path.exists("/usr/bin/jq")
     if need == "xcode":
@@ -1227,6 +1236,10 @@ def job_env(d, node, root, docker_job=False):
         path.append(os.path.join(tools, "node-" + node, "bin"))
     path += [os.path.join(g, "bin") for g in sorted(glob.glob(os.path.join(glob.escape(tools), "go-*")))]
     path += sorted(glob.glob(os.path.join(glob.escape(tools), "uv-*")))
+    path += [os.path.join(g, "bin") for g in sorted(glob.glob(os.path.join(glob.escape(tools), "xcodegen-*")))]
+    java = java_home(root)
+    if java:
+        path.append(os.path.join(java, "bin"))  # a Mac with no Java of its own has only a stub in /usr/bin
     path += system_path()
     result = dict(tool_env(root), PATH=":".join(path), TMPDIR=tmp, CI="1", GRADLE_OPTS="-Dorg.gradle.daemon=false",
                   AWS_EC2_METADATA_DISABLED="true",
@@ -1236,8 +1249,7 @@ def job_env(d, node, root, docker_job=False):
     if docker_job:
         # Testcontainers mounts the socket into a container, so it needs the socket's path inside the VM.
         result["TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE"] = "/var/run/docker.sock"
-    ok, java = output(["/usr/libexec/java_home", "-F", "-v", "21"], root)
-    if ok:
+    if java:
         result["JAVA_HOME"] = java
     return result
 

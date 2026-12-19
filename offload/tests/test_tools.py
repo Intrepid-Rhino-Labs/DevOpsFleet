@@ -82,6 +82,54 @@ class Tools(unittest.TestCase):
             self.install()
         self.assertEqual(os.listdir(os.path.join(self.root, "tools")), ["tool-1.0"])
 
+    def test_a_zip_is_unpacked_like_a_tarball(self):
+        import zipfile
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as z:
+            for name, mode, data in (("top/bin/tool", 0o755, "#!/bin/sh\necho Version: 1.0\n"),
+                                     ("top/share/tool/presets.yml", 0o644, "a: 1\n")):
+                info = zipfile.ZipInfo(name)
+                info.external_attr = (0o100000 | mode) << 16
+                z.writestr(info, data)
+        self.archive = out.getvalue()
+        self.tool = dict(self.tool, expect="1.0", sha256=hashlib.sha256(self.archive).hexdigest())
+        self.install()
+        self.assertEqual(w.archive_state(self.tool, self.root), (True, "Version: 1.0"))
+        self.assertTrue(os.path.isfile(os.path.join(self.root, "tools", "tool-1.0", "share", "tool", "presets.yml")))
+
+    def test_java_is_the_pinned_one_first_then_the_macs_own(self):
+        system = [(True, "/Library/Java/JavaVirtualMachines/x/Contents/Home")]
+        with mock.patch.object(w, "output", lambda *a, **k: system[0]):
+            self.assertEqual(w.java_home(self.root), system[0][1])
+            self.assertTrue(w.tool_ready("java", self.root))
+            system[0] = (False, "Unable to locate a Java Runtime.")
+            self.assertIsNone(w.java_home(self.root))
+            self.assertFalse(w.tool_ready("java", self.root))
+            d = os.path.join(self.root, "tools", "java-21.0.13.1")
+            os.makedirs(os.path.join(d, "Contents", "Home", "bin"))
+            self.assertIsNone(w.java_home(self.root))  # a folder that setup didn't finish doesn't count
+            w.write_json(os.path.join(d, ".offload-tool.json"), {"sha256": "x"})
+            system[0] = (True, "/Library/Java/JavaVirtualMachines/x/Contents/Home")
+            self.assertEqual(w.java_home(self.root), os.path.join(d, "Contents", "Home"))
+            job = os.path.join(self.root, "job")
+            os.mkdir(job)
+            env = w.job_env(job, None, self.root)
+        self.assertEqual(env["JAVA_HOME"], os.path.join(d, "Contents", "Home"))
+        self.assertIn(os.path.join(d, "Contents", "Home", "bin"), env["PATH"].split(":"))
+
+    def test_xcodegen_is_on_a_jobs_path_once_installed(self):
+        self.assertFalse(w.tool_ready("xcodegen", self.root))
+        d = os.path.join(self.root, "tools", "xcodegen-2.49.1")
+        os.makedirs(os.path.join(d, "bin"))
+        w.write_json(os.path.join(d, ".offload-tool.json"), {"sha256": "x"})
+        self.assertTrue(w.tool_ready("xcodegen", self.root))
+        job = os.path.join(self.root, "job")
+        os.mkdir(job)
+        with mock.patch.object(w, "output", lambda *a, **k: (False, "")):
+            path = w.job_env(job, None, self.root)["PATH"].split(":")
+        self.assertIn(os.path.join(d, "bin"), path)
+        self.assertLess(path.index(os.path.join(d, "bin")), path.index("/usr/bin"))
+
     def test_colimas_folders_exist_before_even_its_version_check(self):
         self.archive = (b'#!/bin/sh\nfor d in "$COLIMA_HOME" "$LIMA_HOME" "$COLIMA_CACHE_HOME" "$DOCKER_CONFIG"; do\n'
                         b'  [ -d "$d" ] || { echo "missing $d"; exit 1; }\ndone\necho colima version v0.10.3\n')
@@ -109,12 +157,12 @@ class Tools(unittest.TestCase):
 
     def test_system_tools_offload_doesnt_install_are_not_here_not_missing(self):
         def absent(argv, root, timeout=30, more=(), keep=400):
-            if argv[0] in ("/usr/libexec/java_home", "/usr/bin/xcodebuild", "/usr/bin/jq"):
+            if argv[0] in ("/usr/bin/xcodebuild", "/usr/bin/jq"):
                 return False, "not installed"
             return self.output(argv, root, timeout, more, keep)
         with mock.patch.object(w, "output", absent), mock.patch.object(w, "tool_ready", lambda *a: False):
             rows = {r[0]: r[1] for r in w.setup({"archives": [], "python": "3.12"}, True, self.root)}
-        self.assertEqual([rows[n] for n in ("java 21", "jq", "xcode", "ios")], ["not here"] * 4)
+        self.assertEqual([rows[n] for n in ("jq", "xcode", "ios")], ["not here"] * 3)
 
     def test_xcode_and_ios_are_checked_by_running_them(self):
         xcode, listed = (True, "Xcode 26.3\nBuild version 17C529"), "== Runtimes ==\n"
@@ -149,8 +197,9 @@ class Tools(unittest.TestCase):
             tools = json.load(f)
         hashes = []
         for listed in tools["archives"]:
-            self.assertEqual(set(listed["chips"]), {"x86_64", "arm64"})
-            for name in listed["chips"]:
+            universal = set(listed["chips"]) == {"universal"}
+            self.assertTrue(universal or set(listed["chips"]) == {"x86_64", "arm64"}, listed["name"])
+            for name in ("x86_64", "arm64"):
                 t = w.for_chip(listed, name)
                 w.archive_dir(t, "/")
                 self.assertNotIn("chips", t)
@@ -159,13 +208,18 @@ class Tools(unittest.TestCase):
                 self.assertIn(t["version"], t["url"])
                 wrong = ("arm64", "aarch64") if name == "x86_64" else ("x86_64", "x64", "amd64")
                 self.assertFalse([x for x in wrong if x in t["url"]], t["url"])
-                hashes.append(t["sha256"])
+                if not universal or name == "arm64":
+                    hashes.append(t["sha256"])
         self.assertEqual(len(hashes), len(set(hashes)))
+        self.assertEqual({t["name"] for t in tools["archives"]},
+                         {"node", "go", "uv", "java", "xcodegen", "lima", "colima", "claude"})
 
     def test_the_real_chip_is_used_and_a_missing_build_is_refused(self):
         for answer, name in (((True, "1"), "arm64"), ((True, "0"), "x86_64"), ((False, "unknown oid"), "x86_64")):
             with mock.patch.object(w, "output", lambda *a, **k: answer):
                 self.assertEqual(w.chip(), name)
+        both = {"name": "x", "chips": {"universal": {"url": "u", "sha256": "s"}}}
+        self.assertEqual([w.for_chip(both, c)["url"] for c in ("arm64", "x86_64")], ["u", "u"])
         with self.assertRaisesRegex(w.Refused, "no pinned build for arm64"):
             w.for_chip({"name": "x", "chips": {"x86_64": {"url": "u", "sha256": "s"}}}, "arm64")
 
