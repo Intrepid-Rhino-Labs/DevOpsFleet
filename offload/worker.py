@@ -1090,6 +1090,34 @@ def wait_for_containers(d, before, root):
 
 # ---- whether to accept a job ----
 
+def cpu_ticks():
+    """[user, system, idle, nice] ticks summed over this Mac's cores since it started, or None if they can't be read."""
+    try:
+        LIBC.mach_host_self.restype = ctypes.c_uint
+        cores, count, info = ctypes.c_uint(), ctypes.c_uint(), ctypes.POINTER(ctypes.c_uint)()
+        # 2 is PROCESSOR_CPU_LOAD_INFO: four counters for each core.
+        if LIBC.host_processor_info(LIBC.mach_host_self(), 2, ctypes.byref(cores), ctypes.byref(info), ctypes.byref(count)):
+            return None
+        ticks = [sum(info[core * 4 + i] for core in range(cores.value)) for i in range(4)]
+        LIBC.mach_task_self.restype = ctypes.c_uint
+        LIBC.vm_deallocate(LIBC.mach_task_self(), ctypes.cast(info, ctypes.c_void_p), ctypes.c_size_t(count.value * 4))
+        return ticks
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def cpu_busy(seconds=0.5):
+    """The share of this Mac's CPU time that wasn't idle just now, 0 to 1, or None if it can't be read. The load
+    average can't say this: it stays high for minutes after the work that raised it has ended."""
+    before = cpu_ticks()
+    time.sleep(seconds)
+    after = cpu_ticks()
+    if not before or not after:
+        return None
+    spent = [(b - a) & 0xFFFFFFFF for a, b in zip(before, after)]  # the counters are 32 bits, and wrap
+    return round(1 - spent[2] / sum(spent), 2) if sum(spent) else None
+
+
 def readings(root=None):
     """This Mac's state. A reading that fails is None, and counts against accepting a job."""
     root = root or ROOT
@@ -1105,6 +1133,7 @@ def readings(root=None):
     free = find(["/usr/bin/memory_pressure", "-Q"], r"free percentage: (\d+)%")
     return {"chip": chip(), "power": power and power.group(1), "battery": int(charge.group(1)) if charge else None,
             "load": round(os.getloadavg()[0] / os.cpu_count(), 2),
+            "cpu_busy": cpu_busy(),
             "memory_free": int(free) if free else None,
             "disk_free_gb": shutil.disk_usage(os.path.expanduser("~")).free // 10**9,
             "jobs": sum(slot_busy(root, n) for n in range(SLOTS))}
@@ -1140,8 +1169,12 @@ def refusals(now, needs, limits, root=None):
             why.append("it's on battery, and its charge can't be read")
         elif now["battery"] < least:
             why.append("it's on battery at %d%%, below %d%%" % (now["battery"], least))
-    if now["load"] > limits["load"]:
-        why.append("its load is %.2f per thread" % now["load"])
+    # A load average over the limit counts only while the CPU is busy too: by itself it may be what's left of work
+    # that has ended. One limit serves both: 0.75 is that load for each thread, and 75% of the CPU busy. A CPU
+    # reading that failed, or a caller without one, refuses on the load alone.
+    busy = now.get("cpu_busy")
+    if now["load"] > limits["load"] and (busy is None or busy > limits["load"]):
+        why.append("its load is %.2f per thread" % now["load"] + ("" if busy is None else ", and its CPU is %d%% busy" % round(busy * 100)))
     if now["memory_free"] is None or now["memory_free"] < limits["memory_free"]:
         why.append("its free memory " + ("can't be read" if now["memory_free"] is None else "is %d%%" % now["memory_free"]))
     if now["disk_free_gb"] < limits["disk_free_gb"]:

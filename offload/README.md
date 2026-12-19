@@ -251,13 +251,14 @@ A restart ends the processes, but containers can start again afterward. Start Co
 
 This Mac is busy if pressure is above its limit, free memory (%) is below its limit, the 1-minute load is at or above
 its limit, swap has risen in the last 10 minutes, or any of these can't be read. `remote` sets when the other Mac turns
-jobs down; its load is per thread. On battery it takes jobs only while its charge is at least `battery_min` percent
+jobs down; its load is per thread, and counts only while its CPU is busy too (the same limit, as a share: 0.75 is
+75%), because a load average stays high for minutes after the work that raised it has ended. On battery it takes jobs only while its charge is at least `battery_min` percent
 (0 allows any charge, 101 never on battery). It also turns jobs down when two are already running.
 
 **Followers.** Fleet writes `followers` when it sets up a pair: each follower's name, with its own key
 (`~/.ssh/fleet_offload_NAME_ed25519`), known-hosts file and machine list. A config from before, with one `machine` and
-`connection`, counts as one follower. `check` and `run` ask every follower at once and choose the one with the lowest
-load per thread, then the most free memory, then the fewest jobs, among those that would take the job. The follower
+`connection`, counts as one follower. `check` and `run` ask every follower at once and choose the one whose CPU is
+least busy now, then the lowest load per thread, then the most free memory, then the fewest jobs, among those that would take the job. The follower
 each job went to is kept in `~/.config/offload/jobs.json` for 7 days, as long as followers keep finished jobs.
 
 Quiet periods are in `~/.config/offload/quiet.json`. If that file can't be read, nothing is copied.
