@@ -1,12 +1,21 @@
 ---
 name: offload
-description: Decide where a heavy background command should run and, when this Mac is busy or in a quiet period, run it on one of this Mac's followers (the user's other Macs, paired with this one on Fleet's dashboard). Use before starting a build, full test suite, type check, simulation or fuzzing run in a repo, and when adding, checking or clearing this Mac's quiet periods. A project's own rules can limit what it offloads. Not for quick checks, deploys, releases, signing, Terraform, database migrations, device work, or anything that needs secrets, git history or ARM.
+description: Decide where a heavy background command should run and, when this Mac is busy or in a quiet period, run it on one of this Mac's followers (the user's other Macs, paired with this one on Fleet's dashboard). Use before starting a build, full test suite, type check, simulation or fuzzing run in a repo, when planning work that has independent parts to run in parallel, and when adding, checking or clearing this Mac's quiet periods. A project's own rules can limit what it offloads. Not for quick checks, deploys, releases, signing, Terraform, database migrations, device work, or anything that needs secrets, git history or ARM.
 ---
 
 # Offload heavy commands to a follower
 
 This Mac can have several followers: Macs paired with it on Fleet's dashboard. Offload picks the one with the most
 room. Followers may be slower than this Mac. The point is to keep load off this Mac, not to finish sooner.
+
+## Work in parallel
+
+Followers are there so that more can happen at once. When work has independent parts, don't do them one after another:
+
+- Start heavy commands in the background, each where `check` says, and carry on with other work while they run.
+- Give separate parts to subagents when your instructions allow them. Tell each one to use this skill for its heavy commands.
+- Keep parts that change the same files, or use the same database, port or device, one after another.
+- On this Mac, run one heavy command at a time. Put the others on followers, or let them wait.
 
 ## 1. Ask where it should run
 

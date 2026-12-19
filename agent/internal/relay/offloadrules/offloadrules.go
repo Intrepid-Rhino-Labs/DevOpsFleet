@@ -1173,7 +1173,8 @@ func (st *Setup) SubmitPlan(machine string, runID, boot, text, sent any) string 
 		for _, s := range steps {
 			step := s.(map[string]any)
 			_, notFleets := step["input"].(map[string]any)["not_fleets"]
-			if !slices.Contains(allowed, step["step"].(string)) || notFleets {
+			_, skill := step["input"].(map[string]any)["skill"] // new guidance for Claude is a person's to approve
+			if !slices.Contains(allowed, step["step"].(string)) || notFleets || skill {
 				ok = false
 			}
 		}
