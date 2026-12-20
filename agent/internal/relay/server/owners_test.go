@@ -460,7 +460,14 @@ func TestAPairWhoseMacsHaveDifferentOwners(t *testing.T) {
 	}
 	act(ann, "cancel", 200)
 	act(ann, "retry", 200)
+	act(admin, "delete", 409) // not while it's in use
 	act(admin, "remove", 200)
+	act(ann, "cancel", 200)
+	act(mo, "delete", 404)
+	act(ann, "delete", 200)
+	if strings.Contains(view(admin), p.ID) {
+		t.Fatal("a deleted pair is still listed")
+	}
 }
 
 func TestBlockingOffloadClosesThePairAndAllowingItOpensItAgain(t *testing.T) {

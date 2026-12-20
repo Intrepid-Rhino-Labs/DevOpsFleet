@@ -398,6 +398,27 @@ describe('OffloadSetup', () => {
     expect(done.text()).toContain('Cleaned up');
     expect(done.text()).not.toContain('Removing:');
   });
+
+  it('deletes a removed link once its cleanup has ended, and says when that left something behind', async () => {
+    const at = (state, can = ['remove', 'delete'], removed = 2) => mount(OffloadSetup, { props: {
+      pair: pair(state, { removed, can, run: { ...pair(state).run, kind: removed ? 'remove' : 'setup' } }), now: NOW } });
+    expect(at('setting-up').find('[data-test="delete"]').exists()).toBe(false);
+    expect(at('ready', []).find('[data-test="delete"]').exists()).toBe(false);
+    expect(at('failed', ['remove', 'delete'], null).find('[data-test="delete"]').exists()).toBe(false); // it's to be removed first
+    const failed = at('failed');
+    await failed.get('[data-test="delete"] button').trigger('click');
+    expect(failed.text()).toContain('its key may still be on the Macs');
+    const done = at('ready');
+    const asked = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal('fetch', asked);
+    await done.get('[data-test="delete"] button').trigger('click');
+    expect(done.text()).not.toContain('may still be');
+    await done.get('[data-test="confirm-yes"]').trigger('click');
+    await flushPromises();
+    expect(asked.mock.calls[0][0]).toBe('/api/offload/pairs/0123456789abcdef/delete');
+    expect(done.emitted('changed')).toHaveLength(1);
+    vi.unstubAllGlobals();
+  });
 });
 
 describe('OffloadPairs', () => {

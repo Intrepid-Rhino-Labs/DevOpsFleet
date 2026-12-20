@@ -274,7 +274,7 @@ func (r pairRights) can() []string {
 		out = append(out, "cancel", "retry")
 	}
 	if r.any() || r.admin {
-		out = append(out, "remove")
+		out = append(out, "remove", "delete")
 	}
 	return out
 }
@@ -623,6 +623,8 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 				p = st.Cancel(id, user)
 			case "remove":
 				p = st.Remove(id, user)
+			case "delete":
+				p = st.Delete(id, user)
 			default:
 				panic(&offloadrules.Problem{Code: 404, Text: "not found"})
 			}

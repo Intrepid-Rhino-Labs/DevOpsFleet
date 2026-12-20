@@ -140,6 +140,8 @@ export const offloadApi = {
   cancel: id => adminPost(pairPath(id, 'cancel')),
   retry: (id, installClaude) => adminPost(pairPath(id, 'retry'), { install_claude: installClaude }),
   remove: id => adminPost(pairPath(id, 'remove')),
+  // Forgets a removed pair, so it's no longer listed.
+  delete: id => adminPost(pairPath(id, 'delete')),
   // forwards: the follower's ports the pair's key may listen on from now on; left out, the pair keeps its own.
   update: (id, forwards) => adminPost(pairPath(id, 'update'), forwards === undefined ? undefined : { forwards }),
   // Makes this pair's leader the follower's primary one, with an update both Macs' plans are approved for.
