@@ -331,17 +331,17 @@ func TestAFailedRunKeepsClaudesOwnWords(t *testing.T) {
 	if err != nil || out.OK || out.Said != "Not logged in · Please run /login" {
 		t.Fatalf("%+v %v", out, err)
 	}
-	if got := stoppedEarly(out).Error(); got != "Claude Code isn't signed in on this Mac (Not logged in · Please run /login). Run claude there, sign in with /login, then retry" {
+	if got := stoppedEarly(out).Error(); got != "Claude Code isn't signed in on this Mac (Not logged in · Please run /login). Run claude there, sign in with /login, then start again, or start again without Claude's review" {
 		t.Fatal(got)
 	}
 	out, _ = Follow(strings.NewReader(initLine+"\n"+`{"type":"result","subtype":"success","is_error":false,"result":"all fine"}`), fine)
 	if !out.OK || out.Said != "" {
 		t.Fatalf("%+v", out)
 	}
-	if got := stoppedEarly(Outcome{Why: "error_max_budget_usd"}).Error(); got != "Claude stopped early (error_max_budget_usd)" {
+	if got := stoppedEarly(Outcome{Why: "error_max_budget_usd"}).Error(); got != "Claude stopped early (error_max_budget_usd). You can start again without Claude's review" {
 		t.Fatal(got)
 	}
-	if got := stoppedEarly(Outcome{Why: "success", Said: "API Error: 529 overloaded"}).Error(); got != "Claude stopped early: API Error: 529 overloaded" {
+	if got := stoppedEarly(Outcome{Why: "success", Said: "API Error: 529 overloaded"}).Error(); got != "Claude stopped early: API Error: 529 overloaded. You can start again without Claude's review" {
 		t.Fatal(got)
 	}
 	if got := oneLine(strings.Repeat("é", 400), 301); len(got) > 304 || !strings.HasSuffix(got, "…") || !utf8.ValidString(got) {

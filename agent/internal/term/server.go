@@ -35,6 +35,8 @@ type Server struct {
 	OffloadOther func() bool
 	// OffloadShared is the "offload_shared" part: this Mac can be in a follower's pairs with several leaders.
 	OffloadShared func() bool
+	// OffloadNoReview is the "offload_no_review" part: this Mac can set up offload without Claude's review.
+	OffloadNoReview bool
 	// OffloadJobs is the "offload_jobs" part of /status: the jobs this Mac runs for its leader.
 	OffloadJobs func() any
 	// Jobs answers /jobs: the offload jobs running here and those that ended in the last 7 days. nil: not found.
@@ -146,6 +148,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if s.OffloadShared != nil {
 				body["offload_shared"] = s.OffloadShared()
+			}
+			if s.OffloadNoReview {
+				body["offload_no_review"] = true
 			}
 			if s.Update != nil {
 				body["update"] = s.Update()

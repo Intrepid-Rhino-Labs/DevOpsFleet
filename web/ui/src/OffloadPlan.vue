@@ -5,7 +5,8 @@ import { visible } from './visible.js';
 // One Mac's plan: the steps Fleet's own code will take, and what Claude says about that Mac. Claude never
 // makes a change, but what it says comes from files on the Mac, so it's shown as its words, not as fact.
 // reviewer names the leader: a follower doesn't run Claude, so the leader's Claude reviews its facts.
-const props = defineProps({ text: { type: String, required: true }, reviewer: { type: String, default: '' } });
+const props = defineProps({ text: { type: String, required: true }, reviewer: { type: String, default: '' },
+  unreviewed: { type: Boolean, default: false } }); // a person chose to set up without Claude's review
 
 const NAMES = {
   install_offload: 'Install offload', install_entry: "Install offload's entry script", make_pair_key: "Make the link's key",
@@ -64,13 +65,14 @@ const plan = computed(() => {
       <p v-if="!plan.steps.length" class="m-0 text-xs text-(--color-muted)" data-test="no-steps">Nothing to change on this Mac.</p>
       <section v-if="facts" class="mt-3 rounded-lg border border-(--color-border) p-2.5" data-test="facts">
         <h4 class="m-0 mb-1 text-xs font-semibold text-(--color-muted)">Facts about this Mac</h4>
-        <p class="m-0 mb-1.5 text-[11px] text-(--color-faint)" data-test="reviewed-by">
+        <p v-if="!unreviewed" class="m-0 mb-1.5 text-[11px] text-(--color-faint)" data-test="reviewed-by">
           Claude doesn't run here: {{ reviewer ? `${visible(reviewer)}'s` : "the leader's" }} Claude reviews this Mac in its notes.
         </p>
         <p v-if="facts.line" class="m-0 text-xs">{{ visible(facts.line) }}</p>
         <p v-if="facts.tools" class="m-0 mt-1 text-xs text-(--color-muted)">Tools: {{ visible(facts.tools) }}</p>
         <p v-if="facts.missing" class="m-0 mt-1 text-xs text-(--color-warn)">Missing: {{ visible(facts.missing) }}</p>
       </section>
+      <p v-if="unreviewed" class="m-0 mt-3 text-xs text-(--color-warn)" data-test="unreviewed">Claude didn't review this. Read each step before you approve it.</p>
       <section v-if="plan.claude_says" class="mt-3 rounded-lg border border-dashed border-(--color-border-strong) p-2.5" data-test="claude-says">
         <h4 class="m-0 mb-1 text-xs font-semibold text-(--color-muted)">Claude says</h4>
         <p class="m-0 mb-1.5 text-[11px] text-(--color-faint)">From what Claude read on this Mac. It can be wrong, and files it read could try to mislead it.</p>

@@ -1846,3 +1846,24 @@ func TestTheRelayTriesOnceForEachFleetVersionAndOnlyWhenThePairIsFree(t *testing
 	eq(t, f.autoStart(pid, "9/9"), false)
 	eq(t, f.autoStart(strings.Repeat("f", 16), "1/1"), false)
 }
+
+func TestASetupCanGoWithoutClaudesReview(t *testing.T) {
+	f := newFx(t)
+	pid := f.create("lead", "follow")
+	choose := func(review any, can bool) func(*Setup) any {
+		return func(s *Setup) any { s.ChooseReview(s.S.Pairs[pid], review, can); return nil }
+	}
+	for _, bad := range []any{nil, 1, "all"} {
+		f.refused(400, choose(bad, true))
+	}
+	f.refused(409, choose(NoReview, false)) // an earlier Fleet would start Claude anyway
+	f.do(choose("", false))
+	eq(t, f.mustTask("lead", tBoot["lead"]).Review, "")
+	f.do(choose(NoReview, true))
+	eq(t, f.mustTask("lead", tBoot["lead"]).Review, NoReview)
+	f.cancel(pid)
+	f.do(retryFn(pid, false)) // not carried over
+	eq(t, f.runOf(pid).Review, "")
+	f.do(removeFn(pid))
+	f.refused(409, choose(NoReview, true)) // a removal has no review to skip
+}

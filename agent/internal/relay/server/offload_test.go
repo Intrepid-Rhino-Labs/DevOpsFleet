@@ -736,3 +736,29 @@ func TestAJobSaysWhichLeaderSentIt(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingUpWithoutAReviewNeedsALeaderThatKnowsIt(t *testing.T) {
+	w := newOffWorld(t, true)
+	knows := false
+	w.rl.s.StatusOf = func(context.Context, *machines.Machine) map[string]any {
+		return map[string]any{"offload_no_review": knows}
+	}
+	link := map[string]any{"leader": "lead", "follower": "follow", "folders": []string{"projects"}, "docker": false, "review": "none"}
+	if e := w.admin("", link, 409)["error"]; !strings.Contains(fmt.Sprint(e), "lead must be online with the newest Fleet") {
+		t.Fatal(e)
+	}
+	knows = true
+	r := w.admin("", link, 200) // the refused one left no link behind
+	if r["run"].(map[string]any)["review"] != "none" {
+		t.Fatal(r)
+	}
+	w.pid = r["id"].(string)
+	w.admin("cancel", nil, 200)
+	if r = w.admin("retry", nil, 200); r["run"].(map[string]any)["review"] != "" {
+		t.Fatal(r)
+	}
+	w.admin("cancel", nil, 200)
+	if r = w.admin("retry", map[string]any{"review": "none"}, 200); r["run"].(map[string]any)["review"] != "none" {
+		t.Fatal(r)
+	}
+}

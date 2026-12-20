@@ -602,3 +602,22 @@ func TestTheLeaderRefusesABadFollowerPlanOrAMovedOnRun(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestWithoutAReviewTheLeadersStepsAreSentAndClaudeIsNeverStarted(t *testing.T) {
+	f, r, calls, _, task := runner(t)
+	r.Bundle = bundle(t)
+	r.Find = func(context.Context) (Claude, error) { t.Error("Claude was looked for"); return Claude{}, errNoClaude }
+	task.Review, task.FollowerPlan = noReview, "" // it doesn't wait for the follower's plan either
+	want := PlanFor(f.home, r.Bundle, task, r.Checks.RelayHost, r.Checks.RelayHostKey)
+	if err := r.Look(context.Background(), mac, task); err != nil {
+		t.Fatal(err)
+	}
+	var sent sentPlan
+	if err := strict([]byte(calls.text), &sent); err != nil || sent.ClaudeSays != "" || len(sent.Steps) == 0 || len(sent.Steps) != len(want.Steps) {
+		t.Fatal(calls.text, err)
+	}
+	calls.text, task.Review = "", "0123456789abcdef"
+	if err := r.Look(context.Background(), mac, task); err == nil || !strings.Contains(err.Error(), "update Fleet") || calls.text != "" {
+		t.Fatal(err, calls.text)
+	}
+}
