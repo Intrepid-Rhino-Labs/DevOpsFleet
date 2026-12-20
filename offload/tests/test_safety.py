@@ -194,7 +194,7 @@ w.write_json = write_json
 class MarkerChecks(Base):
     """What a marker's check says, with the Mac's answers made up. "" means it's safe."""
 
-    def check(self, found=(), boot="b1", docker=False, before=None, after=None, **kw):
+    def check(self, found=(), boot="b1", docker=False, before=None, after=None, left=0.1, **kw):
         marker = dict({"job": "0" * 12, "slot": 0, "key": "a" * 16, "docker": docker, "holder": 50, "boot": "b1",
                        "before": before or {}}, **kw)
         lists = list(found) if isinstance(found, list) else [found] * 99
@@ -208,13 +208,13 @@ class MarkerChecks(Base):
 
         with mock.patch.object(w, "members", members), mock.patch.object(w, "boot_id", lambda: boot), \
                 mock.patch.object(w, "container_ids", lambda root: after), mock.patch.object(w, "TICK", 0.01), \
-                mock.patch.object(w, "LEFT", 0.1), mock.patch.object(w.os, "kill", side_effect=AssertionError), \
+                mock.patch.object(w, "LEFT", left), mock.patch.object(w.os, "kill", side_effect=AssertionError), \
                 mock.patch.object(w.os, "killpg", side_effect=AssertionError):  # it never signals anything
             return w.why_unsure(marker, self.root)
 
     def test_processes(self):
         self.assertEqual(self.check(), "")
-        self.assertEqual(self.check([[(50, 5)], [(50, 5)], [], []]), "")  # it was just ending
+        self.assertEqual(self.check([[(50, 5)], [(50, 5)], [], []], left=30), "")  # it was just ending; a slow Mac must not run out of time
         self.assertIn("51", self.check([[(51, 2)]]))
         self.assertIn("51", self.check([[], [(51, 2)]]))  # both checks must be empty
         self.assertNotEqual(self.check([[(50, 5)]]), "")  # even a zombie: the id may be someone else's by now
