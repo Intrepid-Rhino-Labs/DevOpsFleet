@@ -61,6 +61,9 @@ var (
 	errUnknownKind = errors.New("Fleet doesn't know this kind of run: update Fleet on this Mac first")
 )
 
+// noReview is a Task's Review when Claude isn't started: only Fleet's own steps are sent.
+const noReview = "none"
+
 // Join has the follower tell the relay its SSH host key and login name. The leader has nothing to give.
 func (r *Runner) Join(ctx context.Context, machine string, t Task) error {
 	if err := checkTask(machine, t); err != nil {
@@ -119,6 +122,16 @@ func (r *Runner) Look(ctx context.Context, machine string, t Task) error {
 		}
 		inv := Take(ctx, r.Home, t.Folders)
 		return r.sendPlan(ctx, machine, t, sentPlan{Steps: plan.Steps, Facts: &inv})
+	}
+	switch t.Review {
+	case "":
+	case noReview:
+		if len(plan.Problems) > 0 {
+			return fmt.Errorf("Fleet can't set up this Mac: %s", strings.Join(plan.Problems, "; "))
+		}
+		return r.sendPlan(ctx, machine, t, sentPlan{Steps: plan.Steps})
+	default:
+		return errors.New("Fleet doesn't know this choice of review: update Fleet on this Mac first")
 	}
 	t, err := r.withFollowerPlan(ctx, t)
 	if err != nil {
@@ -475,10 +488,10 @@ func ownRules(home string) (string, error) {
 // being signed in on this Mac is the usual one on a Mac new to offload, so it says what to do.
 func stoppedEarly(out Outcome) error {
 	if out.Said == "" {
-		return fmt.Errorf("Claude stopped early (%s)", out.Why)
+		return fmt.Errorf("Claude stopped early (%s). You can start again without Claude's review", out.Why)
 	}
 	if l := strings.ToLower(out.Said); strings.Contains(l, "not logged in") || strings.Contains(l, "/login") {
-		return fmt.Errorf("Claude Code isn't signed in on this Mac (%s). Run claude there, sign in with /login, then retry", out.Said)
+		return fmt.Errorf("Claude Code isn't signed in on this Mac (%s). Run claude there, sign in with /login, then start again, or start again without Claude's review", out.Said)
 	}
-	return fmt.Errorf("Claude stopped early: %s", out.Said)
+	return fmt.Errorf("Claude stopped early: %s. You can start again without Claude's review", strings.TrimRight(out.Said, "."))
 }

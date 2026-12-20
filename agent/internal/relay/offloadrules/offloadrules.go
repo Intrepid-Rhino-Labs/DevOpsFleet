@@ -331,20 +331,22 @@ type Request struct {
 }
 
 type Run struct {
-	ID            string              `json:"id"`
-	Kind          string              `json:"kind"`
-	State         string              `json:"state"`
-	Started       int64               `json:"started"`
-	Ended         *int64              `json:"ended,omitempty"`
-	Why           string              `json:"why"`
-	InstallClaude bool                `json:"install_claude"`
-	Requests      map[string]*Request `json:"requests"`
-	Host          *Host               `json:"host"`
-	Macs          map[string]*Mac     `json:"macs"`
-	Forwards      *[]int              `json:"forwards,omitempty"`
-	By            *string             `json:"by,omitempty"`
-	Asked         *int                `json:"asked,omitempty"`
-	Auto          bool                `json:"auto,omitempty"` // an update the relay started and approves itself
+	ID            string `json:"id"`
+	Kind          string `json:"kind"`
+	State         string `json:"state"`
+	Started       int64  `json:"started"`
+	Ended         *int64 `json:"ended,omitempty"`
+	Why           string `json:"why"`
+	InstallClaude bool   `json:"install_claude"`
+	// Review is NoReview when the leader's Claude doesn't review this setup. "": it does.
+	Review   string              `json:"review,omitempty"`
+	Requests map[string]*Request `json:"requests"`
+	Host     *Host               `json:"host"`
+	Macs     map[string]*Mac     `json:"macs"`
+	Forwards *[]int              `json:"forwards,omitempty"`
+	By       *string             `json:"by,omitempty"`
+	Asked    *int                `json:"asked,omitempty"`
+	Auto     bool                `json:"auto,omitempty"` // an update the relay started and approves itself
 	// Primary: this update only makes the pair's leader the follower's primary one, once it's ready.
 	Primary bool `json:"primary,omitempty"`
 }
@@ -695,6 +697,8 @@ type Machine struct {
 	Mode      string
 	TunnelKey string // its tunnel key without a comment
 	Shares    bool   // its Fleet and offload can be in a follower's pairs with several leaders
+	// Unreviewed: its Fleet can set up a link without Claude's review.
+	Unreviewed bool
 }
 
 func (st *Setup) Cancel(pairID any, user string) *Pair {
@@ -717,6 +721,23 @@ func (st *Setup) Retry(pairID any, user string, installClaude any) *Pair {
 	p.Run.Primary = primary
 	st.log("retried", p, "by", user, "install_claude", p.Run.InstallClaude)
 	return p
+}
+
+// NoReview is the choice to set up a link without Claude reviewing it. Claude only ever writes notes: Fleet works out
+// each Mac's steps, and each Mac's owner still approves them.
+const NoReview = "none"
+
+// ChooseReview says whether the leader's Claude reviews the setup that was just started. can: the leader's Fleet knows
+// the choice. An earlier one would leave it out and start Claude.
+func (st *Setup) ChooseReview(p *Pair, review any, can bool) {
+	need(review == "" || review == NoReview, 400, "choose whether Claude reviews the setup")
+	if review == "" {
+		return
+	}
+	need(p.Run.Kind == "setup", 409, "Claude only reviews a setup")
+	need(can, 409, fmt.Sprintf("%s must be online with the newest Fleet to set up without Claude's review", p.Leader))
+	p.Run.Review = NoReview
+	st.log("review-chosen", p, "review", NoReview)
 }
 
 // Update installs the offload this Fleet bundles, on a pair that's set up: the leader's offload and the
@@ -1145,6 +1166,7 @@ type Task struct {
 	FollowerHost  *Host     `json:"follower_host"`
 	PairKey       *string   `json:"pair_key"`
 	InstallClaude bool      `json:"install_claude"`
+	Review        string    `json:"review,omitempty"`
 	Plan          *TaskPlan `json:"plan"`
 	FollowerPlan  *string   `json:"follower_plan"`
 	// Primary is the leader whose instruction files the follower keeps in ~/.claude after this run, "" for none.
@@ -1183,7 +1205,7 @@ func (st *Setup) Task(machine string, boot any) *Task {
 			continue
 		}
 		t := &Task{Run: run.ID, Kind: run.Kind, State: run.State, Role: mac.Role, Leader: p.Leader, Follower: p.Follower,
-			Folders: p.Folders, Docker: p.Docker, FollowerHost: run.Host, InstallClaude: run.InstallClaude, Auto: run.Auto}
+			Folders: p.Folders, Docker: p.Docker, FollowerHost: run.Host, InstallClaude: run.InstallClaude, Review: run.Review, Auto: run.Auto}
 		if port := st.SSHPort(p.Follower); port != 0 {
 			t.FollowerPort = &port
 		}

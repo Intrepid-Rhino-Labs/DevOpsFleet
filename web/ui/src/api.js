@@ -147,7 +147,8 @@ export const offloadApi = {
   audit: async () => (await offloadGet('/api/offload/audit')).entries || [],
   create: form => adminPost('/api/offload/pairs', form),
   cancel: id => adminPost(pairPath(id, 'cancel')),
-  retry: (id, installClaude) => adminPost(pairPath(id, 'retry'), { install_claude: installClaude }),
+  // review: 'none' sets up without Claude's review.
+  retry: (id, installClaude, review = '') => adminPost(pairPath(id, 'retry'), { install_claude: installClaude, ...(review && { review }) }),
   remove: id => adminPost(pairPath(id, 'remove')),
   // Forgets a removed pair, so it's no longer listed.
   delete: id => adminPost(pairPath(id, 'delete')),

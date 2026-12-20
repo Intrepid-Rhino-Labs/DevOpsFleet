@@ -491,7 +491,8 @@ func offloadView(st *offloadrules.State, p *offloadrules.Pair, rights pairRights
 		"can": rights.can(), "allowed": rights.allowed,
 		"run": map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "started": run.Started, "ended": run.Ended,
 			"why": why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto, "primary": run.Primary,
-			"macs": macs, "requests": requests}}
+			"review": run.Review,
+			"macs":   macs, "requests": requests}}
 }
 
 func (s *Server) offloadList(w http.ResponseWriter, r *http.Request) {
@@ -539,19 +540,21 @@ func (s *Server) offloadAudit(w http.ResponseWriter, r *http.Request) {
 func (s *Server) offloadMachines(ctx context.Context, ms []*machines.Machine) map[string]offloadrules.Machine {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	shares := make([]bool, len(ms))
+	shares, unreviewed := make([]bool, len(ms)), make([]bool, len(ms))
 	var wg sync.WaitGroup
 	for i, m := range ms {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			shares[i] = s.macStatus(ctx, m)["offload_shared"] == true
+			st := s.macStatus(ctx, m)
+			shares[i], unreviewed[i] = st["offload_shared"] == true, st["offload_no_review"] == true
 		}()
 	}
 	wg.Wait()
 	tunnel, known := offloadTunnel(ms), map[string]offloadrules.Machine{}
 	for i, m := range ms {
-		known[m.ID] = offloadrules.Machine{Mode: string(m.ModeOf()), TunnelKey: tunnel(m.ID), Shares: shares[i]}
+		known[m.ID] = offloadrules.Machine{Mode: string(m.ModeOf()), TunnelKey: tunnel(m.ID), Shares: shares[i],
+			Unreviewed: unreviewed[i]}
 	}
 	return known
 }
@@ -575,13 +578,17 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 		if !given {
 			installClaude = false // left out is no; null is refused, as fleet-api refused it
 		}
+		review, given := body["review"]
+		if !given {
+			review = "" // Claude reviews it
+		}
 		act := action
 		if act == "" {
 			act = r.PathValue("action")
 		}
 		// What each Mac says of itself is asked before the pairs are locked.
 		known := map[string]offloadrules.Machine{}
-		if act == "create" || act == "primary" {
+		if act == "create" || act == "primary" || act == "retry" && review != "" {
 			known = s.offloadMachines(r.Context(), ms)
 		}
 		o, all := s.owners(), s.allLimits()
@@ -605,8 +612,10 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			switch act {
 			case "create":
 				p = st.Create(known, get("leader"), get("follower"), get("folders"), get("docker"), user, installClaude)
+				st.ChooseReview(p, review, known[p.Leader].Unreviewed)
 			case "retry":
 				p = st.Retry(id, user, installClaude)
+				st.ChooseReview(p, review, known[p.Leader].Unreviewed)
 			case "update":
 				p = st.Update(id, user, get("forwards"))
 			case "primary":

@@ -337,6 +337,29 @@ describe('OffloadSetup', () => {
     vi.useRealTimers();
   });
 
+  it('starts again without a review, on a leader whose Fleet can', async () => {
+    const w = mount(OffloadSetup, { props: { pair: pair('failed', {}), now: NOW } });
+    expect(w.find('[data-test="retry-review"]').exists()).toBe(false);
+    await w.setProps({ canSkip: true });
+    await w.find('[data-test="retry-install"]').setValue(true);
+    await w.find('[data-test="retry-review"]').setValue('none');
+    expect(w.find('[data-test="retry-install"]').exists()).toBe(false);
+    await w.find('[data-test="retry"]').trigger('click');
+    await flushPromises();
+    expect(JSON.parse(calls[0].body)).toEqual({ install_claude: false, review: 'none' });
+  });
+
+  it("says when Claude isn't reviewing a setup", () => {
+    const text = JSON.stringify({ steps: [], claude_says: '', facts: { chip: 'arm64' } });
+    const w = mount(OffloadPlan, { props: { text, unreviewed: true } });
+    expect(w.find('[data-test="unreviewed"]').text()).toContain("Claude didn't review this");
+    expect(w.find('[data-test="reviewed-by"]').exists()).toBe(false);
+    expect(mount(OffloadPlan, { props: { text } }).find('[data-test="unreviewed"]').exists()).toBe(false);
+    const looking = pair('looking');
+    looking.run.review = 'none';
+    expect(mount(OffloadSetup, { props: { pair: looking, now: NOW } }).find('[data-test="state"]').text()).toBe('Fleet is working out what to change');
+  });
+
   it('offers starting again after a failure, with the download choice', async () => {
     const w = mount(OffloadSetup, { props: { pair: pair('failed', {}), now: NOW } });
     await w.find('[data-test="retry-install"]').setValue(true);
@@ -465,6 +488,15 @@ describe('OffloadPairs', () => {
     expect(w.find('[data-test="start"]').attributes('disabled')).toBeDefined();
     await w.find('[data-test="folders"]').setValue('projects, code');
     await w.find('[data-test="install-claude"]').setValue(true);
+    const none = () => w.find('[data-test="review"]').findAll('option')[1];
+    expect(none().attributes('disabled')).toBeDefined();
+    expect(none().text()).toContain('update Fleet on the leader first');
+    await w.setProps({ machines: machines.map(m => ({ ...m, offload_no_review: true })) });
+    await w.find('[data-test="review"]').setValue('none');
+    expect(w.find('[data-test="review-note"]').text()).toContain("Claude isn't used");
+    expect(w.find('[data-test="install-claude"]').exists()).toBe(false);
+    await w.setProps({ machines });
+    expect(w.find('[data-test="review"]').element.value).toBe('');
     await w.find('[data-test="new-pair"]').trigger('submit');
     await flushPromises();
     const create = calls.find(c => c.url === '/api/offload/pairs');

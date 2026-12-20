@@ -15,6 +15,7 @@ const props = defineProps({
   stale: { type: Boolean, default: false }, // a Mac in it has an offload from an earlier Fleet
   blocked: { type: String, default: '' }, // why it can't be updated now: a Mac of it is busy in another run
   standing: { type: Object, default: () => ({ rank: '', make: false, none: false }) }, // among its follower's leaders
+  canSkip: { type: Boolean, default: false }, // its leader's Fleet can set up without Claude's review
   other: { type: String, default: '' }, // the name of a Mac in it whose offload isn't one Fleet installed
 });
 const emit = defineEmits(['changed']);
@@ -56,6 +57,7 @@ const deleteAsk = computed(() => (run.value.state === 'ready' ? 'Delete it from 
 const removing = computed(() => run.value.kind === 'remove');
 const updating = computed(() => run.value.kind === 'update');
 const promoting = computed(() => updating.value && !!run.value.primary);
+const unreviewed = computed(() => run.value.kind === 'setup' && run.value.review === 'none');
 const asking = computed(() => run.value.kind === 'forward');
 const askText = computed(() => `Opening port ${run.value.asked} (asked for by ${name(props.pair.leader)})`);
 const stateText = computed(() => {
@@ -64,7 +66,8 @@ const stateText = computed(() => {
   // An update Fleet started by itself: the relay approves its plans, so nothing waits for you.
   if (updating.value && r.auto && r.state === 'planned') return 'Updating offload: approved by the relay';
   return (removing.value && r.state !== 'ready' ? 'Removing: ' : '')
-    + ((removing.value && REMOVAL[r.state]) || (promoting.value && PRIMARY[r.state]) || (updating.value && UPDATE[r.state]) || STATES[r.state] || visible(r.state));
+    + ((removing.value && REMOVAL[r.state]) || (promoting.value && PRIMARY[r.state]) || (updating.value && UPDATE[r.state])
+      || (unreviewed.value && r.state === 'looking' && 'Fleet is working out what to change') || STATES[r.state] || visible(r.state));
 });
 // The last port the leader asked for that wasn't opened, and why.
 const askFailed = computed(() => (asking.value && ['failed', 'cancelled'].includes(run.value.state)
@@ -83,6 +86,8 @@ watch(() => waiting.value.map(r => r.id).join(), () => {
 });
 const error = ref('');
 const installClaude = ref(false);
+const review = ref('');
+watch(() => props.canSkip, can => { if (!can) review.value = ''; });
 
 async function act(fn) {
   busy.value = true;
@@ -262,7 +267,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
           <section v-for="[m, mac] in macs" :key="m" class="min-w-0" data-test="mac">
             <h4 class="m-0 mb-1 text-sm font-semibold">{{ name(m) }} <span class="font-normal text-(--color-muted)">· {{ mac.role }}</span></h4>
             <pre v-if="mac.note" class="m-0 mb-1.5 font-sans text-xs whitespace-pre-wrap text-(--color-muted)">{{ visible(mac.note) }}</pre>
-            <OffloadPlan v-if="mac.plan" :text="mac.plan.text" :reviewer="name(pair.leader)" />
+            <OffloadPlan v-if="mac.plan" :text="mac.plan.text" :reviewer="name(pair.leader)" :unreviewed="unreviewed" />
           </section>
         </div>
         <p v-if="error" class="m-0 mt-2 text-xs text-(--color-danger)" role="alert">{{ error }}</p>
@@ -321,7 +326,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         </h4>
         <pre v-if="mac.note" class="m-0 mb-1.5 font-sans text-xs whitespace-pre-wrap text-(--color-muted)">{{ visible(mac.note) }}</pre>
         <template v-if="mac.plan">
-          <OffloadPlan :text="mac.plan.text" :reviewer="name(pair.leader)" />
+          <OffloadPlan :text="mac.plan.text" :reviewer="name(pair.leader)" :unreviewed="unreviewed" />
           <div v-if="mac.plan.status === 'pending' && run.state === 'planned' && mac.decides !== false" class="mt-2 flex gap-2" data-test="plan-buttons">
             <button type="button" class="btn btn-danger" :disabled="busy" data-test="deny-plan" @click="decidePlan(m, mac.plan, false)">Deny</button>
             <button type="button" class="btn btn-primary" :disabled="busy" data-test="approve-plan" @click="decidePlan(m, mac.plan, true)">Approve this plan</button>
@@ -335,10 +340,16 @@ const portsChanging = computed(() => updating.value && run.value.forwards
     <footer class="mt-3 flex flex-wrap items-center gap-2 border-t border-(--color-border) pt-3">
       <ConfirmButton v-if="active && can('cancel')" label="Cancel" confirm="Stop it? Changes already made stay." :action="() => act(() => offloadApi.cancel(pair.id))" />
       <template v-if="!active && !pair.removed && run.state !== 'ready' && !asking && can('retry')">
-        <label v-if="!updating" class="flex items-center gap-1.5 text-xs text-(--color-muted)">
+        <label v-if="run.kind === 'setup' && canSkip" class="flex items-center gap-1.5 text-xs text-(--color-muted)">Claude's review
+          <select v-model="review" data-test="retry-review" class="rounded-md border border-(--color-border-strong) bg-(--color-bg) px-2 py-1 text-(--color-text)">
+            <option value="">Claude on {{ name(pair.leader) }}</option>
+            <option value="none">No review</option>
+          </select>
+        </label>
+        <label v-if="!updating && !review" class="flex items-center gap-1.5 text-xs text-(--color-muted)">
           <input v-model="installClaude" type="checkbox" data-test="retry-install"> Fleet may download Claude Code
         </label>
-        <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating))">{{ promoting ? 'Try again' : updating ? 'Try the update again' : 'Start again' }}</button>
+        <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating && !review, review))">{{ promoting ? 'Try again' : updating ? 'Try the update again' : 'Start again' }}</button>
       </template>
       <ConfirmButton v-if="!pair.removed && can('remove')" label="Remove link" confirm="Remove it? Its relay access ends now."
                      :action="() => act(() => offloadApi.remove(pair.id))" />

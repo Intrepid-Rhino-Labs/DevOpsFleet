@@ -296,6 +296,8 @@ func (s *Server) updateFields(m *machines.Machine, st map[string]any) map[string
 		"offload_stale": st["offload_stale"] == true,
 		// Its offload isn't one Fleet installed, so Fleet leaves it alone. nil: its Fleet is too old to say.
 		"offload_other": st["offload_other"],
+		// Its Fleet can set up a link without Claude's review.
+		"offload_no_review": st["offload_no_review"] == true,
 	}
 }
 
