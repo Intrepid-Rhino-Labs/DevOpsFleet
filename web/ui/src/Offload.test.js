@@ -276,6 +276,28 @@ describe('OffloadSetup', () => {
     expect(JSON.parse(calls[0].body)).toEqual({ install_claude: false });
   });
 
+  it("makes a shared leader primary, says so while it runs, and says when nobody is", async () => {
+    const props = { now: NOW, labels: { lead: 'M5', follow: 'BIG' } };
+    const shared = pair('ready', { connected: true, shared: true });
+    const alone = mount(OffloadSetup, { props: { ...props, pair: pair('ready', { connected: true }) } });
+    for (const t of ['rank', 'make-primary', 'no-primary']) expect(alone.find(`[data-test="${t}"]`).exists()).toBe(false);
+    const w = mount(OffloadSetup, { props: { ...props, pair: shared, standing: { rank: 'Shared', make: true, none: true } } });
+    expect(w.find('[data-test="rank"]').text()).toBe('Shared');
+    expect(w.find('[data-test="no-primary"]').text()).toContain('BIG has no primary leader');
+    await w.find('[data-test="make-primary"]').trigger('click');
+    await flushPromises();
+    expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/primary');
+    const held = mount(OffloadSetup, { props: { ...props, pair: shared, blocked: 'M5 is updating offload', standing: { rank: 'Shared', make: true, none: false } } });
+    expect(held.find('[data-test="make-primary"]').attributes('disabled')).toBeDefined();
+    const run = state => pair(state, { connected: true, shared: true, run: { ...pair(state).run, kind: 'update', primary: true } });
+    const going = mount(OffloadSetup, { props: { ...props, pair: run('planned') } });
+    expect(going.find('[data-test="state"]').text()).toBe('Making it primary: waiting for you to approve both plans');
+    expect(going.find('[data-test="update-note"]').exists()).toBe(false);
+    const failed = mount(OffloadSetup, { props: { ...props, pair: run('failed') } });
+    expect(failed.find('[data-test="primary-note"]').text()).toContain('may have stopped partway');
+    expect(failed.find('[data-test="retry"]').text()).toBe('Try again');
+  });
+
   it('decides a plan with the digest that was shown', async () => {
     const w = mount(OffloadSetup, { props: { pair: pair(), now: NOW } });
     expect(w.find('[data-test="state"]').text()).toContain('approve both plans');
@@ -406,6 +428,19 @@ describe('OffloadPairs', () => {
     await flushPromises();
     const create = calls.find(c => c.url === '/api/offload/pairs');
     expect(JSON.parse(create.body)).toEqual({ leader: 'lead', follower: 'follow', folders: ['projects', 'code'], docker: false, install_claude: true });
+    w.unmount();
+  });
+
+  it('lets a follower with a leader be chosen again, and says the new one is shared', async () => {
+    pairs = [pair('ready', { leader: 'busy', follower: 'follow', connected: true })];
+    const w = mount(OffloadPairs, { props: { machines } });
+    await flushPromises();
+    await w.find('[data-test="add"]').trigger('click');
+    await w.find('[data-test="follower"]').setValue('follow');
+    expect(w.find('[data-test="sharing"]').text()).toContain('Pro already runs jobs for Busy');
+    const leaders = w.find('[data-test="leader"]').findAll('option').map(o => o.text());
+    expect(leaders).toContain('Busy (already leads Pro)');
+    expect(leaders).toContain('M5');
     w.unmount();
   });
 

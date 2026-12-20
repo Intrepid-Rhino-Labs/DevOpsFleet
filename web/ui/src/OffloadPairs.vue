@@ -1,7 +1,7 @@
 <script setup>
 import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { offloadApi } from './api.js';
-import { busyWith, whyNot } from './offloadNotes.js';
+import { busyWith, standing, whyNot } from './offloadNotes.js';
 import OffloadSetup from './OffloadSetup.vue';
 
 // Offloading pairs: a leader sends heavy jobs to a follower. Fleet's own code sets them up after an admin
@@ -41,10 +41,13 @@ onBeforeUnmount(() => {
 
 const ACTIVE = ['waiting', 'looking', 'planned', 'setting-up', 'checking'];
 
-// Each role's choices, with why a Mac can't take it. A leader may have many followers; a follower has one leader.
+// Each role's choices, with why a Mac can't take it. A leader may have many followers, and a follower many leaders.
 const labelOf = id => props.machines.find(m => m.id === id)?.label || id;
 const choices = computed(() => Object.fromEntries(['leader', 'follower'].map(role => [role,
-  props.machines.map(m => ({ id: m.id, label: m.label || m.id, why: whyNot(role, m, pairs.value, labelOf) }))])));
+  props.machines.map(m => ({ id: m.id, label: m.label || m.id,
+    why: whyNot(role, m, pairs.value, labelOf, form[role === 'leader' ? 'follower' : 'leader']) }))])));
+// The chosen follower's leaders, if it has any: the new one is then shared.
+const sharing = computed(() => pairs.value.filter(p => !p.removed && p.follower === form.follower).map(p => labelOf(p.leader)).join(', '));
 const folders = computed(() => form.folders.split(',').map(f => f.trim()).filter(Boolean));
 const folderOk = computed(() => folders.value.length > 0 && folders.value.length <= 10
   && folders.value.every(f => /^[A-Za-z0-9_][A-Za-z0-9_-]*$/.test(f) && !['library', 'applications'].includes(f.toLowerCase())));
@@ -131,6 +134,10 @@ async function start() {
         The leader will be able to run anything on the follower as that Mac's user, and read what that user can.
         Pair only Macs you trust that way. A follower that holds Fleet's admin key is refused.
       </p>
+      <p v-if="form.follower && sharing" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="sharing">
+        {{ labelOf(form.follower) }} already runs jobs for {{ sharing }}, so this leader will be a shared one: its Claude instructions
+        go in a folder of their own there, not in ~/.claude. They share its job slots, first come first served.
+      </p>
       <p v-if="form.error" class="m-0 mt-2 text-xs text-(--color-danger)" role="alert">{{ form.error }}</p>
       <div class="mt-3 flex gap-2">
         <button type="submit" class="btn btn-primary" :disabled="!ready" data-test="start">Start setup</button>
@@ -140,7 +147,7 @@ async function start() {
 
     <p v-if="!shown.length && !adding" class="m-0 text-sm text-(--color-muted)">No pairs.</p>
     <div class="space-y-2">
-      <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :other="other(p)" :blocked="blocked(p)" @changed="refresh" />
+      <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :standing="standing(p, pairs)" :other="other(p)" :blocked="blocked(p)" @changed="refresh" />
     </div>
     <template v-if="removed.length">
       <button type="button" class="btn mt-3" data-test="show-removed" :aria-expanded="showRemoved" @click="showRemoved = !showRemoved">

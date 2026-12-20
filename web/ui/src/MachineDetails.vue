@@ -3,6 +3,7 @@ import { computed, inject, onMounted, ref, watch } from 'vue';
 import { bytes, duration } from './format.js';
 import { autoUpdateFleet, fetchJobs } from './api.js';
 import { historyLine, jobLine, offloadRole } from './offloadJobs.js';
+import { jobLeader, leadersOf } from './offloadNotes.js';
 import { updateLine } from './updateLine.js';
 import { visible } from './visible.js';
 
@@ -54,7 +55,10 @@ const facts = computed(() => [
   ['Fleet', updateLine(props.machine)?.text],
 ].filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, visible(String(v))]));
 const role = computed(() => offloadRole(props.machine.id, props.pairs, label));
-const running = computed(() => (jobs.value?.running || props.machine.offload_jobs || []).map(j => ({ id: j.id, ...jobLine(j, props.machine.checked) })));
+const leaders = computed(() => leadersOf(props.machine.id, props.pairs));
+// Which leader a job is for, where there's more than one it could be.
+const from = j => { const id = jobLeader(j, leaders.value); return id && (leaders.value.length > 1 || !leaders.value.includes(id)) ? label(id) : ''; };
+const running = computed(() => (jobs.value?.running || props.machine.offload_jobs || []).map(j => ({ id: j.id, from: from(j), ...jobLine(j, props.machine.checked) })));
 const recent = computed(() => (jobs.value?.recent || []).map(j => ({ id: j.id, ...historyLine(j, props.machine.checked) })));
 // Ten a page. A refresh keeps the page, unless it no longer has any jobs.
 const PAGE = 10;
@@ -100,6 +104,7 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
             <li v-for="j in running" :key="j.id" class="flex flex-wrap items-baseline gap-x-2">
               <span :class="j.agent ? '' : 'font-mono'" class="break-all">{{ j.what }}</span>
               <span v-if="j.repo" class="text-(--color-muted)">{{ j.repo }}</span>
+              <span v-if="j.from" class="text-(--color-muted)" data-test="job-leader">for {{ j.from }}</span>
               <span v-if="j.time" class="text-(--color-faint)">{{ j.time }}</span>
               <span class="font-mono text-(--color-faint)">{{ j.id }}</span>
             </li>

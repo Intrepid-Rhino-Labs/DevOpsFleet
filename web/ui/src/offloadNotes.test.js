@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { busyWith, offloadNotes, settled, whyNot, working } from './offloadNotes.js';
+import { busyWith, jobLeader, leadersOf, offloadNotes, settled, standing, whyNot, working } from './offloadNotes.js';
 
 const pair = (state, o = {}) => ({ leader: 'lead', follower: 'fol', removed: null, run: { state, requests: [] }, ...o });
 const machines = [{ id: 'lead', label: 'M5' }, { id: 'fol', label: 'Intel​' }];
@@ -37,11 +37,14 @@ describe('whyNot', () => {
   const mac = (id, o = {}) => ({ id, online: true, mode: 'native', ...o });
   const pairs = [pair('ready'), pair('ready', { follower: 'mini' })];
 
-  it('lets a leader lead more Macs, and keeps a follower to one leader', () => {
+  it('lets a leader lead more Macs and a follower follow more, but not the same two twice, or both roles', () => {
     expect(whyNot('leader', mac('lead'), pairs)).toBe('');
     expect(whyNot('follower', mac('lead'), pairs)).toBe('leads 2 Macs');
     expect(whyNot('leader', mac('fol'), pairs)).toBe('follows lead');
-    expect(whyNot('follower', mac('fol'), pairs)).toBe('follows lead');
+    expect(whyNot('follower', mac('fol'), pairs)).toBe('');
+    expect(whyNot('follower', mac('fol'), pairs, x => x, 'new')).toBe('');
+    expect(whyNot('follower', mac('fol'), pairs, x => x, 'lead')).toBe('already follows lead');
+    expect(whyNot('leader', mac('lead'), pairs, x => x, 'fol')).toBe('already leads fol');
     expect(whyNot('follower', mac('new'), pairs)).toBe('');
   });
 
@@ -52,7 +55,7 @@ describe('whyNot', () => {
     expect(whyNot('leader', mac('lead'), [pair('planned', { run: { kind: 'update', state: 'planned', requests: [] } })])).toBe('updating offload');
     expect(whyNot('leader', mac('lead'), [pair('waiting', { run: { kind: 'remove', state: 'waiting', requests: [] } })])).toBe('removing a pair');
     expect(whyNot('leader', mac('lead'), [pair('ready', { removed: 5 })])).toBe('');
-    expect(whyNot('follower', mac('fol'), [pair('ready', { removed: 5, run: { state: 'waiting', requests: [] } })])).toBe('follows lead');
+    expect(whyNot('leader', mac('fol'), [pair('ready', { removed: 5, run: { state: 'waiting', requests: [] } })])).toBe('follows lead');
   });
 });
 
@@ -89,5 +92,40 @@ describe('a port the leader asked for', () => {
     expect([working(p('setting-up')), working(p('failed'))]).toEqual([true, true]);
     expect([settled(p('setting-up')), settled(p('failed')), settled(p('cancelled')), settled(p('ready'))]).toEqual([false, true, true, true]);
     expect(settled(p('failed', { removed: 5 }))).toBe(false);
+  });
+});
+
+describe('a follower with several leaders', () => {
+  const p = (id, leader, o = {}) => ({ id, leader, follower: 'big', removed: null, connected: true,
+    run: { kind: 'setup', state: 'ready', requests: [] }, ...o });
+  const a = p('a', 'm5');
+  const b = p('b', 'intel', { shared: true });
+  const macs = jobs => [{ id: 'm5', label: 'M5' }, { id: 'intel', label: 'Intel' }, { id: 'big', label: 'BIG', offload_jobs: jobs }];
+
+  it('names them all, the primary one first, and counts each leader\'s own jobs', () => {
+    expect(leadersOf('big', [b, a])).toEqual(['m5', 'intel']);
+    expect(offloadNotes([b, a], macs([])).big).toEqual({ text: 'Runs offloaded work for M5, Intel', state: 'ready' });
+    const notes = offloadNotes([b, a], macs([{ id: '1', leader: 'intel' }]));
+    expect(notes.big).toEqual({ text: 'Running 1 job for Intel', state: 'busy' });
+    expect(notes.intel.text).toBe('Offloads work to BIG (1 running)');
+    expect(notes.m5.text).toBe('Offloads work to BIG');
+    // A job that doesn't say whose it is could be either's.
+    expect(offloadNotes([a, b], macs([{ id: '1' }])).big.text).toBe('Running 1 job for M5, Intel');
+    expect([jobLeader({}, ['m5']), jobLeader({}, ['m5', 'intel']), jobLeader({ leader: 'intel' }, ['m5'])]).toEqual(['m5', '', 'intel']);
+  });
+
+  it('keeps the first leader in the note while a second is set up', () => {
+    const adding = { ...b, connected: false, run: { kind: 'setup', state: 'planned', requests: [] } };
+    expect(offloadNotes([a, adding], macs([])).big).toEqual({ text: 'Runs offloaded work for M5; setting up offloading from Intel', state: 'active' });
+  });
+
+  it('says how each pair stands, and when making one primary is offered', () => {
+    expect(standing(a, [a])).toEqual({ rank: '', make: false, none: false });
+    expect(standing(a, [a, b])).toEqual({ rank: 'Primary', make: false, none: false });
+    expect(standing(b, [a, b])).toEqual({ rank: 'Shared', make: true, none: false });
+    expect(standing(b, [{ ...a, removed: 5 }, b])).toEqual({ rank: 'Shared', make: true, none: true });
+    expect(standing({ ...b, removed: 5 }, [b]).rank).toBe('');
+    // It stopped partway, so the follower may already have changed: the primary one can be put back.
+    expect(standing(a, [a, { ...b, run: { kind: 'update', primary: true, state: 'failed', requests: [] } }]).make).toBe(true);
   });
 });

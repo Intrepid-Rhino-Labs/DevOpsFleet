@@ -34,12 +34,17 @@ export function historyLine(job, now = Date.now() / 1000) {
   };
 }
 
-// This Mac's place in offload: the Macs it sends work to, or the one it runs work for.
+// This Mac's place in offload: the Macs it sends work to, or the ones it runs work for, its primary leader first.
 export function offloadRole(id, pairs, label = x => x) {
   const live = pairs.filter(p => !p.removed);
   const followers = live.filter(p => p.leader === id).map(p => label(p.follower));
-  const leader = live.find(p => p.follower === id);
+  const mine = live.filter(p => p.follower === id).sort((a, b) => !!a.shared - !!b.shared);
   if (followers.length) return `Leader: sends jobs to ${followers.join(', ')}`;
-  if (leader) return `Follower: runs jobs for ${label(leader.leader)}`;
+  if (mine.length) {
+    // A sole primary leader needs no word for it.
+    const word = p => (mine.length > 1 || p.shared ? ` (${p.shared ? 'shared' : 'primary'})` : '');
+    return `Follower: runs jobs for ${mine.map(p => label(p.leader) + word(p)).join(', ')}`
+      + (mine.every(p => p.shared) ? '. No leader is primary' : '');
+  }
   return 'Not in an offload pair';
 }

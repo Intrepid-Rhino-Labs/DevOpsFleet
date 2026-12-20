@@ -10,6 +10,7 @@ const props = defineProps({ text: { type: String, required: true }, reviewer: { 
 const NAMES = {
   install_offload: 'Install offload', install_entry: "Install offload's entry script", make_pair_key: 'Make the pair key',
   request_relay_access: 'Open relay access', write_file: 'Write a settings file', offload: 'Run offload',
+  set_primary: 'Set the primary leader',
   allow_pair_key: "Allow the leader's key", update_entry: "Update offload's entry script", remove_pair_key: "Take out the leader's key", delete_pair_key: 'Delete the pair key',
 };
 

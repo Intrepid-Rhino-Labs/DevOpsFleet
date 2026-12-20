@@ -1,6 +1,7 @@
 <script setup>
 import { computed, reactive } from 'vue';
-import { offloadNotes } from './offloadNotes.js';
+import { jobLeader, leadersOf, offloadNotes } from './offloadNotes.js';
+import { visible } from './visible.js';
 import { computeLine, duration, pct } from './format.js';
 import LoadCell from './LoadCell.vue';
 import UsageBar from './UsageBar.vue';
@@ -15,9 +16,12 @@ import MachineDetails from './MachineDetails.vue';
 const props = defineProps({ machines: { type: Array, required: true }, pairs: { type: Array, default: () => [] } });
 const notes = computed(() => offloadNotes(props.pairs, props.machines));
 const labels = computed(() => Object.fromEntries(props.machines.map(m => [m.id, m.label || m.id])));
-// The leader a Mac runs jobs for, if it's a follower: only followers run offload jobs.
-const leaderOf = id => props.pairs.find(p => !p.removed && p.follower === id)?.leader;
-const runsJobs = m => m.online && (!!leaderOf(m.id) || !!m.offload_jobs?.length);
+// Only followers run offload jobs. Each job is for one of the follower's leaders.
+const runsJobs = m => m.online && (props.pairs.some(p => !p.removed && p.follower === m.id) || !!m.offload_jobs?.length);
+const leaderName = m => job => {
+  const id = jobLeader(job, leadersOf(m.id, props.pairs));
+  return visible(labels.value[id] || id);
+};
 const emit = defineEmits(['changed']);
 
 // Which sub-row lists are open, keyed "<machine>:sessions", ":screens" or ":jobs".
@@ -107,7 +111,7 @@ const COLS = 11;
           <ScreenRows v-if="m.screens && open.has(`${m.id}:screens`)" :machine="m.id" :screens="m.screens"
                       :cols="COLS" @changed="emit('changed')" />
           <JobRows v-if="runsJobs(m) && open.has(`${m.id}:jobs`)" :jobs="m.offload_jobs || []" :checked="m.checked"
-                   :leader="labels[leaderOf(m.id)]" :cols="COLS" />
+                   :leader-name="leaderName(m)" :cols="COLS" />
         </template>
       </tbody>
     </table>
