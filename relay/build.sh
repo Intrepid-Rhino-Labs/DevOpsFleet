@@ -8,7 +8,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 out="$root/dist/relay/$version"
 ui="$root/agent/cmd/fleet-relay/ui"
 
-(cd "$root/web/ui" && npm ci --silent && npx vite build --emptyOutDir)
+(cd "$root/web/ui" && npm ci --silent && FLEET_UI_VERSION="$version" npx vite build --emptyOutDir)
 find "$ui" -mindepth 1 ! -name .gitkeep -exec rm -rf {} +
 cp -R "$root/web/ui/dist/." "$ui/"
 notices="$(mktemp)"

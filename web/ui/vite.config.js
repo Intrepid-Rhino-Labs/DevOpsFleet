@@ -22,6 +22,7 @@ const versionFile = {
 
 export default defineConfig({
   plugins: [vue(), tailwindcss(), versionFile],
+  define: { __FLEET_UI_VERSION__: JSON.stringify(process.env.FLEET_UI_VERSION || 'dev') }, // shown in the footer
   build: {
     target: 'es2022',
     rollupOptions: {

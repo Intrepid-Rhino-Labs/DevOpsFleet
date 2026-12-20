@@ -111,7 +111,7 @@ func newHarness(t *testing.T) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := &harness{t: t, s: &Service{People: people, WebAuthn: wa}}
+	h := &harness{t: t, s: &Service{People: people, WebAuthn: wa, Version: "1.2.3"}}
 	mux := http.NewServeMux()
 	h.s.Routes(mux)
 	h.srv = httptest.NewServer(mux)
@@ -159,14 +159,14 @@ func (h *harness) call(c *http.Client, method, path string, body any) (int, map[
 func TestSetupThenPasskeySignIn(t *testing.T) {
 	h := newHarness(t)
 	b := h.browser()
-	if _, st := h.call(b, "GET", "/api/auth/state", nil); st["setup"] != true || st["person"] != nil {
+	if _, st := h.call(b, "GET", "/api/auth/state", nil); st["setup"] != true || st["person"] != nil || st["version"] != nil {
 		t.Fatalf("state before setup = %v", st)
 	}
 	code, _ := h.s.People.NewSetupCode()
 	if c, r := h.call(b, "POST", "/api/auth/setup", map[string]string{"code": code, "name": "Owner"}); c != 200 || r["role"] != Owner {
 		t.Fatalf("setup = %d %v", c, r)
 	}
-	if _, st := h.call(b, "GET", "/api/auth/state", nil); st["setup"] != false || st["person"].(map[string]any)["name"] != "Owner" {
+	if _, st := h.call(b, "GET", "/api/auth/state", nil); st["setup"] != false || st["version"] != "1.2.3" || st["person"].(map[string]any)["name"] != "Owner" {
 		t.Fatalf("state after setup = %v", st)
 	}
 

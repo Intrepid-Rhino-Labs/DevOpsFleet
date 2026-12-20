@@ -5,6 +5,7 @@ import {
   removePerson, setEmail, setInviteRole, setPassword, setRole, signOut, unlink,
 } from './auth.js';
 import ConfirmButton from './ConfirmButton.vue';
+import VersionFooter from './VersionFooter.vue';
 import { navigate } from './nav.js';
 import { addsMacs } from './rights.js';
 import { visible } from './visible.js';
@@ -142,8 +143,8 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
 </script>
 
 <template>
-  <div class="min-h-screen bg-(--color-bg)">
-    <header class="mx-auto flex max-w-[960px] items-center justify-between px-4 py-4 sm:px-7">
+  <div class="flex min-h-screen flex-col bg-(--color-bg)">
+    <header class="mx-auto flex w-full max-w-[960px] items-center justify-between px-4 py-4 sm:px-7">
       <a href="/" class="flex items-center gap-2.5 font-mono text-base font-semibold tracking-wide">
         <span class="grid size-6.5 place-items-center rounded-md bg-(--color-accent) text-xs font-extrabold text-(--color-accent-ink)">&gt;_</span>
         fleet
@@ -154,7 +155,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
       </nav>
     </header>
 
-    <main v-if="me" class="mx-auto max-w-[960px] px-4 pt-4 pb-16 sm:px-7">
+    <main v-if="me" class="mx-auto w-full max-w-[960px] px-4 pt-4 pb-16 sm:px-7">
       <p v-if="error" role="alert" class="mb-4 rounded-lg border border-(--color-danger)/40 px-3 py-2 text-sm text-(--color-danger)" data-test="error">{{ visible(error) }}</p>
 
       <h1 class="m-0 mb-1 text-3xl font-semibold tracking-tight">{{ visible(me.name) }}</h1>
@@ -299,6 +300,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
         </template>
       </section>
     </main>
+    <VersionFooter />
   </div>
 </template>
 
