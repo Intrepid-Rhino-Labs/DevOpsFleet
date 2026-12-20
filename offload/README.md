@@ -144,6 +144,8 @@ restart.
 
 **Instruction files.** Synced files that were edited on the other Mac stop the sync before anything
 changes. All copied files are checked again before each job starts.
+Inside the repo, they're read only from folders that something is sent from, and from what those files import. One left
+in an ignored scratch folder isn't sent and can't stop a job.
 
 ## Remote agents
 
