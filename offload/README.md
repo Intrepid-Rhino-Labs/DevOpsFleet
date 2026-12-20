@@ -13,6 +13,7 @@ offload run --forward PORT ...  the job can also reach this Mac's 127.0.0.1:PORT
 offload agent --cwd DIR --prompt-file F   run Claude there on the copy; brings back a report and a patch
 offload status|logs|fetch|cancel ID   finds the job's follower by its id ([--on NAME] if it can't)
 offload quiet add|list|clear   this Mac's quiet periods
+offload token --on NAME        set the Claude token this Mac's agents use there (asks for it; run it yourself)
 offload sync-instructions      copy CLAUDE.md and other instruction files, to every follower or --on NAME
 offload setup [--check]        install the pinned tools and say what else a follower needs, on every one or --on NAME
 offload docker start|stop|status [--on NAME]  offload's own Colima there; a job with --needs docker starts it itself
@@ -144,6 +145,8 @@ restart.
 
 **Instruction files.** Synced files that were edited on the other Mac stop the sync before anything
 changes. All copied files are checked again before each job starts.
+Inside the repo, they're read only from folders that something is sent from, and from what those files import. One left
+in an ignored scratch folder isn't sent and can't stop a job.
 
 ## Remote agents
 
@@ -184,6 +187,16 @@ was made, not that the patch is right.
   claude setup-token
   umask 077; read -rs T; printf '%s\n' "$T" > ~/offload/claude-token; unset T
   ```
+
+  That one is for agents from the Mac owner's own Macs. Agents from another person's Mac need a token of their own, and
+  never use the owner's. They make it on their Mac and send it from there:
+
+  ```
+  claude setup-token
+  offload token --on NAME
+  ```
+
+  `offload token --on NAME --remove` deletes it. Do that before removing the link, which leaves it there.
 
   Only agent jobs pass it to Claude, and it's masked in logs and results. **Every job runs as the same user, so an
   ordinary job could still read the file.** Deleting the file stops agents from using it; it doesn't revoke the token.

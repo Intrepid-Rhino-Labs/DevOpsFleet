@@ -39,17 +39,32 @@ class Find(Repo):
         self.write(".claude/settings.json", "{}", root=self.home)
         self.write("projects/.claude/rules/top.md", root=self.home)
         self.write(".gitignore", "CLAUDE.local.md\nignored/\n")
-        for p in ("CLAUDE.md", "CLAUDE.local.md", "sub/AGENTS.md", "sub/.claude/CLAUDE.md", ".claude/rules/x/y.md",
+        for p in ("CLAUDE.md", "CLAUDE.local.md", "sub/AGENTS.md", "sub/CLAUDE.local.md", "sub/.claude/CLAUDE.md", ".claude/rules/x/y.md",
                   "ignored/CLAUDE.md", "node_modules/pkg/CLAUDE.md", ".claude/rules/notes.txt"):
             self.write(p, p)
         f = self.collect()
         self.assertEqual(sorted(f.user), ["CLAUDE.md", "rules/a/b.md", ins.MACHINE])
         self.assertEqual(sorted(f.parents), ["projects/.claude/rules/top.md", "projects/CLAUDE.md"])
-        for p in ("CLAUDE.md", "CLAUDE.local.md", "sub/AGENTS.md", "sub/.claude/CLAUDE.md", ".claude/rules/x/y.md",
-                  "ignored/CLAUDE.md"):
+        for p in ("CLAUDE.md", "CLAUDE.local.md", "sub/AGENTS.md", "sub/CLAUDE.local.md", "sub/.claude/CLAUDE.md",
+                  ".claude/rules/x/y.md"):
             self.assertEqual(f.repo[p], p.encode())
             self.assertEqual(self.snap.data[p], p.encode())
             self.assertIn(p, self.snap.manifest)
+        self.assertNotIn("ignored/CLAUDE.md", self.snap.manifest)  # nothing else in that folder is sent
+
+    def test_what_is_left_in_an_ignored_folder_cant_stop_a_job(self):
+        self.write(".gitignore", ".scratch/\n")
+        self.write("CLAUDE.md", "mine")
+        self.write("src/a.py", "a")
+        run = ".scratch/flow/runs/r1/ws"
+        inner = self.repo("projects/app/%s/tinylib" % run)
+        self.write("AGENTS.md", "theirs", root=inner)
+        self.write(run + "/CLAUDE.md", "@tinylib/AGENTS.md")
+        self.write(".scratch/keys/CLAUDE.md", PRIVATE_KEY)
+        self.assertEqual(self.collect().repo, {"CLAUDE.md": b"mine"})
+        # One a sent file imports still counts.
+        self.write("CLAUDE.md", "@%s/CLAUDE.md" % run)
+        self.refused("another repo")
 
     def test_instruction_files_above_the_home_folder_are_refused(self):
         with tempfile.TemporaryDirectory() as t:
