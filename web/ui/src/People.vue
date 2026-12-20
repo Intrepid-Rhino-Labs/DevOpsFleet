@@ -1,8 +1,8 @@
 <script setup>
 import { onMounted, ref } from 'vue';
 import {
-  addKey, addPasskey, authState, invite, listKeys, listPeople, removeEmail, removeKey, removePassword, removePerson, setEmail,
-  setPassword, setRole, signOut, unlink,
+  addKey, addPasskey, authState, cancelInvite, invite, listInvites, listKeys, listPeople, removeEmail, removeKey, removePassword,
+  removePerson, setEmail, setInviteRole, setPassword, setRole, signOut, unlink,
 } from './auth.js';
 import ConfirmButton from './ConfirmButton.vue';
 import { navigate } from './nav.js';
@@ -12,6 +12,7 @@ import { visible } from './visible.js';
 const state = ref(null);
 const me = ref(null);
 const people = ref([]);
+const invites = ref([]); // the ones nobody has used yet
 const keys = ref([]);
 const error = ref('');
 const busy = ref(false);
@@ -35,7 +36,7 @@ async function load() {
   me.value = state.value.person;
   if (!me.value) return navigate('/signin?next=%2Fpeople');
   keys.value = await listKeys();
-  if (isAdmin(me.value)) people.value = await listPeople();
+  if (isAdmin(me.value)) [people.value, invites.value] = await Promise.all([listPeople(), listInvites()]);
 }
 
 async function run(fn) {
@@ -103,7 +104,22 @@ const makeInvite = () => run(async () => {
   const r = await invite(inviteRole.value);
   inviteLink.value = window.location.origin + r.link;
   copied.value = false;
+  await load();
 });
+// Either way the list is read again: the invite may have been used since the page was loaded.
+const changeInvite = change => run(async () => {
+  try {
+    await change();
+  } finally {
+    await load();
+  }
+});
+const changeInviteRole = (id, role) => changeInvite(() => setInviteRole(id, role));
+const dropInvite = id => changeInvite(async () => {
+  await cancelInvite(id);
+  inviteLink.value = ''; // it may be this one's
+});
+const day = s => new Date(s * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 async function copyInvite() {
   await navigator.clipboard?.writeText(inviteLink.value);
   copied.value = true;
@@ -249,7 +265,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
           </tbody>
         </table>
         <div class="flex flex-wrap items-center gap-2">
-          <select v-model="inviteRole" class="field py-1 text-xs" data-test="invite-role">
+          <select v-model="inviteRole" class="field max-w-full py-1 text-xs" data-test="invite-role">
             <option value="member">Member: uses the Macs their owners allow</option>
             <option value="contributor">Contributor: also adds Macs of their own</option>
             <option value="admin">Admin: also manages people, and updates and removes any Mac</option>
@@ -261,6 +277,22 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
           <button type="button" class="btn" @click="copyInvite">{{ copied ? 'Copied' : 'Copy' }}</button>
           <p class="m-0 w-full text-xs text-(--color-faint)">Works once, for 7 days. Send it to them yourself.</p>
         </div>
+        <template v-if="invites.length">
+          <h3 class="mt-5 mb-1 text-sm font-semibold">Unused invites</h3>
+          <p class="mt-0 mb-2 text-xs text-(--color-muted)">Changing the role keeps the same link. Deleting the invite stops its link working.</p>
+          <ul class="m-0 list-none p-0 text-sm">
+            <li v-for="i in invites" :key="i.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-(--color-border) py-2" data-test="unused-invite">
+              <select :value="i.role" class="field py-1 text-xs" :disabled="busy" :aria-label="`Role for the invite that expires ${day(i.expires)}`"
+                      data-test="unused-role" @change="e => changeInviteRole(i.id, e.target.value)">
+                <option value="admin">Admin</option>
+                <option value="contributor">Contributor</option>
+                <option value="member">Member</option>
+              </select>
+              <span class="flex-1 text-xs text-(--color-muted)">Made by {{ visible(i.by) }} · expires {{ day(i.expires) }}</span>
+              <ConfirmButton label="Delete invite" confirm="Delete it? Its link stops working." :action="() => dropInvite(i.id)" />
+            </li>
+          </ul>
+        </template>
       </section>
     </main>
   </div>
