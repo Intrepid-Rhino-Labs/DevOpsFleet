@@ -75,12 +75,28 @@ var routeRules = map[string]string{
 	"POST /api/agent/offload": open, "GET /api/machines/{id}/jobs": uses,
 	"GET /api/compute/hosts": admins, "GET /api/compute/key": signedIn, "POST /api/compute/key": admins,
 	"/api/": signedIn, "/": signedIn,
+
+	// auth/http.go
+	"GET /api/auth/state": open, "POST /api/auth/setup": open, "POST /api/auth/invite": open, "POST /api/auth/logout": open,
+	"POST /api/auth/passkey/register/begin": open, "POST /api/auth/passkey/register/finish": open,
+	"POST /api/auth/passkey/login/begin": open, "POST /api/auth/passkey/login/finish": open,
+	"GET /auth/github/start": open, "GET /auth/github/callback": open, "GET /oauth2/callback": open,
+	"POST /api/auth/email/start": open, "POST /api/auth/email/finish": open, "POST /api/auth/password": open,
+	"GET /auth/google/start": open, "GET /auth/google/callback": open,
+	"PUT /api/me/email": signedIn, "DELETE /api/me/email": signedIn, "PUT /api/me/password": signedIn,
+	"DELETE /api/me/password": signedIn, "DELETE /api/me/signins/{what}": signedIn,
+	"GET /api/people": admins, "POST /api/people/invites": admins, "DELETE /api/people/{id}": admins,
+	"PATCH /api/people/{id}": admins, // and of them only the fleet's owner sets a role: auth's own tests
 }
 
 func TestEveryRouteLetsInOnlyWhoItShould(t *testing.T) {
-	src, err := os.ReadFile("server.go")
-	if err != nil {
-		t.Fatal(err)
+	var src []byte
+	for _, file := range []string{"server.go", "../auth/http.go"} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		src = append(src, b...)
 	}
 	routes := regexp.MustCompile(`mux\.HandleFunc\("([^"]+)"`).FindAllStringSubmatch(string(src), -1)
 	if len(routes) != len(routeRules) {
