@@ -262,6 +262,54 @@ def open_workspace(key, rel, root=None):
     return work, src, lock
 
 
+# ---- several leaders ----
+#
+# A follower may serve several leaders, one of them primary: its instruction files go in ~/.claude, as if it were the
+# only one. Each other leader's go in a folder of its own, and so do its copies: two leaders can have a repo at the
+# same path. Every request names its leader. That keeps them apart; it doesn't protect them from each other, as any
+# leader can run anything as this user.
+
+PRIMARY = "primary"  # in root: the primary leader's name, written by Fleet. Without it, whoever asks is the only leader.
+LEADER = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}\Z")
+
+
+def shared_leader(leader, root=None):
+    """The leader's name if it's one of the others, or "" if it's the primary one or doesn't say who it is."""
+    if leader is None:
+        return ""  # an offload from before this; Fleet doesn't let one share a follower
+    if not isinstance(leader, str) or not LEADER.match(leader):
+        raise Refused("bad leader name")
+    try:
+        with open(os.path.join(root or ROOT, PRIMARY)) as f:
+            primary = f.read(200).strip()
+    except FileNotFoundError:
+        return ""
+    except (OSError, ValueError) as e:
+        raise Refused("the name of this Mac's primary leader can't be read: %s" % e)
+    return "" if leader == primary else leader
+
+
+def for_leader(req, root=None):
+    """A request with the workspace and instructions of the leader that sent it."""
+    req = dict(req, shared=shared_leader(req.get("leader"), root))
+    if req["shared"] and "key" in req:
+        if not isinstance(req["key"], str) or not re.match(r"[0-9a-f]{16}\Z", req["key"]):
+            raise Refused("bad workspace key")
+        req["key"] = hashlib.sha256(("%s:%s" % (req["shared"], req["key"])).encode()).hexdigest()[:16]
+    return req
+
+
+def leader_home(shared, root):
+    """A leader's own folder, for all but the primary one."""
+    return os.path.join(root, "leaders", shared)
+
+
+def claude_home(shared, root=None, home=None):
+    """Where a leader's ~/.claude instruction files are kept."""
+    return (os.path.join(leader_home(shared, root or ROOT), "claude") if shared
+            else os.path.join(home or os.path.expanduser("~"), ".claude"))
+
+
 # ---- instruction files ----
 
 INSTRUCTIONS = {"claude.md", "claude.local.md", "agents.md"}
@@ -328,22 +376,25 @@ def file_hash(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def sync_user(files, check, root=None, home=None):
-    """Makes ~/.claude's synced instruction files match. Changes nothing if any was edited on this Mac."""
-    root, home = root or ROOT, home or os.path.expanduser("~")
-    claude = os.path.join(home, ".claude")
-    record_path = os.path.join(root, "user-instructions.json")
+def sync_user(files, check, root=None, home=None, shared=""):
+    """Makes a leader's synced instruction files match. Changes nothing if any was edited on this Mac. The primary
+    leader's are in ~/.claude, and shared names any other."""
+    root = root or ROOT
+    claude = claude_home(shared, root, home)
+    shown = "~/offload/leaders/%s/claude/" % shared if shared else "~/.claude/"
+    base = leader_home(shared, root) if shared else root  # the record and lock are kept beside the files they're for
+    record_path = os.path.join(base, "user-instructions.json")
     new = {}
     for path, text in files.items():
         if not check_path(path).lower().endswith((".md", ".txt")):
             raise Refused("not an instruction file: %r" % path)
         new[path] = base64.b64decode(text)
     if os.path.islink(claude):
-        raise Refused("~/.claude is a link on this Mac")
+        raise Refused("%s is a link on this Mac" % shown[:-1])
     if not check:
-        os.makedirs(root, mode=0o700, exist_ok=True)
+        os.makedirs(base, mode=0o700, exist_ok=True)
         os.makedirs(claude, mode=0o700, exist_ok=True)
-    lock = None if check else open(os.path.join(root, "user.lock"), "a")
+    lock = None if check else open(os.path.join(base, "user.lock"), "a")
     try:
         if lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -362,12 +413,12 @@ def sync_user(files, check, root=None, home=None):
             else:
                 write.append(path)
         if conflicts:
-            raise Refused("~/.claude/%s on this Mac isn't what the last sync put there, so nothing was changed"
-                          % ", ~/.claude/".join(conflicts))
+            raise Refused("%s on this Mac isn't what the last sync put there, so nothing was changed"
+                          % ", ".join(shown + p for p in conflicts))
         if not check:
             for path in write:
                 parent_ok(claude, path, create=True)
-                fd, tmp = tempfile.mkstemp(dir=root)
+                fd, tmp = tempfile.mkstemp(dir=base)
                 with os.fdopen(fd, "wb") as f:
                     f.write(new[path])
                 os.chmod(tmp, 0o644)
@@ -378,7 +429,7 @@ def sync_user(files, check, root=None, home=None):
             wrong = [p for p, d in new.items()
                      if file_hash(os.path.join(claude, p)) != hashlib.sha256(d).hexdigest()]
             if wrong:
-                raise Refused("~/.claude/%s doesn't match after the sync" % wrong[0])
+                raise Refused("%s doesn't match after the sync" % (shown + wrong[0]))
         return {"write": write, "remove": remove}
     finally:
         if lock:
@@ -1558,7 +1609,7 @@ def start(req, root=None):
                 req = dict(req, argv=prepare_agent(d, req, src, root))
             write_json(os.path.join(d, "job.json"), dict(
                 {k: req[k] for k in ("job", "key", "rel", "sub", "argv", "timeout", "outputs", "node", "info")},
-                chip=chip(), started=started, forward=forward,
+                chip=chip(), started=started, forward=forward, leader=req.get("leader"),
                 **({"agent": {k: agent[k] for k in ("budget", "model")}, "src": src} if agent is not None else {})))
         except (Refused, OSError, KeyError, TypeError) as e:
             text = str(e) if isinstance(e, Refused) else "%s: %s" % (type(e).__name__, e)
@@ -1594,7 +1645,7 @@ def detach(d, run):
 def check_copy(req, root):
     diff = compare(req, root)
     wrong = [p for k in ("repo", "parents", "strays") for p in diff[k]]
-    claude = os.path.expanduser("~/.claude")
+    claude = claude_home(req.get("shared", ""), root)
     wrong += ["~/.claude/" + p for p, sha in req["user"].items()
               if not parent_ok(claude, check_path(p)) or file_hash(os.path.join(claude, p)) != sha]
     if wrong:
@@ -2092,9 +2143,11 @@ def log_tail(job, lines, root=None):
         return "\n".join(f.read().decode("utf-8", "replace").splitlines()[-max(1, lines):])
 
 
-def cancel(job, root=None):
-    """Asks the job's supervisor to stop it. Nothing here sends a signal."""
+def cancel(job, root=None, leader=None):
+    """Asks the job's supervisor to stop it. Nothing here sends a signal. A leader can't cancel another's job."""
     now = status(job, root)
+    if leader and now.get("leader") and now["leader"] != leader:
+        raise Refused("job %s is %s's, so only it can cancel it" % (job, now["leader"]))
     if now["state"] == "running":
         with open(os.path.join(job_dir(job, root), "cancel"), "a"):
             pass
@@ -2216,8 +2269,8 @@ AGENT_CACHE_DIRS = {"npm_config_cache": "npm", "GOPATH": "go", "GOMODCACHE": "go
                     "UV_CACHE_DIR": "uv", "PIP_CACHE_DIR": "pip", "GRADLE_USER_HOME": "gradle",
                     "XDG_CACHE_HOME": "xdg"}
 AGENT_JAVA = "Library/Java"
-# Instructions that Claude would load by itself with settings on, relative to the home folder.
-AGENT_INSTRUCTIONS = (".claude/CLAUDE.md", ".claude/rules")
+# Instructions that Claude would load by itself with settings on, in the leader's copy of ~/.claude.
+AGENT_INSTRUCTIONS = ("CLAUDE.md", "rules")
 MAX_INSTRUCTIONS = 64 * 1024  # for each file
 # Go can't verify TLS inside the sandbox (it needs macOS's trust service), so the worker downloads the modules each
 # go.mod names before Claude starts, outside the sandbox, from the Go proxy only. Commands then use the cache.
@@ -2403,16 +2456,16 @@ def read_instructions(path):
         os.close(fd)
 
 
-def agent_instructions(home, src, sub):
+def agent_instructions(claude, src, sub):
     """The instructions Claude would load by itself, which it doesn't with no settings: this user's CLAUDE.md and
     rules, then the copy's CLAUDE.md files from its top down to the folder the job was started in."""
     found = []
     for rel in AGENT_INSTRUCTIONS:
-        path = os.path.join(home, rel)
+        path = os.path.join(claude, rel)
         names = sorted(n for n in os.listdir(path) if n.endswith(".md")) if os.path.isdir(path) else [None]
         for name in names:
             p = os.path.join(path, name) if name else path
-            found.append(("~/" + os.path.relpath(p, home), read_instructions(p)))
+            found.append(("~/.claude/" + os.path.relpath(p, claude), read_instructions(p)))
     parts = [p for p in sub.split("/") if p and p != "."]
     for i in range(len(parts) + 1):
         rel = "/".join(parts[:i] + ["CLAUDE.md"])
@@ -2469,7 +2522,7 @@ def prepare_agent(d, req, src, root, home=None):
         f.write(req["agent"]["prompt"])
     with open(os.path.join(a, "rules.md"), "w") as f:
         f.write(AGENT_RULES.format(machine=os.uname().nodename.split(".")[0], chip=chip(), src=os.path.realpath(src)))
-        f.write(agent_instructions(home, src, req.get("sub") or ""))
+        f.write(agent_instructions(claude_home(req.get("shared", ""), root, home), src, req.get("sub") or ""))
     with open(os.path.join(a, "no-pkill.py"), "w") as f:
         f.write(NO_PKILL)
     write_json(os.path.join(a, "settings.json"), agent_settings(home, root, src, d))
@@ -2777,6 +2830,8 @@ def main(argv, stdin, stdout):
         if len(argv) != 1 or argv[0] not in COMMANDS:
             raise Refused("usage: worker.py " + "|".join(COMMANDS))
         command, req = argv[0], read_request(stdin)
+        if command in ("start", "user", "compare", "plan", "apply", "parents"):
+            req = for_leader(req)
         if command == "start":
             reply = start(req)
         elif command == "status":
@@ -2784,7 +2839,7 @@ def main(argv, stdin, stdout):
         elif command == "logs":
             reply = {"text": log_tail(req["job"], req["lines"])}
         elif command == "cancel":
-            reply = {"job": cancel(req["job"])}
+            reply = {"job": cancel(req["job"], leader=req.get("leader"))}
         elif command == "release":
             reply = {"job": release(req["job"])}
         elif command == "follow":
@@ -2799,7 +2854,7 @@ def main(argv, stdin, stdout):
         elif command == "setup":
             reply = {"tools": setup(req["tools"], req["check"])}
         elif command == "user":
-            reply = sync_user(req["files"], req["check"])
+            reply = sync_user(req["files"], req["check"], shared=req["shared"])
         elif command == "compare":
             reply = compare(req)
         else:

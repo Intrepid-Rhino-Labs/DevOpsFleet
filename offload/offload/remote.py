@@ -9,6 +9,9 @@ from . import local, transport
 
 WORKER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "worker.py")
 MISSING = 97
+# This Mac's name on Fleet, sent with every request: a follower may serve several leaders (worker.py for_leader).
+# cli.main sets it from the config. None: it isn't known, as in a config Fleet didn't write.
+LEADER = None
 
 class Failed(Exception):
     pass
@@ -28,7 +31,7 @@ def install_argv(sha):
 
 
 def frame(request):
-    body = json.dumps(request).encode()
+    body = json.dumps(dict(request, leader=LEADER) if LEADER else request).encode()
     return struct.pack(">Q", len(body)) + body
 
 

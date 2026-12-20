@@ -8,7 +8,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from offload import cli, jobs, local, remote, transport
+from offload import cli, instructions, jobs, local, remote, transport
 
 
 def conn(name):
@@ -273,3 +273,16 @@ class BatterySetting(unittest.TestCase):
             cli.show("intel", dict(readings(), battery=None))
         self.assertIn("mini (arm64): Battery Power 80%, load", out.getvalue())
         self.assertIn("intel (arm64): AC Power, load", out.getvalue())
+
+
+class WhichLeader(unittest.TestCase):
+    def test_every_request_names_this_mac_if_fleet_named_it(self):
+        names = lambda n: {"names": dict(instructions.NAMES_HERE, leader_full=n)}
+        self.assertEqual(cli.leader_name(names("juddson-s-macbook-pro")), "juddson-s-macbook-pro")
+        for other in (instructions.NAMES_HERE["leader_full"], "x" * 65, "a/b"):
+            self.assertIsNone(cli.leader_name(names(other)), other)
+        sent = lambda: json.loads(remote.frame({"job": "1"})[8:])
+        with mock.patch.object(remote, "LEADER", "m5"):
+            self.assertEqual(sent(), {"job": "1", "leader": "m5"})
+        with mock.patch.object(remote, "LEADER", None):
+            self.assertEqual(sent(), {"job": "1"})

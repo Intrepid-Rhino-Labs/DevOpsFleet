@@ -50,6 +50,12 @@ def load_config(path=CONFIG):
     return config
 
 
+def leader_name(config):
+    """This Mac's name on Fleet, or None. Fleet writes it; the stand-in for a config without one isn't a name."""
+    name = config["names"]["leader_full"]
+    return name if transport.SAFE.match(name) and len(name) <= 64 else None
+
+
 def check_config(config):
     """Refuses settings that could copy more than intended, or that won't work."""
     tops, blocked = config["tops"], config["blocked"]
@@ -579,6 +585,7 @@ def main(argv=None):
         transport.SETTINGS.update(config["connection"])
         transport.CONNECTIONS.clear()
         transport.CONNECTIONS.update(config["followers"])
+        remote.LEADER = leader_name(config)
         return args.run(args, config)
     except (remote.Failed, local.Quiet, snapshot.Refused, transport.NoHost, ValueError) as e:
         if args.command in ("run", "agent"):

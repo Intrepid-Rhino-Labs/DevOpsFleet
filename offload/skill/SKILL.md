@@ -6,7 +6,8 @@ description: Decide where background work should run and send it to one of this 
 # Offload work to a follower
 
 This Mac can have several followers: Macs paired with it on Fleet's dashboard. Offload picks the one with the most
-room. Followers may be slower than this Mac. The point is to keep load off this Mac, not to finish sooner.
+room. A follower may serve other leaders too, so its job slots can be full when you have sent it nothing. Never
+cancel or release another leader's job. Followers may be slower than this Mac. The point is to keep load off this Mac, not to finish sooner.
 
 ## Work in parallel
 

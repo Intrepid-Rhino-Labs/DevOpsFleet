@@ -174,8 +174,8 @@ class Checks(Workspace):
 
 
 class Requests(Workspace):
-    def call(self, command, s, tar=b"", cut=None):
-        body = json.dumps({"key": "b" * 16, "rel": REL, "manifest": s.manifest}).encode()
+    def call(self, command, s, tar=b"", cut=None, **more):
+        body = json.dumps(dict({"key": "b" * 16, "rel": REL, "manifest": s.manifest}, **more)).encode()
         out = io.StringIO()
         data = (struct.pack(">Q", len(body)) + body + tar)[:cut]
         with mock.patch.object(w, "ROOT", self.root):
@@ -190,6 +190,22 @@ class Requests(Workspace):
         s.write_tar(tar, reply["need"])
         self.assertEqual(self.call("apply", s, tar.getvalue())[0], 0)
         self.assertEqual(self.call("plan", s)[1]["need"], [])
+
+    def test_two_leaders_with_a_repo_at_the_same_path_get_a_copy_each(self):
+        with open(os.path.join(self.root, "primary"), "w") as f:
+            f.write("m5\n")
+        for leader, text in (("m5", "1"), ("intel", "2")):
+            s = snap({"a": text})
+            tar = io.BytesIO()
+            s.write_tar(tar, ["a"])
+            self.assertEqual(self.call("apply", s, tar.getvalue(), leader=leader)[0], 0)
+        for leader, text in (("m5", "1"), ("intel", "2")):
+            _, reply = self.call("plan", snap({"a": text}), leader=leader)
+            self.assertEqual(reply["need"], [])
+            with open(os.path.join(reply["src"], "a")) as f:
+                self.assertEqual(f.read(), text)
+        self.assertIn("b" * 16, self.call("plan", snap({"a": "1"}))[1]["src"])
+        self.assertEqual(self.call("plan", snap({"a": "1"}), leader="../x")[0], 75)
 
     def test_bad_requests_are_refused(self):
         s = snap({"a": "1"})
