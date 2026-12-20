@@ -39,6 +39,9 @@ type Task struct {
 	} `json:"follower_host"` // what the follower's agent gave the relay
 	PairKey       string `json:"pair_key"`       // the leader's key, once an admin has approved its relay access
 	InstallClaude bool   `json:"install_claude"` // an admin allowed Fleet to download its pinned Claude Code
+	// Primary is the leader whose instruction files the follower keeps in ~/.claude after this run, "" for none.
+	// nil: this run doesn't change it. An update that has it does only that.
+	Primary *string `json:"primary"`
 	// FollowerPlan is the follower's plan text, given to the leader while looking once the follower sent it:
 	// the leader's Claude writes the notes for both Macs.
 	FollowerPlan string `json:"follower_plan"`

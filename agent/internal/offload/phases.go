@@ -88,6 +88,9 @@ func (r *Runner) Look(ctx context.Context, machine string, t Task) error {
 	if t.Kind == "update" {
 		// Fleet's own steps alone: Claude isn't started, and nothing new is allowed.
 		plan := UpdatePlan(r.Home, t)
+		if t.Primary != nil {
+			plan = PrimaryPlan(t)
+		}
 		if len(plan.Problems) > 0 {
 			return fmt.Errorf("Fleet can't update offload on this Mac: %s", strings.Join(plan.Problems, "; "))
 		}

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -107,6 +108,13 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 			{Name: "allow_pair_key", Asks: true, Input: map[string]string{"path": "~/.ssh/authorized_keys",
 				"line": AuthorizedLine(home, "<the key an admin approves for the leader's relay access>", t.Forwards)},
 				Why: "Lets the leader's pair key reach offload's entry script here. Through it, the leader can run anything as this Mac's user."},
+		}
+		if t.Primary != nil { // a relay from before a follower could have several leaders doesn't say
+			if err := checkPrimary(t); err != nil {
+				problem("%v", err)
+			} else {
+				p.Steps = slices.Insert(p.Steps, 1, primaryStep(*t.Primary)) // before the leader can connect
+			}
 		}
 		return p
 	}
@@ -443,6 +451,12 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 			return "", errors.New("that's only for an update")
 		}
 		return UpdateEntry(home, d.r.Bundle)
+	case "set_primary":
+		// Only on the follower, and only the leader the relay names for this run.
+		if d.t.Role != "follower" || checkPrimary(d.t) != nil || s.Input["primary"] != *d.t.Primary {
+			return "", errors.New("the plan's primary leader isn't this run's")
+		}
+		return SetPrimary(home, *d.t.Primary)
 	case "update_pair_key":
 		// Only in an update, only the key the relay holds for this pair, and only the ports the relay gives now.
 		key := d.t.PairKey

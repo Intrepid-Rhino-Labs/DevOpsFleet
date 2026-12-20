@@ -250,6 +250,7 @@ func run(dir string) error {
 	if home, err := os.UserHomeDir(); err == nil {
 		srv.OffloadStale = func() bool { return offload.Stale(home) }
 		srv.OffloadOther = func() bool { return offload.Other(home) }
+		srv.OffloadShared = func() bool { return offload.CanShare(home, cfg.ID) }
 		srv.OffloadJobs = cachedJobs(home, 5*time.Second)
 		srv.Jobs = func() any { return jobHistory(home) }
 	}
