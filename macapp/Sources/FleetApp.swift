@@ -220,7 +220,7 @@ struct JoinView: View {
                     if modes.count > 1 {
                         modeChoice(modes)
                     } else {
-                        Text("Fleet admins will be able to open terminals on this Mac and share its screen from the dashboard.")
+                        Text("Whoever adds this Mac with its code owns it, and decides who else can open terminals on it and share its screen.")
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if let mode, mode != .container {
@@ -255,11 +255,11 @@ struct JoinView: View {
                 ProgressView("Asking \(host)…")
             case .code(let code):
                 VStack(alignment: .center, spacing: 10) {
-                    Text("Approve this code on the fleet dashboard").font(.headline)
+                    Text("Type this code on the fleet dashboard").font(.headline)
                     Text(code)
                         .font(.system(size: 44, weight: .bold, design: .monospaced))
                         .textSelection(.enabled)
-                    Text("Only approve it if the dashboard shows the same code.").foregroundStyle(.secondary)
+                    Text("Whoever types it there owns this Mac in the fleet, so don't share it.").foregroundStyle(.secondary)
                     HStack {
                         Button("Open dashboard") { fleet.openDashboard() }
                         Button("Cancel") { fleet.cancelJoin() }

@@ -11,10 +11,10 @@ any of them from the `fleet` command line or from a browser: a terminal, or a sc
   to it, reports the machine's status, and can lend spare capacity as compute slots under rules the owner
   sets (`fleet-agent run | enroll | check | state | compute pause|resume | leave`).
 - **Fleet.app** (`macapp/`, Swift): the Mac menu-bar app around the agent: join a fleet, offer slots, pause,
-  and update itself from the menu or the dashboard. A Mac an admin sets to install new releases automatically (in its
+  and update itself from the menu or the dashboard. A Mac its owner or an admin sets to install new releases automatically (in its
   details on the dashboard) is asked by the relay for each release, once no offload job runs there; it still installs
   only a newer build, signed and notarized as its own.
-- **`fleet`** (`fleet/`): the command line. `fleet sync HOST` lists the fleet's Macs through the relay's
+- **`fleet`** (`fleet/`): the command line. `fleet sync HOST` lists the Macs you may use through the relay's
   `admin` login, then `fleet screen|terminal [machine]` reaches them through it. Its key goes on your page
   of the dashboard.
 - **offload** (`offload/`, Python): runs heavy commands on another of your Macs. A leader Mac sends jobs to its
@@ -29,7 +29,28 @@ any of them from the `fleet` command line or from a browser: a terminal, or a sc
 - **The relay** (`fleet-relay`: `agent/cmd/fleet-relay`, `agent/internal/relay`, Go): one binary for any
   Linux host. It takes the Macs' tunnels with its own SSH server, serves the dashboard (`web/ui`, Vue, built
   in), the web terminal and screen share, and signs people in with passkeys, GitHub, Google, email links or
-  passwords, as owner, admin or member.
+  passwords, as owner, admin, contributor or member.
+
+## Who may use a Mac
+
+Whoever adds a Mac to the fleet, by typing the code it shows, owns it. Only they can use it until they let others in,
+from the Mac's details on the dashboard: terminal, screen and offload, for everyone or per person. Someone's own
+setting wins over everyone's, and taking a permission away ends what that person has open. Admins and the fleet's
+owner need the Mac owner's permission too.
+
+| Role | Adds Macs | Updates and deletes anyone's Macs | Manages people |
+|---|---|---|---|
+| Member | no | no | no |
+| Contributor | yes | no | no |
+| Admin | yes | yes | invites people, and removes members and contributors |
+| Owner | yes | yes | yes, roles and admins too |
+
+Only a Mac's owner can give it to someone else. Anyone else can at most delete it, and then it has to join again from
+the Mac itself. Someone who owns Macs can't be removed from the fleet until they give them away or the Macs are deleted.
+
+Terminal and offload each give full control of that Mac's user account, so blocking only the screen keeps nobody
+out. The relay enforces these rules: whoever has root on its host can get around them. Compute slots aren't per
+person; each Mac's Fleet app controls them.
 
 ## Running a relay
 
