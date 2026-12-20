@@ -277,6 +277,20 @@ describe('OffloadSetup', () => {
     expect(JSON.parse(calls[0].body)).toEqual({ install_claude: false });
   });
 
+  it('shows a follower that needs someone as ready, with what to do in the details', async () => {
+    const ready = needs => pair('ready', { connected: true, run: { ...pair('ready').run, kind: 'update', ended: NOW, needs } });
+    const props = { now: NOW, labels: { follow: 'BIG' } };
+    const w = mount(OffloadSetup, { props: { ...props, pair: ready('xcode, ui\nxcode: install <b>Xcode</b>\nui: log in\u202e') } });
+    expect(w.find('[data-test="state"]').text()).toBe('Ready');
+    expect(w.find('[data-test="needs-you"]').text()).toBe("BIG needs someone for: xcode, ui. Jobs that don't use that still run.");
+    expect(w.find('[data-test="needs-rows"]').exists()).toBe(false);
+    await w.find('[data-test="details"]').trigger('click');
+    expect(w.findAll('[data-test="needs-rows"] li').map(li => li.text())).toEqual(['xcode: install <b>Xcode</b>', 'ui: log in⟨U+202E⟩']);
+    for (const none of ['', undefined]) { // nothing needed, or a relay from before this
+      expect(mount(OffloadSetup, { props: { ...props, pair: ready(none) } }).find('[data-test="needs-you"]').exists()).toBe(false);
+    }
+  });
+
   it("makes a shared leader primary, says so while it runs, and says when nobody is", async () => {
     const props = { now: NOW, labels: { lead: 'M5', follow: 'BIG' } };
     const shared = pair('ready', { connected: true, shared: true });

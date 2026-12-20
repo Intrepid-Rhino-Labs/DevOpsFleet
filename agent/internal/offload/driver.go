@@ -8,7 +8,7 @@ import (
 )
 
 // Phases does this Mac's work in each part of a run. Each is called at most once in a run, and must stop
-// soon after ctx ends. An error fails the run.
+// soon after ctx ends. An error fails the run, except a *NeedsYou from Check, which finishes it.
 type Phases interface {
 	Join(ctx context.Context, machine string, t Task) error  // the follower says who it is
 	Look(ctx context.Context, machine string, t Task) error  // sends this Mac's plan
@@ -226,6 +226,12 @@ func (d *Driver) finish(ctx context.Context, run, state string, err error) {
 	if err != nil && d.stopped(run) {
 		d.Log("offload setup: %s was stopped on this Mac", state)
 		d.report(ctx, run, "failed", stoppedHere)
+		return
+	}
+	var needs *NeedsYou
+	if state == "checking" && errors.As(err, &needs) {
+		d.Log("offload setup: checked, and %v", needs)
+		d.report(ctx, run, "checked", needs.What)
 		return
 	}
 	if err != nil {

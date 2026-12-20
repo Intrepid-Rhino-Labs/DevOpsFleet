@@ -762,3 +762,17 @@ func TestSettingUpWithoutAReviewNeedsALeaderThatKnowsIt(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestOnlyTheOwnersSeeWhatAFollowerNeeds(t *testing.T) {
+	st := offloadrules.Empty()
+	p := &offloadrules.Pair{ID: "p", Leader: "lead", Follower: "follow",
+		Run: &offloadrules.Run{ID: "r", Kind: "update", State: "ready", Needs: "xcode", Macs: map[string]*offloadrules.Mac{}}}
+	for _, c := range []struct {
+		rights pairRights
+		want   string
+	}{{pairRights{leads: true}, "xcode"}, {pairRights{follows: true}, "xcode"}, {pairRights{admin: true}, ""}} {
+		if got := offloadView(st, p, c.rights)["run"].(map[string]any)["needs"]; got != c.want {
+			t.Errorf("%+v sees %q, want %q", c.rights, got, c.want)
+		}
+	}
+}

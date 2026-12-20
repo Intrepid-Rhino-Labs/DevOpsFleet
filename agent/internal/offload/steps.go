@@ -554,7 +554,10 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 		args = append(append([]string{}, args...), "--on", d.t.Follower)
 		out, errOut, code := d.r.Checks.Exec(ctx, filepath.Join(home, ".local", "bin", "offload"), args...)
 		if code != 0 {
-			return "", fmt.Errorf("it failed (%d): %s", code, tail(errOut+out))
+			// Waiting for a person isn't a failure. The checks at the end ask again, and report what's left.
+			if _, ok := needsYou(out, code, d.t.Follower); !ok || args[0] != "setup" {
+				return "", fmt.Errorf("it failed (%d): %s", code, tail(errOut+out))
+			}
 		}
 		return tail(out), nil
 	}

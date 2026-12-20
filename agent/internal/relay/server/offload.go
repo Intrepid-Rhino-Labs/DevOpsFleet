@@ -445,9 +445,9 @@ func offloadReply(w http.ResponseWriter, out any, err error) {
 // what its Macs say.
 func offloadView(st *offloadrules.State, p *offloadrules.Pair, rights pairRights) map[string]any {
 	run := p.Run
-	macs, why := map[string]any{}, run.Why
+	macs, why, needs := map[string]any{}, run.Why, run.Needs
 	if !rights.any() {
-		why = ""
+		why, needs = "", ""
 	}
 	for id, m := range run.Macs {
 		if !rights.any() {
@@ -491,8 +491,8 @@ func offloadView(st *offloadrules.State, p *offloadrules.Pair, rights pairRights
 		"can": rights.can(), "allowed": rights.allowed,
 		"run": map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "started": run.Started, "ended": run.Ended,
 			"why": why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto, "primary": run.Primary,
-			"review": run.Review,
-			"macs":   macs, "requests": requests}}
+			"review": run.Review, "needs": needs,
+			"macs": macs, "requests": requests}}
 }
 
 func (s *Server) offloadList(w http.ResponseWriter, r *http.Request) {

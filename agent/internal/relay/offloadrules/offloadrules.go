@@ -349,6 +349,9 @@ type Run struct {
 	Auto     bool                `json:"auto,omitempty"` // an update the relay started and approves itself
 	// Primary: this update only makes the pair's leader the follower's primary one, once it's ready.
 	Primary bool `json:"primary,omitempty"`
+	// Needs is what only a person at the follower can do, as the leader's checks found it: the names on one
+	// line, then what to do for each. The run is still ready.
+	Needs string `json:"needs,omitempty"`
 }
 
 // RequestIDs is the run's requests in the order they were sent.
@@ -1567,6 +1570,9 @@ func (st *Setup) Report(machine string, runID, boot, what, text any) string {
 		}
 		if mac.Done == nil || *mac.Done != w {
 			mac.Done = &w
+			if w == "checked" && mac.Role == "leader" {
+				run.Needs = t
+			}
 			st.log(w, p, "machine", machine)
 			st.advance(p)
 		}
