@@ -28,7 +28,8 @@ Followers are there so that more can happen at once. When work has independent p
 Run this right before each command you might offload. For work that isn't heavy, use `offload check --there`, and run it
 here if no follower would take it. Add `--needs` for tools it uses: `node`, `go`, `uv`, `python`, `java`,
 `xcodegen`, `xcode`, `ios`, `ui`, `jq` or `docker`. For iOS builds, simulator builds included, use `ios`: `xcode`
-alone doesn't cover them. For tests that drive the screen (XCUITest), add `ui`. Followers can have different Xcode
+alone doesn't cover them. For tests that drive the screen (XCUITest), always add `ui`:
+without it, their clicks count as the Mac's owner using it, and can block other jobs. Followers can have different Xcode
 versions: `check` shows each one's, and `xcode-27` takes only that major version. Say which Xcode a result came from.
 
 ```
