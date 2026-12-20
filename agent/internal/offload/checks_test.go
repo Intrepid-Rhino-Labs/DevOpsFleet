@@ -133,6 +133,7 @@ type fakeMac struct {
 	keygen                                        string
 	unknownCode, outsideCode, portCode, relayCode int
 	relayEcho, jobPasses, setupFails              bool
+	setupSays                                     string   // what `offload setup` prints as it exits 1
 	refusals                                      []string // why the next test jobs are turned down, in order
 }
 
@@ -160,6 +161,9 @@ func (f *fakeMac) exec(ctx context.Context, name string, args ...string) (string
 		}
 		return string(data) + "offload: job=x state=passed exit=0\n", "", 0
 	case strings.HasSuffix(name, "/bin/offload"):
+		if f.setupSays != "" && args[0] == "setup" {
+			return f.setupSays, "", 1
+		}
 		if f.setupFails && args[0] == "setup" {
 			return "", "", 1
 		}

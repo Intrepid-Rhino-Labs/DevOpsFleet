@@ -587,6 +587,22 @@ func TestPhasesCannotBeSkippedOrFinishedWithARequestWaiting(t *testing.T) {
 	})
 }
 
+func TestAFollowerThatNeedsSomeoneIsReadyAndSaysWhatFor(t *testing.T) {
+	f := newFx(t)
+	pid := f.toSettingUp()
+	f.openAccess(pid)
+	f.report(pid, "lead", "set-up", "ignored")
+	f.report(pid, "follow", "set-up", "")
+	needs := "xcode, claude token\nxcode: install Xcode from the App Store there, then: setup --here\n" +
+		"claude token: on your Mac, in a terminal: claude setup-token, then offload token --on follow\n" +
+		`on that mac: /usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here --ios`
+	f.report(pid, "follow", "checked", "only the leader's checks say")
+	eq(t, f.runOf(pid).Needs, "")
+	f.report(pid, "lead", "checked", needs)
+	eq(t, f.runOf(pid).State, "ready")
+	eq(t, f.runOf(pid).Needs, needs)
+}
+
 func TestAnAgentRestartFailsTheRunAndNothingIsRepeated(t *testing.T) {
 	f := newFx(t)
 	pid := f.toSettingUp()

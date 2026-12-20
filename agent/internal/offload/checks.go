@@ -177,7 +177,7 @@ type offloadConfig struct {
 }
 
 // Leader checks the files setup made here, then the real connection: what the key can and can't reach,
-// offload's own checks, and a test job.
+// offload's own checks, and a test job. It's a *NeedsYou if they all passed but the follower needs a person.
 func (c *Checks) Leader(ctx context.Context, t Task) error {
 	var p problems
 	switch {
@@ -211,12 +211,22 @@ func (c *Checks) Leader(ctx context.Context, t Task) error {
 	}
 	c.reach(ctx, key, known, t, &p)
 	// Only this pair's follower: the leader's other followers may be offline, or busy, and aren't this pair's.
+	var needs *NeedsYou
 	for _, args := range [][]string{{"setup", "--check", "--on", t.Follower}, {"sync-instructions", "--check", "--on", t.Follower}} {
-		if _, _, code := c.Exec(ctx, offload, args...); code != 0 {
-			p.add("offload %s failed", strings.Join(args[:2], " "))
+		out, _, code := c.Exec(ctx, offload, args...)
+		if code == 0 {
+			continue
 		}
+		if what, ok := needsYou(out, code, t.Follower); ok && args[0] == "setup" {
+			needs = &NeedsYou{what}
+			continue
+		}
+		p.add("offload %s failed", strings.Join(args[:2], " "))
 	}
 	c.testJob(ctx, offload, t, &p)
+	if len(p) == 0 && needs != nil {
+		return needs
+	}
 	return p.err()
 }
 

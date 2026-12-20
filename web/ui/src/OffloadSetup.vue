@@ -72,6 +72,11 @@ const stateText = computed(() => {
 // The last port the leader asked for that wasn't opened, and why.
 const askFailed = computed(() => (asking.value && ['failed', 'cancelled'].includes(run.value.state)
   ? `Port ${run.value.asked} that ${name(props.pair.leader)} asked for wasn't opened: ${visible(run.value.why || run.value.state)}` : ''));
+// What only a person at the follower can do, as the last run's checks found it: the names, then what to do for each.
+const needs = computed(() => {
+  const [names, ...rows] = (run.value.state === 'ready' && !props.pair.removed && run.value.needs || '').split('\n');
+  return { names: visible(names), rows: rows.map(visible) };
+});
 const macs = computed(() => Object.entries(run.value.macs).sort(([, a], [, b]) => (a.role === 'leader' ? -1 : b.role === 'leader' ? 1 : 0)));
 const waiting = computed(() => run.value.requests.filter(r => r.status === 'pending' && r.text != null));
 const busy = ref(false);
@@ -206,6 +211,9 @@ const portsChanging = computed(() => updating.value && run.value.forwards
     </p>
     <template v-if="isSettled">
       <p v-if="askFailed" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="ask-failed">{{ askFailed }}</p>
+      <p v-if="needs.names" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="needs-you">
+        {{ name(pair.follower) }} needs someone for: {{ needs.names }}. Jobs that don't use that still run.
+      </p>
       <p v-if="other && pair.connected" class="m-0 mt-1 text-xs text-(--color-muted)" data-test="other-offload">
         {{ other }} runs an offload that isn't Fleet's copy, so Fleet leaves it alone.
       </p>
@@ -216,6 +224,15 @@ const portsChanging = computed(() => updating.value && run.value.forwards
           <template v-if="standing.rank">
             <dt class="text-(--color-muted)">Claude instructions</dt>
             <dd class="m-0">{{ pair.shared ? 'In a folder of their own on the follower' : "In the follower's ~/.claude" }}</dd>
+          </template>
+          <template v-if="needs.rows.length">
+            <dt class="text-(--color-muted)">Needs someone</dt>
+            <dd class="m-0" data-test="needs-rows">
+              <ul class="m-0 list-none space-y-1 p-0 text-xs leading-5 wrap-anywhere">
+                <li v-for="(row, i) in needs.rows" :key="i">{{ row }}</li>
+              </ul>
+              <p class="m-0 mt-1 text-xs text-(--color-muted)">Found {{ day(run.ended) }}. The next offload update checks again.</p>
+            </dd>
           </template>
           <dt class="text-(--color-muted)">Docker</dt><dd class="m-0">{{ pair.docker ? 'Jobs may use it' : 'Not used' }}</dd>
           <dt class="text-(--color-muted)">Relay access</dt><dd class="m-0">{{ pair.connected && pair.allowed !== false ? "Open, to the follower's SSH port only" : 'Closed' }}</dd>
