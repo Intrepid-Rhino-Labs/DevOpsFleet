@@ -88,17 +88,21 @@ const summary = computed(() => {
         <span class="grid size-6.5 place-items-center rounded-md bg-(--color-accent) text-xs font-extrabold text-(--color-accent-ink)">&gt;_</span>
         fleet
       </a>
-      <span v-if="me && oldRelay" class="flex items-center gap-2.5 text-sm text-(--color-muted)" data-test="me">
-        <img v-if="me.github_login" :src="`https://github.com/${encodeURIComponent(me.github_login)}.png?size=64`" alt=""
-             class="size-6.5 rounded-full border border-(--color-border-strong)">
-        <span>{{ visible(me.name) }}</span>
-      </span>
-      <a v-else-if="me" href="/people" class="flex items-center gap-2.5 text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="me">
-        <img v-if="me.github_login" :src="`https://github.com/${encodeURIComponent(me.github_login)}.png?size=64`" alt=""
-             class="size-6.5 rounded-full border border-(--color-border-strong)">
-        <span>{{ visible(me.name) }}</span>
-        <span class="text-xs text-(--color-faint)">{{ isAdmin ? 'People' : 'Account' }}</span>
-      </a>
+      <nav class="flex items-center gap-4" aria-label="Fleet">
+        <!-- The same page as Add a Mac, by the name people look for: it shows the command to run. -->
+        <a v-if="mayAdd" href="/join" target="_blank" rel="noopener" class="text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="install">Install Fleet</a>
+        <span v-if="me && oldRelay" class="flex items-center gap-2.5 text-sm text-(--color-muted)" data-test="me">
+          <img v-if="me.github_login" :src="`https://github.com/${encodeURIComponent(me.github_login)}.png?size=64`" alt=""
+               class="size-6.5 rounded-full border border-(--color-border-strong)">
+          <span>{{ visible(me.name) }}</span>
+        </span>
+        <a v-else-if="me" href="/people" class="flex items-center gap-2.5 text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="me">
+          <img v-if="me.github_login" :src="`https://github.com/${encodeURIComponent(me.github_login)}.png?size=64`" alt=""
+               class="size-6.5 rounded-full border border-(--color-border-strong)">
+          <span>{{ visible(me.name) }}</span>
+          <span class="text-xs text-(--color-faint)">{{ isAdmin ? 'People' : 'Account' }}</span>
+        </a>
+      </nav>
     </header>
 
     <main class="mx-auto max-w-[1440px] px-4 pt-4 pb-16 sm:px-7">

@@ -38,6 +38,18 @@ afterEach(() => {
 });
 
 describe('People', () => {
+  it('links to the install command for whoever may add Macs', async () => {
+    for (const [role, shown] of [['owner', true], ['contributor', true], ['member', false]]) {
+      me = { id: 'x', name: 'X', role, passkeys: 1 };
+      const w = mount(People);
+      await flushPromises();
+      const a = w.find('[data-test="install"]');
+      expect(a.exists()).toBe(shown);
+      if (shown) expect(a.attributes('href')).toBe('/join');
+      w.unmount();
+    }
+  });
+
   it('lets the owner invite, change roles and remove anyone but themself', async () => {
     const w = mount(People);
     await flushPromises();
