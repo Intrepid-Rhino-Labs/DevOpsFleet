@@ -356,6 +356,7 @@ func offloadSetup(dir string, cfg *config.Config, agentPath string, inSetup *ato
 	if err != nil {
 		return nil, err
 	}
+	client.Limits = &offload.Limits{Home: home, Log: log.Printf}
 	if err := offload.SaveStatus(dir, offload.SetupStatus{}); err != nil {
 		return nil, err
 	}

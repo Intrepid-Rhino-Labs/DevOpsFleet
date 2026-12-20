@@ -1,11 +1,16 @@
 package offload
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -131,3 +136,41 @@ func goReadyPair(t *testing.T, reg []*machines.Machine, key string) (*offloadrul
 	}
 	return state, pair.ID
 }
+
+func TestTheOwnersLimitsReachTheMac(t *testing.T) {
+	h := startGoRelay(t, pairKey)
+	follow := home(t)
+	client, err := newClient(h.URL, h.Keys["follow"], &http.Client{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client.Limits = &Limits{Home: follow, Log: t.Logf}
+	var view struct {
+		Received bool
+		Others   machines.JobLimits
+	}
+	h.admin(t, "PUT", "/api/machines/follow/limits", map[string]any{"others": map[string]any{"away_min": 15}}, &view)
+	if view.Received || view.Others.AwayMin != 15 {
+		t.Fatalf("saved %+v", view)
+	}
+	for range 2 { // the first call is given them, and the second says it has them
+		if _, _, err := client.Task(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.admin(t, "GET", "/api/machines/follow/limits", nil, &view)
+	if !view.Received {
+		t.Fatalf("the relay doesn't know they arrived: %+v", view)
+	}
+	var kept struct {
+		Others  map[string]any
+		Leaders []string
+	}
+	data, _ := os.ReadFile(filepath.Join(follow, "offload", "limits.json"))
+	if json.Unmarshal(data, &kept) != nil || kept.Others["away_min"] != 15.0 || !slices.Contains(kept.Leaders, "lead") {
+		t.Fatalf("the Mac kept %s", data)
+	}
+}
+
+// sentLimits is one set of limits as the relay sends it.
+func sentLimits() any { return machines.JobLimits{} }

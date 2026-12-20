@@ -416,6 +416,13 @@ func (c *Checks) testJob(ctx context.Context, offload string, t Task, p *problem
 	if limit == 0 {
 		limit = 3 * time.Minute
 	}
+	args := []string{"run", "--cwd", dir}
+	if Heeds(c.Home) {
+		// The limits the follower's owner set don't stop this one job, so a link can be set up or updated while they're
+		// at that Mac. Offload holds it to 2 minutes for that.
+		args, limit = append(args, "--fleet-check"), min(limit, 2*time.Minute)
+	}
+	args = append(args, "--timeout", fmt.Sprintf("%ds", int(limit.Seconds())), "--on", t.Follower, "--", "cat", "check.txt")
 	wait, poll := c.BusyWait, c.BusyPoll
 	if wait == 0 {
 		wait, poll = 20*time.Minute, 10*time.Second
@@ -423,8 +430,7 @@ func (c *Checks) testJob(ctx context.Context, offload string, t Task, p *problem
 	var out, errOut string
 	var code int
 	for began := time.Now(); ; {
-		out, errOut, code = c.Exec(ctx, offload, "run", "--cwd", dir, "--timeout", fmt.Sprintf("%ds", int(limit.Seconds())),
-			"--on", t.Follower, "--", "cat", "check.txt")
+		out, errOut, code = c.Exec(ctx, offload, args...)
 		// Being busy says nothing about the setup: other jobs run on a follower during an update, and they end.
 		if !busyRefusal(errOut+"\n"+out) || time.Since(began) >= wait {
 			break
