@@ -12,6 +12,9 @@ const auth = {
   listPeople: vi.fn(async () => people),
   listKeys: vi.fn(async () => [{ id: 'k1', name: 'laptop', key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIfoo' }]),
   invite: vi.fn(async role => ({ link: '/invite#tok', role })),
+  listInvites: vi.fn(async () => []),
+  setInviteRole: vi.fn(async () => ({})),
+  cancelInvite: vi.fn(async () => {}),
   setRole: vi.fn(async () => ({})),
   removePerson: vi.fn(async () => {}),
   addKey: vi.fn(async () => ({})),
@@ -51,6 +54,35 @@ describe('People', () => {
     await flushPromises();
     expect(auth.invite).toHaveBeenCalledWith('admin');
     expect(w.get('[data-test="invite-link"]').text()).toBe(`${window.location.origin}/invite#tok`);
+  });
+
+  it('lists unused invites, and lets an admin change the role of one or delete it', async () => {
+    const none = mount(People);
+    await flushPromises();
+    expect(none.text()).not.toContain('Unused invites');
+    let unused = [{ id: 'i1', role: 'admin', by: 'Owner', expires: 1798330617 }];
+    auth.listInvites.mockImplementation(async () => unused);
+    me = people[1];
+    const w = mount(People);
+    await flushPromises();
+    expect(w.get('[data-test="unused-invite"]').text()).toContain('Made by Owner');
+    expect(w.get('[data-test="unused-role"]').element.value).toBe('admin');
+    unused = [{ ...unused[0], role: 'contributor' }];
+    await w.get('[data-test="unused-role"]').setValue('contributor');
+    await flushPromises();
+    expect(auth.setInviteRole).toHaveBeenCalledWith('i1', 'contributor');
+    expect(w.get('[data-test="unused-role"]').element.value).toBe('contributor');
+    await w.get('[data-test="unused-invite"] .btn-danger').trigger('click');
+    expect(auth.cancelInvite).not.toHaveBeenCalled();
+    // Someone used it meanwhile: the page says so, and no longer lists it.
+    auth.cancelInvite.mockRejectedValueOnce(new Error('this invite has been used or deleted, or has expired'));
+    unused = [];
+    await w.get('[data-test="confirm-yes"]').trigger('click');
+    await flushPromises();
+    expect(auth.cancelInvite).toHaveBeenCalledWith('i1');
+    expect(w.get('[data-test="error"]').text()).toContain('has been used');
+    expect(w.find('[data-test="unused-invite"]').exists()).toBe(false);
+    auth.listInvites.mockImplementation(async () => []);
   });
 
   it('lets an admin remove members and contributors, and not change roles', async () => {

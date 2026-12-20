@@ -233,6 +233,19 @@ func TestInvitesAndPeopleAPI(t *testing.T) {
 	}
 	mb := h.browser()
 	tok := strings.TrimPrefix(inv["link"].(string), "/invite#")
+	_, extra := h.call(ob, "POST", "/api/people/invites", map[string]string{"role": "admin"})
+	_, got := h.call(ob, "GET", "/api/people/invites", nil)
+	invites := got["list"].([]any)
+	if len(invites) != 2 || strings.Contains(fmt.Sprint(invites), strings.TrimPrefix(extra["link"].(string), "/invite#")) {
+		t.Fatalf("invites = %v", invites)
+	}
+	path := "/api/people/invites/" + invites[1].(map[string]any)["id"].(string)
+	if c, r := h.call(ob, "PATCH", path, map[string]string{"role": "member"}); c != 200 || r["role"] != Member {
+		t.Fatalf("change an invite = %d %v", c, r)
+	}
+	if c, _ := h.call(ob, "DELETE", path, nil); c != 204 {
+		t.Fatalf("cancel an invite = %d", c)
+	}
 	if c, r := h.call(mb, "POST", "/api/auth/invite", map[string]string{"token": tok, "name": "Max"}); c != 200 || r["role"] != Member {
 		t.Fatalf("accept = %d %v", c, r)
 	}

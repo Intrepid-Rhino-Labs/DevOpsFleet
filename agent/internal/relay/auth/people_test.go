@@ -2,6 +2,7 @@ package auth
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -163,6 +164,52 @@ func TestAContributorAddsMacsAndNothingMore(t *testing.T) {
 	}
 	if err := s.Remove(cy.ID, admin); err != nil {
 		t.Fatal("an admin can't remove a contributor:", err)
+	}
+}
+
+func TestAnUnusedInviteCanBeChangedOrCancelled(t *testing.T) {
+	s, now := newPeople(t)
+	owner := setupOwner(t, s)
+	tok, _ := s.Invite(Admin, owner)
+	other, _ := s.Invite(Member, owner)
+	list, err := s.Invites()
+	if err != nil || len(list) != 2 || list[0].Role != Admin || list[0].By != "Owner" || list[0].Expires != now.Add(InviteTTL).Unix() {
+		t.Fatalf("invites = %+v, %v", list, err)
+	}
+	id, second := list[0].ID, list[1].ID
+	if strings.Contains(tok, id) || id == second {
+		t.Fatalf("ids = %q, %q", id, second)
+	}
+	max := &Person{Role: Member}
+	if _, err := s.SetInviteRole(id, Member, max); status(err) != 403 {
+		t.Fatalf("a member changes an invite: %v", err)
+	}
+	if err := s.CancelInvite(id, max); status(err) != 403 {
+		t.Fatalf("a member cancels an invite: %v", err)
+	}
+	if _, err := s.SetInviteRole(id, Owner, owner); status(err) != 400 {
+		t.Fatalf("an invite for an owner: %v", err)
+	}
+	if v, err := s.SetInviteRole(id, Contributor, owner); err != nil || v.Role != Contributor || v.ID != id {
+		t.Fatalf("change = %+v, %v", v, err)
+	}
+	if err := s.CancelInvite(second, owner); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AcceptInvite(other, "Max"); status(err) != 404 {
+		t.Fatalf("a cancelled invite: %v", err)
+	}
+	// The link sent before the change still works, and gives the role it has now.
+	if p, err := s.AcceptInvite(tok, "Cy"); err != nil || p.Role != Contributor {
+		t.Fatalf("accept = %+v, %v", p, err)
+	}
+	if err := s.CancelInvite(id, owner); status(err) != 404 {
+		t.Fatalf("cancelling a used invite: %v", err)
+	}
+	s.Invite(Member, owner)
+	*now = now.Add(InviteTTL + time.Second)
+	if list, _ := s.Invites(); len(list) != 0 {
+		t.Fatalf("expired invites are listed: %+v", list)
 	}
 }
 
