@@ -482,9 +482,12 @@ class Agents(unittest.TestCase):
         self.assertEqual([n for n in os.listdir(self.root) if n.startswith(".token")], [])
         rows = lambda leader: w.token_row(self.root, leader)
         self.assertEqual((rows("m5")[0], rows(None)[0], rows("mini")), (True, True, (False, w.TOKEN_OWN)))
+        state = lambda leader: {r[0]: r[1] for r in w.system_rows(self.root, leader)}["claude token"]
+        self.assertEqual((state("m5"), state("mini")), ("ready", "optional"))
         self.assertEqual(w.save_token(None, "mini", self.root), {"token": "there was none"})
         self.assertEqual(w.save_token(None, "m5", self.root), {"token": "removed"})
         self.assertFalse(rows("m5")[0])
+        self.assertEqual(state("m5"), "needs you")
 
     def test_without_claude_installed_its_refused(self):
         os.remove(os.path.join(self.tool, ".offload-tool.json"))

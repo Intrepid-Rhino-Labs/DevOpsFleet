@@ -248,6 +248,10 @@ class Setup(unittest.TestCase):
                                             ["on that mac", "needs you", "python3 … setup --here"]])
         self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup mini needs-you xcode,claude-token"))
         self.assertIn("on that mac      needs you  python3 … setup --here", out)
+        # Fleet takes any exit but 0 as a failed setup or update, and only agents need a token.
+        code, out = self.run_setup(ready + [["claude token", "optional", "for agents from your Mac"]])
+        self.assertEqual((code, out.splitlines()[-1]), (0, "offload: setup mini ready"))
+        self.assertIn("claude token     optional   for agents from your Mac", out)
         code, out = self.run_setup(ready + [["java 21.0.13.1", "missing", "download failed"], ["xcode", "needs you", "x"]])
         self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup mini missing java-21.0.13.1"))
 

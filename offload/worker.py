@@ -721,6 +721,8 @@ def system_rows(root, leader=None):
     rows.append(row("ui", ui, "on-screen tests can start by themselves", why + (": setup --here --ui" if "password" in why else "")))
     signed, how = token_row(root, leader)
     rows.append(row("claude token", signed, "for offload agent", how))
+    if not signed and how == TOKEN_OWN:
+        rows[-1][1] = "optional"  # only agents need it, and "needs you" would fail another person's setup or update
     desktop = desktop_running()
     rows.append(row("docker (colima)", not desktop, "running" if docker_ready(root) else "starts with a Docker job",
                     "quit Docker Desktop there: Colima won't start beside it"))
