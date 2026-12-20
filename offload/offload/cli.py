@@ -545,6 +545,8 @@ def main(argv=None):
     p.add_argument("--forward", type=int, metavar="PORT",
                    help="let the job reach this Mac's 127.0.0.1:PORT at the same port on the follower, while it's "
                         "followed. The port must be in forwards in the config, and the link must allow it")
+    # Fleet's own test job in a link's setup and updates: its owner's limits don't stop it, and it must be short.
+    p.add_argument("--fleet-check", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("command_argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     p.set_defaults(run=cmd_run)
     p = sub.add_parser("agent", help="run Claude on the other Mac on a copy of this repo; brings back a report and a patch")

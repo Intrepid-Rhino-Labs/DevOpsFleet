@@ -1245,6 +1245,84 @@ def refusals(now, needs, limits, root=None):
     return why
 
 
+# ---- what this Mac's owner allows ----
+#
+# The owner sets limits on Fleet's dashboard: one set for jobs from their own Macs, one for other people's. Fleet's
+# agent here keeps them in LIMITS. Without the file there are none. One that can't be read refuses every job.
+
+LIMITS = "limits.json"  # in root
+OWNER_LIMITS = 1  # Fleet looks for this line to tell whether an offload checks them
+DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")  # as time.localtime counts them
+CHECK_SECONDS = 120  # the longest Fleet's own test job may take, which these limits don't stop
+
+
+def owner_limits(leader, root=None):
+    """The owner's limits for this leader's jobs, {} if there are none, or None if they can't be read. A leader that
+    isn't one of the owner's Macs, or doesn't say who it is, gets the ones for other people."""
+    try:
+        with open(os.path.join(root or ROOT, LIMITS), encoding="utf-8") as f:
+            kept = json.load(f)
+        limits = kept["mine" if leader in list(kept["leaders"]) else "others"]
+        return limits if isinstance(limits, dict) and isinstance(kept["leaders"], list) else None
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def idle_seconds(root):
+    """How long since this Mac's keyboard or mouse was last used, or None if that can't be read."""
+    ok, text = output(["/usr/sbin/ioreg", "-r", "-k", "HIDIdleTime", "-d", "1"], root, 15, keep=10**6)
+    m = re.search(r'"HIDIdleTime" = (\d+)', text) if ok else None
+    return int(m.group(1)) / 1e9 if m else None
+
+
+def in_hours(hours, at):
+    """Whether at (time.localtime's form) is in one of the owner's windows. One whose end is before its start runs
+    past midnight, and belongs to the day it starts. The same rules as agent/internal/offers/rules.go."""
+    minute = at.tm_hour * 60 + at.tm_min
+    today, yesterday = DAYS[at.tm_wday], DAYS[at.tm_wday - 1]
+    for h in hours:
+        start, end = (int(t[:2]) * 60 + int(t[3:]) for t in (h["from"], h["to"]))
+        if start < end:
+            if today in h["days"] and start <= minute < end:
+                return True
+        elif (today in h["days"] and minute >= start) or (yesterday in h["days"] and minute < end):
+            return True
+    return False
+
+
+def owner_refusals(now, limits, root=None, at=None):
+    """Why the owner's limits refuse a job now. It never says how long the owner has been away."""
+    if limits is None:
+        return ["the limits its owner set can't be read"]
+    why = []
+    try:
+        if limits.get("away_min"):
+            idle = idle_seconds(root or ROOT)
+            if idle is None:
+                why.append("it can't tell whether its owner is using it")
+            elif idle < limits["away_min"] * 60:
+                why.append("its owner is using it")
+        if limits.get("hours") and not in_hours(limits["hours"], at or time.localtime()):
+            why.append("it's outside the hours its owner set")
+        if limits.get("on_power") and now["power"] and now["power"] != "AC Power":
+            why.append("its owner allows jobs only on AC power")
+        if limits.get("cpu"):
+            busy = now.get("cpu_busy")
+            if busy is None:
+                why.append("its CPU use can't be read")
+            elif busy * 100 >= limits["cpu"]:
+                why.append("its CPU is %d%% busy, and its owner's limit is %d%%" % (round(busy * 100), limits["cpu"]))
+        if limits.get("memory") and now["memory_free"] is not None and 100 - now["memory_free"] >= limits["memory"]:
+            why.append("its memory is %d%% used, and its owner's limit is %d%%" % (100 - now["memory_free"], limits["memory"]))
+        if limits.get("one_job") and 1 <= now["jobs"] < SLOTS:
+            why.append("it's already running a job, and its owner allows one at a time")
+    except (KeyError, TypeError, ValueError, IndexError):
+        return ["the limits its owner set can't be read"]
+    return why
+
+
 def java_home(root):
     """Java 21's home: the pinned one if setup installed it, or else the Mac's own. None if there's neither."""
     pinned = sorted(glob.glob(os.path.join(glob.escape(os.path.join(root, "tools")), "java-21.*", ".offload-tool.json")))
@@ -1316,10 +1394,11 @@ def lock_busy(path):
     return False
 
 
-def take_slot(root):
+def take_slot(root, slots=None):
     """(a free slot's number, its lock)"""
-    why = "it's already running %d jobs" % SLOTS
-    for n in range(SLOTS):
+    slots = slots or SLOTS
+    why = "it's already running %d job%s" % (slots, "" if slots == 1 else "s")
+    for n in range(slots):
         f = open(slot_path(root, n), "a")
         try:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1556,7 +1635,12 @@ def start(req, root=None):
             agent = req.get("agent")
             if agent is not None:
                 check_agent(req, root)
-            why = refusals(readings(root), req["needs"], req["limits"], root)
+            # Fleet's own test job, in a link's setup or update, only has to show that the link works.
+            checking = req.get("fleet_check") is True
+            if checking and (agent is not None or not req["timeout"] <= CHECK_SECONDS):
+                raise Refused("a check can take at most %d seconds" % CHECK_SECONDS)
+            owner, now = {} if checking else owner_limits(req.get("leader"), root), readings(root)
+            why = refusals(now, req["needs"], req["limits"], root) + owner_refusals(now, owner, root)
             if why:
                 raise Refused("; ".join(why))
             if "docker" in req["needs"]:
@@ -1584,7 +1668,7 @@ def start(req, root=None):
                 if in_use(forward):
                     raise Refused("something here already listens on port %d, so the leader's can't be shared"
                                   % forward)
-            slot, lock = take_slot(root)
+            slot, lock = take_slot(root, 1 if owner.get("one_job") else None)  # so two can't start at once
             held.append(lock)
             work, src, lock = open_workspace(req["key"], req["rel"], root)
             held.append(lock)
@@ -1617,7 +1701,8 @@ def start(req, root=None):
             return {"job": status(req["job"], root)}
         pid = os.fork()
         if pid == 0:
-            detach(d, lambda: supervise(d, req, src, cwd, env, root, begun + req["timeout"], slot))
+            low = bool(owner.get("cpu"))
+            detach(d, lambda: supervise(d, req, src, cwd, env, root, begun + req["timeout"], slot, low))
         os.waitpid(pid, 0)  # the first of the supervisor's two forks, which exits at once
     finally:
         for f in held:
@@ -1690,7 +1775,7 @@ def job_env(d, node, root, docker_job=False):
     return result
 
 
-def hold(d, argv, cwd, env, life, report):
+def hold(d, argv, cwd, env, life, report, low=False):
     """The holder, in a session and group of its own. Starts nothing until the supervisor says go. After that, it can
     only end by killing its whole group, itself included."""
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
@@ -1698,13 +1783,13 @@ def hold(d, argv, cwd, env, life, report):
     if os.read(life, 1) != b"g" or os.getpgrp() != os.getpid():
         return
     try:
-        run_command(d, argv, cwd, env, life, report)
+        run_command(d, argv, cwd, env, life, report, low)
     finally:
         os.killpg(0, signal.SIGKILL)
 
 
-def run_command(d, argv, cwd, env, life, report):
-    """Starts the command and reports how it ended. Returns only when the supervisor is gone. It never waits for the
+def run_command(d, argv, cwd, env, life, report, low=False):
+    """Starts the command, at a lower priority still with low, and reports how it ended. Returns only when the supervisor is gone. It never waits for the
     launch by itself, so it notices that even if the launch is stuck."""
     failed_r, failed_w = os.pipe()  # closes when the command launches
     try:
@@ -1733,6 +1818,8 @@ def run_command(d, argv, cwd, env, life, report):
             if soft < want:
                 resource.setrlimit(resource.RLIMIT_NOFILE, (want, hard))
             default_signals()
+            if low:
+                os.nice(10)
             os.execve("/usr/sbin/taskpolicy", ["/usr/sbin/taskpolicy", "-c", "utility"] + argv, env)
         except BaseException as e:
             os.write(failed_w, str(e).encode("utf-8", "replace")[:300])
@@ -1869,7 +1956,7 @@ def keep_locked(d, why):
         time.sleep(3600)
 
 
-def supervise(d, req, src, cwd, env, root, deadline, slot):
+def supervise(d, req, src, cwd, env, root, deadline, slot, low=False):
     signal.signal(signal.SIGCHLD, signal.SIG_DFL)
     set_phase(d, "starting its command")
     docker_job, boot = "docker" in req["needs"], boot_id()
@@ -1888,7 +1975,7 @@ def supervise(d, req, src, cwd, env, root, deadline, slot):
             os.setsid()
             os.close(life_w)
             os.close(report_r)
-            hold(d, req["argv"], cwd, env, life_r, report_w)
+            hold(d, req["argv"], cwd, env, life_r, report_w, low)
         finally:
             os._exit(1)
     os.close(life_r)
@@ -2848,7 +2935,10 @@ def main(argv, stdin, stdout):
             return fetch(req["job"], stdout)
         elif command == "machine":
             now = readings()
-            reply = {"readings": dict(now, has=has(req["needs"])), "refusals": refusals(now, req["needs"], req["limits"])}
+            why = refusals(now, req["needs"], req["limits"])
+            if req.get("fleet_check") is not True:
+                why += owner_refusals(now, owner_limits(req.get("leader")))
+            reply = {"readings": dict(now, has=has(req["needs"])), "refusals": why}
         elif command == "docker":
             reply = {"docker": control_docker(req["action"])}
         elif command == "setup":

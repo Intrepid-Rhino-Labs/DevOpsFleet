@@ -395,7 +395,8 @@ def run(args, config, snap, found, sync):
         node = pick_node(snap, sub, args.node)
         for path, why in snap.omitted:
             print("left out: %s (%s)" % (path, why), file=sys.stderr, flush=True)
-        check = remote.call(machine, "machine", {"needs": args.needs, "limits": config["remote"]})
+        fleet = {"fleet_check": True} if getattr(args, "fleet_check", False) else {}
+        check = remote.call(machine, "machine", dict(fleet, needs=args.needs, limits=config["remote"]))
         if check["refusals"]:
             return refuse("; ".join(check["refusals"]))
         result, _, above = sync(machine, snap, found, False, args.clean)
@@ -411,6 +412,7 @@ def run(args, config, snap, found, sync):
            "info": {"head": snap.head, "digest": snap.digest(), "omitted": snap.omitted, "skipped": snap.skipped,
                     "instructions": {"~/.claude": sorted(found.user), "parents": sorted(found.parents),
                                      "repo": sorted(found.repo)}}}
+    req.update(fleet)
     agent = getattr(args, "agent", None)
     if agent is not None:
         req["agent"] = agent
