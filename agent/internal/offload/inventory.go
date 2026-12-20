@@ -60,6 +60,13 @@ var probes = []probe{
 	{"docker", []string{"/usr/local/bin/docker", "/opt/homebrew/bin/docker"}, []string{"--version"}},
 }
 
+// agents are other coding agents people use. Setup doesn't need or start them, so one that isn't there isn't missing.
+// agy isn't run even for its version: it opens an app, and what it does with --version hasn't been checked.
+var agents = []probe{
+	{"codex", []string{"/opt/homebrew/bin/codex", "/usr/local/bin/codex", "~/.local/bin/codex"}, []string{"--version"}},
+	{"agy", []string{"/opt/homebrew/bin/agy", "/usr/local/bin/agy", "~/.local/bin/agy", "~/.antigravity/antigravity/bin/agy"}, nil},
+}
+
 // marks are the files that say what a project needs.
 var marks = []string{"package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", ".nvmrc", "go.mod", "pyproject.toml",
 	"uv.lock", "requirements.txt", "build.gradle", "build.gradle.kts", "pom.xml", "Package.swift", "Cargo.toml",
@@ -163,6 +170,11 @@ func Take(ctx context.Context, home string, folders []string) Inventory {
 			inv.Tools[p.name] = v
 		} else {
 			inv.MissingTools = append(inv.MissingTools, p.name)
+		}
+	}
+	for _, p := range agents {
+		if v := find(ctx, home, p); v != "" {
+			inv.Tools[p.name] = v
 		}
 	}
 	if v := nvmNodes(home); v != "" {

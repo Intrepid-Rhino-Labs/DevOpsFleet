@@ -216,7 +216,16 @@ func TestInventoryHoldsOnlyTheListedFacts(t *testing.T) {
 			t.Errorf("it holds %q", s)
 		}
 	}
-	if inv.Chip == "" || inv.CPUs == 0 || len(inv.Tools)+len(inv.MissingTools) != len(probes)+1 {
+	others := 0
+	for _, p := range agents {
+		if inv.Tools[p.name] != "" {
+			others++
+		}
+		if slices.Contains(inv.MissingTools, p.name) {
+			t.Fatal(p.name, "is called missing, but setup doesn't need it")
+		}
+	}
+	if inv.Chip == "" || inv.CPUs == 0 || len(inv.Tools)+len(inv.MissingTools) != len(probes)+1+others {
 		t.Errorf("%s", raw)
 	}
 	t.Logf("%s", raw)
@@ -240,5 +249,29 @@ func TestNodeFromNvmIsFound(t *testing.T) {
 	}
 	if inv := Take(context.Background(), h, nil); !strings.Contains(inv.Tools["node"], "v22.23.3") || slices.Contains(inv.MissingTools, "node") {
 		t.Fatal(inv.Tools, inv.MissingTools)
+	}
+}
+
+func TestOtherAgentsAreFoundInTheHomeFolderAndAgyIsntRun(t *testing.T) {
+	f := newFixture(t)
+	ran := filepath.Join(f.home, "ran")
+	for _, p := range agents {
+		path := filepath.Join(f.home, ".local/bin", p.name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\ntouch "+ran+"-"+p.name+"\necho "+p.name+" 1.2.3 and more\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		own := probe{p.name, []string{"~/.local/bin/" + p.name}, p.args}
+		if got, want := find(context.Background(), f.home, own), map[string]string{"codex": "1.2.3", "agy": "installed"}[p.name]; got != want {
+			t.Fatal(p.name, got)
+		}
+		if !slices.Contains(p.paths, own.paths[0]) {
+			t.Fatal(p.name, "isn't looked for in ~/.local/bin")
+		}
+	}
+	if _, err := os.Stat(ran + "-agy"); err == nil {
+		t.Fatal("agy was run")
 	}
 }
