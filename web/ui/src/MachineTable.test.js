@@ -224,7 +224,7 @@ describe('MachineTable', () => {
     const ms = [
       { ...mbp, id: 'mine', owner: { id: 'me', name: 'Me' }, mine: true, may: ['terminal', 'screen', 'offload'] },
       { ...mbp, id: 'seen', owner: ann, mine: false, may: ['screen'], screens: [{ ...mbp.screens[0], who: 'Ann', can_end: false }] },
-      { id: 'shut', label: 'Shut', online: true, owner: ann, mine: false, may: [], sessions: [], screens: null, system: null },
+      { id: 'shut', label: 'Shut', online: true, owner: ann, mine: false, may: [], sessions: [], screens: null, system: { cpu: 42, uptime: 7200 } },
       { id: 'lost', label: 'Lost', online: true, owner: null, mine: false, may: [], sessions: [], screens: null, system: null },
     ];
     const w = mount(MachineTable, { props: { machines: ms }, global: { provide: { isAdmin: ref(false) } } });
@@ -236,6 +236,7 @@ describe('MachineTable', () => {
     expect(row('seen').get('[data-test="open-terminal"]').attributes('href')).toBeUndefined();
     expect(row('shut').get('[data-test="open-terminal"]').attributes('title')).toContain('Ask Ann, who owns it');
     expect(off('shut', 'toggle-sessions')).toBe(true);
+    expect(row('shut').text()).toContain('42%'); // how busy it is shows, though nothing else does
     expect(['mine', 'seen'].map(id => row(id).find('[data-test="machine-menu"]').exists())).toEqual([true, false]);
     await row('seen').get('[data-test="toggle-screens"]').trigger('click');
     expect(w.get('[data-test="screen-row"]').text()).toContain('Ann');
