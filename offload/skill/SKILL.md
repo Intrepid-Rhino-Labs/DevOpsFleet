@@ -87,6 +87,8 @@ only if they say this Mac has no record of it.
   or missing git history, say so.
 - `refused`: it didn't start, and the reason is printed. Run `offload check` again. Don't just run it here.
   A follower's load average alone doesn't refuse a job: its CPU has to be busy now as well.
+  "Its owner is using it", its hours, or "its owner's limit" are limits the follower's owner set on Fleet's dashboard.
+  They're normal: use another follower or follow plain `offload check`, and never try to get around them.
 - `timed-out` and `cancelled`: it was stopped, so it's not a pass.
 - `unknown`: **never a pass.** It may still be running. Use `offload status ID`, then `offload fetch ID --out <dir>`
   once it has ended. Don't start it again until you know the first one has ended.

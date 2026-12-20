@@ -174,25 +174,37 @@ func (r *Registry) AssignOwners(person func(name string) string) (given, left []
 func (r *Registry) own(id, by string, change func(e *owned) error) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	reg, err := r.load()
-	if err != nil {
+	if _, err := r.owns(id, by); err != nil {
 		return err
-	}
-	i := slices.IndexFunc(reg, func(m *Machine) bool { return m.ID == id && m.Status == "active" })
-	if i < 0 {
-		return fail(404, "unknown machine")
 	}
 	o, err := r.loadOwners()
 	if err != nil {
 		return err
 	}
-	if !o.Owns(by, reg[i]) {
-		return fail(403, "only this Mac's owner can do that")
-	}
 	if err := change(o.Macs[id]); err != nil {
 		return err
 	}
 	return r.saveOwners(o)
+}
+
+// owns is the active Mac id if by owns it, or why not. Under r.mu.
+func (r *Registry) owns(id, by string) (*Machine, error) {
+	reg, err := r.load()
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(reg, func(m *Machine) bool { return m.ID == id && m.Status == "active" })
+	if i < 0 {
+		return nil, fail(404, "unknown machine")
+	}
+	o, err := r.loadOwners()
+	if err != nil {
+		return nil, err
+	}
+	if !o.Owns(by, reg[i]) {
+		return nil, fail(403, "only this Mac's owner can do that")
+	}
+	return reg[i], nil
 }
 
 // SetAccess replaces who may do what with a Mac. exists says whether a person is in the fleet.
@@ -223,7 +235,7 @@ func (r *Registry) SetAccess(id, by string, a Access, exists func(id string) boo
 
 // Give hands a Mac to someone else. Nobody but its owner can. The new owner starts with nobody else allowed.
 func (r *Registry) Give(id, by, to string, exists func(id string) bool) error {
-	return r.own(id, by, func(e *owned) error {
+	err := r.own(id, by, func(e *owned) error {
 		if to == by {
 			return fail(400, "it's already yours")
 		}
@@ -233,6 +245,12 @@ func (r *Registry) Give(id, by, to string, exists func(id string) bool) error {
 		e.Owner, e.Access = to, Access{}
 		return nil
 	})
+	if err == nil {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.dropLimits(id)
+	}
+	return err
 }
 
 // RemovePerson runs remove, which takes person out of the fleet, unless they own Macs: nobody else could ever

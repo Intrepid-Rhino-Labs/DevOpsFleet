@@ -269,6 +269,12 @@ jobs down; its load is per thread, and counts only while its CPU is busy too (th
 75%), because a load average stays high for minutes after the work that raised it has ended. On battery it takes jobs only while its charge is at least `battery_min` percent
 (0 allows any charge, 101 never on battery). It also turns jobs down when two are already running.
 
+**The owner's limits.** A Mac's owner can set more limits on Fleet's dashboard, in the Mac's details, for jobs from their
+own Macs and for other people's. Fleet keeps them on that Mac in `~/offload/limits.json`, and `check` and `run` both
+follow them. They're checked only before a job starts. "Away" is the time since its keyboard or mouse was last used.
+With a CPU limit, jobs also run at `nice` 10, except what they do in Docker. If the file can't be read, every job is
+refused. Fleet's own test job, when it sets up or updates a link, skips these limits and can take at most 2 minutes.
+
 **Followers.** Fleet writes `followers` when it sets up a link: each follower's name, with its own key
 (`~/.ssh/fleet_offload_NAME_ed25519`), known-hosts file and machine list. A config from before, with one `machine` and
 `connection`, counts as one follower. `check` and `run` ask every follower at once and choose the one whose CPU is

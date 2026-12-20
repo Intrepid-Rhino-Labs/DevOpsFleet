@@ -293,6 +293,9 @@ func (p *Pair) forwards() []int {
 	return *p.Forwards
 }
 
+// Running says whether a run of this pair is going.
+func (p *Pair) Running() bool { return p.Run != nil && isActive(p.Run.State) }
+
 func (p *Pair) removed() bool { return p.Removed != nil && *p.Removed != 0 }
 
 type Host struct {

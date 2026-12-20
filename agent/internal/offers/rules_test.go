@@ -1,6 +1,8 @@
 package offers
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -83,6 +85,30 @@ func TestHoursOnListedWeekdaysOnly(t *testing.T) {
 		d, hm, _ := strings.Cut(when, " ")
 		if ok, _ := r.Check(idleOnAC(at(d, hm))); ok != want {
 			t.Errorf("%s: got %v, want %v", when, ok, want)
+		}
+	}
+}
+
+// The same cases as offload's worker, which checks the hours a Mac's owner sets on offload jobs by itself.
+func TestHoursAsOffloadReadsThem(t *testing.T) {
+	data, err := os.ReadFile("../../../offload/tests/hours.json")
+	if err != nil {
+		t.Skip("there's no offload folder beside this copy")
+	}
+	var sets []struct {
+		Hours []config.Hours
+		Cases map[string]bool
+	}
+	if err := json.Unmarshal(data, &sets); err != nil || len(sets) == 0 {
+		t.Fatal(err)
+	}
+	for _, set := range sets {
+		r := rules(t, config.Rules{Hours: set.Hours})
+		for when, want := range set.Cases {
+			d, hm, _ := strings.Cut(when, " ")
+			if ok, _ := r.Check(idleOnAC(at(d, hm))); ok != want {
+				t.Errorf("%v at %s: got %v, want %v", set.Hours, when, ok, want)
+			}
 		}
 	}
 }

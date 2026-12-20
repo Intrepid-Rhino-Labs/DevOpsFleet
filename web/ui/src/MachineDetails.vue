@@ -6,6 +6,7 @@ import { historyLine, jobLine, NO_PAIR, offloadRole } from './offloadJobs.js';
 import { jobLeader, leadersOf } from './offloadNotes.js';
 import { askWhom, manages, mayAny } from './rights.js';
 import MachineAccess from './MachineAccess.vue';
+import OffloadLimits from './OffloadLimits.vue';
 import { updateLine } from './updateLine.js';
 import { visible } from './visible.js';
 
@@ -147,6 +148,7 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
           </nav>
         </section>
         <MachineAccess v-if="machine.mine" :machine="machine" @changed="emit('changed')" />
+        <OffloadLimits v-if="machine.mine && machine.mode !== 'container'" :machine="machine" @changed="emit('changed')" />
       </div>
     </td>
   </tr>

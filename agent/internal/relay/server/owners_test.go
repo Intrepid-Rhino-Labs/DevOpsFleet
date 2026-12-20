@@ -63,6 +63,7 @@ var routeRules = map[string]string{
 	"GET /api/me": signedIn, "GET /api/me/keys": signedIn, "POST /api/me/keys": signedIn, "DELETE /api/me/keys/{id}": signedIn,
 	"GET /api/enrollments": signedIn, "POST /api/enrollments/{request}/{action}": adds,
 	"GET /api/machines": signedIn, "POST /api/machines/{id}/revoke": manages,
+	"GET /api/machines/{id}/limits": owns, "PUT /api/machines/{id}/limits": owns,
 	"GET /api/machines/{id}/access": owns, "PUT /api/machines/{id}/access": owns, "POST /api/machines/{id}/owner": owns,
 	"POST /api/machines/{id}/screens/{n}/end": owns, // and whoever shares it: tested apart
 	"POST /api/machines/{id}/update":          manages, "POST /api/machines/{id}/auto-update": manages,

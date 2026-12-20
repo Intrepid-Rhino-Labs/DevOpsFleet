@@ -56,6 +56,8 @@ type Task struct {
 type Client struct {
 	url, key, boot string
 	http           *http.Client
+	// Limits, when set, keeps the limits this Mac's owner set on its jobs, which come with each task call.
+	Limits *Limits
 }
 
 // NewClient makes a client for the relay's dashboard address, which must be https.
@@ -75,7 +77,7 @@ func newClient(dashboard, key string, base *http.Client) (*Client, error) {
 	h.Timeout = 90 * time.Second // the relay can take a minute to open access
 	// A redirect is the sign-in page or a mistake: never an answer, and never somewhere to send the key.
 	h.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &Client{strings.TrimRight(dashboard, "/") + "/api/agent/offload", key, hex.EncodeToString(boot[:]), &h}, nil
+	return &Client{url: strings.TrimRight(dashboard, "/") + "/api/agent/offload", key: key, boot: hex.EncodeToString(boot[:]), http: &h}, nil
 }
 
 const maxReply = 1 << 20
@@ -129,14 +131,22 @@ func (r *Refused) Error() string { return fmt.Sprintf("the relay refused (%d): %
 // Task is nil when there's nothing to do.
 func (c *Client) Task(ctx context.Context) (machine string, task *Task, err error) {
 	var out struct {
-		Machine string `json:"machine"`
-		Task    *Task  `json:"task"`
+		Machine string          `json:"machine"`
+		Task    *Task           `json:"task"`
+		Limits  json.RawMessage `json:"limits"`
 	}
-	if err := c.call(ctx, "task", nil, &out); err != nil {
+	var say map[string]any
+	if c.Limits != nil {
+		say = c.Limits.say()
+	}
+	if err := c.call(ctx, "task", say, &out); err != nil {
 		return "", nil, err
 	}
 	if out.Machine == "" || (out.Task != nil && out.Task.Run == "") {
 		return "", nil, errors.New("the relay's reply isn't valid")
+	}
+	if c.Limits != nil {
+		c.Limits.take(out.Limits)
 	}
 	return out.Machine, out.Task, nil
 }
