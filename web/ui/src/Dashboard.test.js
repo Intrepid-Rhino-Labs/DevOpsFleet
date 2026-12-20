@@ -22,6 +22,7 @@ describe('Dashboard', () => {
     const a = w.get('[data-test="add-mac"]');
     expect(a.attributes('href')).toBe('/join');
     expect(a.text()).toBe('Add a Mac');
+    expect(w.get('[data-test="install"]').attributes('href')).toBe('/join');
     w.unmount();
   });
 
@@ -30,6 +31,7 @@ describe('Dashboard', () => {
     const w = mount(Dashboard);
     await flushPromises();
     expect(w.find('[data-test="add-mac"]').exists()).toBe(false);
+    expect(w.find('[data-test="install"]').exists()).toBe(false);
     expect(w.get('[data-test="me"]').attributes('href')).toBe('/people');
     expect(w.get('[data-test="me"]').text()).toContain('Max');
     state.person = { id: 'c', name: 'Cy', role: 'contributor' };

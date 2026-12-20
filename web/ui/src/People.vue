@@ -6,6 +6,7 @@ import {
 } from './auth.js';
 import ConfirmButton from './ConfirmButton.vue';
 import { navigate } from './nav.js';
+import { addsMacs } from './rights.js';
 import { visible } from './visible.js';
 
 // The people page: your own sign-in methods and SSH keys, and for admins everyone in the fleet and invites.
@@ -147,7 +148,10 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
         <span class="grid size-6.5 place-items-center rounded-md bg-(--color-accent) text-xs font-extrabold text-(--color-accent-ink)">&gt;_</span>
         fleet
       </a>
-      <button type="button" class="btn" data-test="sign-out" @click="leave">Sign out</button>
+      <nav class="flex items-center gap-4" aria-label="Fleet">
+        <a v-if="addsMacs(me?.role)" href="/join" target="_blank" rel="noopener" class="text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="install">Install Fleet</a>
+        <button type="button" class="btn" data-test="sign-out" @click="leave">Sign out</button>
+      </nav>
     </header>
 
     <main v-if="me" class="mx-auto max-w-[960px] px-4 pt-4 pb-16 sm:px-7">
