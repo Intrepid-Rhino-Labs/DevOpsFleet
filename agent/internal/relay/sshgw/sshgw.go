@@ -28,7 +28,9 @@ type Grant struct {
 	// Who names the holder, such as "machine:studio". A new connection with the same Who takes over the
 	// routes of an older one: a Mac that reconnects after a network change doesn't wait for its old,
 	// dead connection to time out.
-	Who    string
+	Who string
+	// Person is whose login it is, for a person's own key.
+	Person string
 	Listen map[int]bool
 	Open   map[int]bool
 	// Tags names what a port is for now, such as the lease a slot port belongs to. A route held, or a
@@ -48,6 +50,9 @@ type Authorizer func(user string, key ssh.PublicKey) (*Grant, error)
 type Meta struct {
 	Kind string // "web" (the browser, through the relay), "native" (an SSH login's own forward), …
 	From string // the remote address it came from
+	// Person, when set, is whose stream this is, and Use what they use the Mac for. Gateway.Allowed is asked about
+	// them when the stream opens and at each Recheck.
+	Person, Use string
 }
 
 // Stream is one open connection to a port through the gateway.
@@ -56,6 +61,8 @@ type Stream struct {
 	Kind  string    `json:"kind"`
 	From  string    `json:"from"`
 	Since time.Time `json:"since"`
+	// Person is whose it is, or "".
+	Person string `json:"-"`
 }
 
 const (
@@ -68,7 +75,9 @@ const (
 type Gateway struct {
 	HostKey   ssh.Signer
 	Authorize Authorizer
-	Logf      func(format string, args ...any)
+	// Allowed says whether a stream with a Person may be open to port. nil refuses them all.
+	Allowed func(m Meta, port int) bool
+	Logf    func(format string, args ...any)
 
 	mu      sync.Mutex
 	conns   map[*conn]bool
@@ -93,6 +102,7 @@ type stream struct {
 	Stream
 	port  int
 	c     io.Closer
+	meta  Meta
 	owner *conn  // the login whose direct-tcpip this is, if any
 	tag   string // its owner's tag for the port when it was opened
 }
@@ -361,7 +371,10 @@ func (g *Gateway) channels(c *conn, chans <-chan ssh.NewChannel) {
 }
 
 func (g *Gateway) direct(c *conn, nc ssh.NewChannel, port int) {
-	remote, err := g.dial(port, Meta{Kind: "native", From: c.from}, c)
+	g.mu.Lock()
+	person := c.grant.Person
+	g.mu.Unlock()
+	remote, err := g.dialAs(port, Meta{Kind: "native", From: c.from}, c, person)
 	if err != nil {
 		nc.Reject(ssh.ConnectionFailed, err.Error())
 		return
@@ -379,9 +392,19 @@ func (g *Gateway) direct(c *conn, nc ssh.NewChannel, port int) {
 var ErrOffline = errors.New("not connected")
 
 // Dial opens a stream to port through the connection that holds its route.
-func (g *Gateway) Dial(port int, m Meta) (net.Conn, error) { return g.dial(port, m, nil) }
+func (g *Gateway) Dial(port int, m Meta) (net.Conn, error) { return g.dialAs(port, m, nil, m.Person) }
 
-func (g *Gateway) dial(port int, m Meta, owner *conn) (net.Conn, error) {
+// ErrNotAllowed is Dial's error for a person who may not open the port.
+var ErrNotAllowed = errors.New("not allowed")
+
+func (g *Gateway) allowed(m Meta, port int) bool {
+	return m.Person == "" || (g.Allowed != nil && g.Allowed(m, port))
+}
+
+func (g *Gateway) dialAs(port int, m Meta, owner *conn, person string) (net.Conn, error) {
+	if !g.allowed(m, port) {
+		return nil, ErrNotAllowed
+	}
 	g.mu.Lock()
 	g.init()
 	c := g.routes[port]
@@ -426,19 +449,27 @@ func (g *Gateway) dial(port int, m Meta, owner *conn) (net.Conn, error) {
 	for g.streams[g.nextID] != nil {
 		g.nextID = g.nextID%65535 + 1
 	}
-	s := &stream{Stream: Stream{ID: g.nextID, Kind: m.Kind, From: m.From, Since: time.Now()}, port: port, c: pc, owner: owner}
+	s := &stream{Stream: Stream{ID: g.nextID, Kind: m.Kind, From: m.From, Since: time.Now(), Person: person},
+		port: port, c: pc, meta: m, owner: owner}
+	open := true
 	if owner != nil {
-		s.tag = owner.grant.Tags[port]
+		s.tag, open = owner.grant.Tags[port], owner.grant.Open[port]
 	}
 	g.streams[s.ID] = s
 	g.mu.Unlock()
-	return &tracked{Conn: pc, done: func() {
+	t := &tracked{Conn: pc, done: func() {
 		g.mu.Lock()
 		if g.streams[s.ID] == s {
 			delete(g.streams, s.ID)
 		}
 		g.mu.Unlock()
-	}}, nil
+	}}
+	// Asked again now that a Recheck would find it: access may have ended while the Mac was answering.
+	if !open || !g.allowed(m, port) {
+		t.Close()
+		return nil, ErrNotAllowed
+	}
+	return t, nil
 }
 
 type tracked struct {
@@ -522,11 +553,28 @@ func (g *Gateway) Drop(who string) int {
 
 // Recheck asks Authorize again for every connection. A key that is refused now, or a connection holding a
 // route its grant no longer allows, is closed. Otherwise the new grant applies at once, and streams the
-// connection opened to ports it may no longer open are closed.
+// connection opened to ports it may no longer open are closed. So are people's own streams that Allowed refuses now.
 func (g *Gateway) Recheck() {
 	g.mu.Lock()
 	cs := slices.Collect(maps.Keys(g.conns))
+	var people []*stream
+	for _, s := range g.streams {
+		if s.meta.Person != "" {
+			people = append(people, s)
+		}
+	}
 	g.mu.Unlock()
+	for _, s := range people {
+		if g.allowed(s.meta, s.port) {
+			continue
+		}
+		g.mu.Lock()
+		if g.streams[s.ID] == s {
+			delete(g.streams, s.ID)
+		}
+		g.mu.Unlock()
+		s.c.Close()
+	}
 	for _, c := range cs {
 		grant, err := g.Authorize(c.user, c.key)
 		g.mu.Lock()

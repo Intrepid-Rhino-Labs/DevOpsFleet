@@ -4,13 +4,16 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/auth"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/httpx"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/machines"
+	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/sshgw"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/store"
 )
 
@@ -70,7 +73,12 @@ func (s *Server) enrollPoll(w http.ResponseWriter, r *http.Request) {
 	httpx.Reply(w, 200, reply)
 }
 
+// pending lists the Macs waiting to join, for people who may add them. Nobody else sees any.
 func (s *Server) pending(w http.ResponseWriter, r *http.Request) {
+	if !s.person(r).AddsMacs() {
+		httpx.Reply(w, 200, []machines.PendingView{})
+		return
+	}
 	ps, err := s.Registry.Pending()
 	if err != nil {
 		httpx.Error(w, err)
@@ -79,14 +87,20 @@ func (s *Server) pending(w http.ResponseWriter, r *http.Request) {
 	httpx.Reply(w, 200, ps)
 }
 
+// decide approves a joining Mac, for whoever has its code and may add Macs: it becomes theirs. Only an admin rejects
+// one, since it may be someone else's.
 func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
-	by := s.admin(w, r)
-	if by == nil {
+	by := s.person(r)
+	if !by.AddsMacs() {
+		httpx.Error(w, httpx.Fail(403, "your role can't add Macs"))
 		return
 	}
 	request := r.PathValue("request")
 	switch r.PathValue("action") {
 	case "reject":
+		if s.admin(w, r) == nil {
+			return
+		}
 		if err := s.Registry.Reject(request, by.Name); err != nil {
 			httpx.Error(w, err)
 			return
@@ -98,7 +112,7 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, err)
 			return
 		}
-		done, err := s.Registry.Approve(request, a, by.Name)
+		done, err := s.Registry.Approve(request, a, machines.By{ID: by.ID, Name: by.Name})
 		if err != nil {
 			httpx.Error(w, err)
 			return
@@ -106,7 +120,10 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		// A replaced Mac (often lost or compromised) loses its tunnel now; admin logins gain the new ports.
 		if done.Replaced {
 			s.endOffload(done.Machine.ID)
+		} else if err := s.Vaults.forget(done.Machine.ID); err != nil {
+			s.logf("vault: forgetting sign-ins for an earlier %s: %v", done.Machine.ID, err)
 		}
+		s.logf("owners: %s (%s) added %s (replaced: %v)", by.Name, by.ID, done.Machine.ID, done.Replaced)
 		s.Gateway.Recheck()
 		httpx.Reply(w, 200, map[string]any{"approved": done.Machine.ID, "index": done.Machine.Index,
 			"replaced": done.Replaced})
@@ -116,16 +133,24 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) revoke(w http.ResponseWriter, r *http.Request) {
-	by := s.admin(w, r)
+	m := s.activeMachine(w, r.PathValue("id"))
+	if m == nil {
+		return
+	}
+	by := s.manages(w, r, m)
 	if by == nil {
 		return
 	}
-	id := r.PathValue("id")
+	id, owner := m.ID, s.owners().Owner(m)
 	if err := s.Registry.Revoke(id, by.Name); err != nil {
 		httpx.Error(w, err)
 		return
 	}
+	s.logf("owners: %s (%s) removed %s, which belonged to %q", by.Name, by.ID, id, owner)
 	s.endOffload(id)
+	if err := s.Vaults.forget(id); err != nil {
+		s.logf("vault: forgetting sign-ins for %s: %v", id, err)
+	}
 	if err := s.Updates.DropAuto(id); err != nil {
 		s.logf("update: forgetting %s's automatic updates: %v", id, err)
 	}
@@ -139,12 +164,19 @@ type screenView struct {
 	Kind  string `json:"kind"` // native: the Screen Sharing app through an SSH forward; web: the browser viewer
 	From  string `json:"from,omitempty"`
 	Since int64  `json:"since"`
+	Who   string `json:"who,omitempty"`
+	// CanEnd: the Mac's owner ends any of them, and everyone their own.
+	CanEnd bool `json:"can_end"`
 }
 
-func (s *Server) screens(m *machines.Machine) []screenView {
+func (s *Server) screens(m *machines.Machine, p *auth.Person, owns bool) []screenView {
 	out := []screenView{}
 	for _, st := range s.Gateway.Streams(m.Ports().VNC) {
-		out = append(out, screenView{ID: st.ID, Kind: st.Kind, From: st.From, Since: st.Since.Unix()})
+		v := screenView{ID: st.ID, Kind: st.Kind, From: st.From, Since: st.Since.Unix(), CanEnd: owns || st.Person == p.ID}
+		if st.Person != "" {
+			v.Who = s.nameOf(st.Person)
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -156,6 +188,12 @@ func (s *Server) endScreen(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, httpx.Fail(404, "unknown machine"))
 		return
 	}
+	by := s.person(r)
+	if !s.owners().Owns(by.ID, m) && !slices.ContainsFunc(s.Gateway.Streams(m.Ports().VNC),
+		func(st sshgw.Stream) bool { return st.ID == n && st.Person == by.ID }) {
+		httpx.Error(w, httpx.Fail(403, "only this Mac's owner, or whoever is sharing, can end it"))
+		return
+	}
 	ended, closed := s.Gateway.EndStream(m.Ports().VNC, n)
 	if !ended {
 		httpx.Error(w, httpx.Fail(404, "no such screen share"))
@@ -165,8 +203,29 @@ func (s *Server) endScreen(w http.ResponseWriter, r *http.Request) {
 }
 
 // machineView is one row of /api/machines, as fleet-api.py's machine_view gave it. Offload jobs come with
-// offload's phase; until then there are none.
-func (s *Server) machineView(ctx context.Context, m *machines.Machine) map[string]any {
+// offload's phase; until then there are none. Someone who may not use the Mac sees its name, its owner and whether
+// it's online; an admin, who may update it, also sees its version.
+func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.Person, o *machines.Owners) map[string]any {
+	may, owns := o.Allowed(p.ID, m), o.Owns(p.ID, m)
+	var owner any
+	if id := o.Owner(m); id != "" {
+		owner = map[string]string{"id": id, "name": s.nameOf(id)}
+	}
+	if len(may) == 0 {
+		view := map[string]any{"id": m.ID, "label": m.Label, "detail": "", "mode": m.ModeOf(), "owner": owner, "mine": false, "may": may,
+			"online": s.Gateway.Online(m.Ports().Web), "checked": time.Now().Unix(), "compute": nil, "system": nil,
+			"sessions": []any{}, "screens": nil, "offload_jobs": []any{}}
+		if p.IsAdmin() {
+			var st map[string]any
+			if view["online"] == true {
+				st = s.agentGet(ctx, m, "status")
+			}
+			for k, v := range s.updateFields(m, st) {
+				view[k] = v
+			}
+		}
+		return view
+	}
 	st := map[string]any(nil)
 	if s.Gateway.Online(m.Ports().Web) {
 		st = s.agentGet(ctx, m, "status")
@@ -187,10 +246,10 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine) map[strin
 	}
 	var screens any
 	if m.ModeOf() != machines.ModeContainer {
-		screens = s.screens(m)
+		screens = s.screens(m, p, owns)
 	}
 	view := map[string]any{
-		"id": m.ID, "label": m.Label, "detail": m.Detail, "mode": m.ModeOf(),
+		"id": m.ID, "label": m.Label, "detail": m.Detail, "mode": m.ModeOf(), "owner": owner, "mine": owns, "may": may,
 		"online": st != nil, "compute": compute, "system": get("system"), "sessions": sessions,
 		"screens": screens, "checked": time.Now().Unix(),
 		"offload_jobs": offloadJobs(st, "offload_jobs", offloadJobsMax),
@@ -214,7 +273,7 @@ func (s *Server) machineList(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	out := make([]map[string]any, len(ms))
+	out, p, o := make([]map[string]any, len(ms)), s.person(r), s.owners()
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 8)
 	for i, m := range ms {
@@ -223,7 +282,7 @@ func (s *Server) machineList(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			out[i] = s.machineView(r.Context(), m)
+			out[i] = s.machineView(r.Context(), m, p, o)
 		}()
 	}
 	wg.Wait()

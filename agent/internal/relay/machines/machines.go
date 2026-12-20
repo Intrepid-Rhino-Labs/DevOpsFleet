@@ -1,5 +1,6 @@
 // Package machines is the relay's registry of Macs and the enrollment that adds them: a Mac asks to join
-// (public), shows a pairing code, and a signed-in admin approves it by typing that code. It keeps the files
+// (public), shows a pairing code, and someone who may add Macs approves it by typing that code, which makes them
+// its owner (owners.go). It keeps the files
 // web/fleet-api.py kept, machines.json and enrollments.json, in the same shape.
 package machines
 
@@ -171,6 +172,8 @@ type Registry struct {
 
 	mu   sync.Mutex
 	hits map[string][]time.Time // joins per network in the last hour
+	// wrong is each person's wrong pairing codes in the last hour.
+	wrong map[string][]time.Time
 }
 
 func (r *Registry) now() time.Time {
@@ -442,10 +445,10 @@ func (r *Registry) Poll(request, token string) (status string, m *Machine, err e
 	return "rejected", nil, nil
 }
 
-// PendingView is a pending request as the dashboard lists it.
+// PendingView is a pending request as the dashboard lists it. The pairing code isn't in it: whoever could read it
+// here could approve someone else's Mac and own it. It's read off the Mac.
 type PendingView struct {
 	Request     string `json:"request"`
-	PairingCode string `json:"pairing_code"`
 	Hostname    string `json:"hostname"`
 	Model       string `json:"model"`
 	Arch        string `json:"arch"`
@@ -484,14 +487,17 @@ func (r *Registry) Pending() ([]PendingView, error) {
 		if sid == "" {
 			sid = "mac"
 		}
-		out = append(out, PendingView{Request: e.Request, PairingCode: e.PairingCode, Hostname: e.Hostname,
+		out = append(out, PendingView{Request: e.Request, Hostname: e.Hostname,
 			Model: e.Model, Arch: e.Arch, OS: e.OS, MacUser: e.MacUser, IP: e.IP, Mode: mode,
 			Fingerprint: Fingerprint(e.Pubkey), Age: int64(t - e.Created), SuggestedID: sid})
 	}
 	return out, nil
 }
 
-// Approval is what an admin sends to approve a request.
+// By is the person who approves a Mac.
+type By struct{ ID, Name string }
+
+// Approval is what someone sends to approve a request.
 type Approval struct {
 	Code    string `json:"code"`
 	ID      string `json:"id"`
@@ -509,7 +515,8 @@ type Approved struct {
 
 // Approve adds a pending request's Mac to the fleet. The person approving types the code the Mac shows:
 // approving the wrong request (a lookalike from someone else) fails here instead of relying on a careful look.
-func (r *Registry) Approve(request string, a Approval, by string) (*Approved, error) {
+// They become the Mac's owner. Only a Mac's owner can put another in its place: anyone else would take it over.
+func (r *Registry) Approve(request string, a Approval, by By) (*Approved, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now := r.now()
@@ -521,7 +528,11 @@ func (r *Registry) Approve(request string, a Approval, by string) (*Approved, er
 	if e == nil {
 		return nil, fail(404, "no such pending request")
 	}
+	if r.tooManyCodes(by.ID, now) {
+		return nil, fail(429, "too many wrong codes; try again in an hour")
+	}
 	if !SameCode(a.Code, e.PairingCode) {
+		r.wrong[by.ID] = append(r.wrong[by.ID], now)
 		return nil, fail(403, "the code doesn't match this request; check the Mac")
 	}
 	if !MachineID.MatchString(a.ID) || ReservedIDs[a.ID] {
@@ -546,6 +557,13 @@ func (r *Registry) Approve(request string, a Approval, by string) (*Approved, er
 	if replacing && !a.Replace {
 		return nil, fail(409, "%s already exists; choose replace to swap in this Mac", a.ID)
 	}
+	o, err := r.loadOwners()
+	if err != nil {
+		return nil, err
+	}
+	if replacing && !o.Owns(by.ID, reg[i]) {
+		return nil, fail(403, "%s belongs to someone else, so only they can replace it; use another id", a.ID)
+	}
 	var index int
 	if replacing {
 		index = reg[i].Index
@@ -561,11 +579,23 @@ func (r *Registry) Approve(request string, a Approval, by string) (*Approved, er
 	}
 	at := now.Unix()
 	m := &Machine{ID: a.ID, Label: label, Detail: detail, Index: index, Pubkey: e.Pubkey, MacUser: e.MacUser,
-		Status: "active", EnrolledAt: &at, ApprovedBy: by, AgentKey: NewKey(), Mode: e.Mode}
-	if err := r.save(append(reg, m)); err != nil {
+		Status: "active", EnrolledAt: &at, ApprovedBy: by.Name, AgentKey: NewKey(), Mode: e.Mode}
+	// Its owner is saved first, so no Mac is ever in the fleet without one. A replaced Mac keeps its permissions.
+	before, entry := o.Macs[a.ID], &owned{Pubkey: m.Pubkey, Owner: by.ID}
+	if replacing {
+		entry.Access = before.Access
+	}
+	o.Macs[a.ID] = entry
+	if err := r.saveOwners(o); err != nil {
 		return nil, err
 	}
-	e.Status, e.DecidedAt, e.DecidedBy, e.Machine = "approved", float64(now.UnixNano())/1e9, by, a.ID
+	if err := r.save(append(reg, m)); err != nil {
+		if o.Macs[a.ID] = before; before == nil {
+			delete(o.Macs, a.ID)
+		}
+		return nil, errors.Join(err, r.saveOwners(o))
+	}
+	e.Status, e.DecidedAt, e.DecidedBy, e.Machine = "approved", float64(now.UnixNano())/1e9, by.Name, a.ID
 	if err := r.saveEnrollments(items); err != nil {
 		return nil, err
 	}
@@ -589,7 +619,7 @@ func (r *Registry) Reject(request, by string) error {
 	return r.saveEnrollments(items)
 }
 
-// Revoke takes a machine out of the fleet. Its index is free again.
+// Revoke takes a machine out of the fleet, and it has no owner any more. Its index is free again.
 func (r *Registry) Revoke(id, by string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -600,7 +630,15 @@ func (r *Registry) Revoke(id, by string) error {
 	for _, m := range reg {
 		if m.ID == id && m.Status == "active" {
 			m.Status, m.RevokedAt, m.RevokedBy = "revoked", r.now().Unix(), by
-			return r.save(reg)
+			if err := r.save(reg); err != nil {
+				return err
+			}
+			o, err := r.loadOwners()
+			if err != nil {
+				return nil // it can't be read, so it allows nobody anything, and the Mac is gone
+			}
+			delete(o.Macs, id)
+			return r.saveOwners(o)
 		}
 	}
 	return fail(404, "unknown machine")

@@ -17,11 +17,13 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-// Roles, from most to least: the owner (one), admins, members.
+// Roles, from most to least: the owner (one), admins, contributors, who may add Macs and nothing more, and members.
+// No role lets anyone use a Mac: its own owner does (machines.Owners).
 const (
-	Owner  = "owner"
-	Admin  = "admin"
-	Member = "member"
+	Owner       = "owner"
+	Admin       = "admin"
+	Contributor = "contributor"
+	Member      = "member"
 )
 
 const (
@@ -69,8 +71,14 @@ func (p *Person) WebAuthnName() string                       { return p.Name }
 func (p *Person) WebAuthnDisplayName() string                { return p.Name }
 func (p *Person) WebAuthnCredentials() []webauthn.Credential { return p.Passkeys }
 
-// IsAdmin: the owner and admins approve Macs and change what the fleet grants.
+// IsAdmin: the owner and admins manage people, and update and delete anyone's Macs.
 func (p *Person) IsAdmin() bool { return p != nil && (p.Role == Owner || p.Role == Admin) }
+
+// AddsMacs: everyone but members may add a Mac, which is then theirs.
+func (p *Person) AddsMacs() bool { return p.IsAdmin() || (p != nil && p.Role == Contributor) }
+
+// invitable is whether someone can be given role: there is one owner.
+func invitable(role string) bool { return role == Admin || role == Contributor || role == Member }
 
 // Signs is whether the person has a way to sign in other than the session they have now. A sign-in link
 // counts only where the relay can send mail.
@@ -234,8 +242,8 @@ func (s *People) Invite(role string, by *Person) (string, error) {
 	if !by.IsAdmin() {
 		return "", fail(403, "only an admin can invite people")
 	}
-	if role != Admin && role != Member {
-		return "", fail(400, "role must be admin or member")
+	if !invitable(role) {
+		return "", fail(400, "role must be admin, contributor or member")
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -315,13 +323,13 @@ func (s *People) update(id string, change func(f *peopleFile, p *Person) error) 
 	return f.People[i], s.save(f)
 }
 
-// SetRole changes someone's role between admin and member. Only the owner may.
+// SetRole changes someone's role between admin, contributor and member. Only the owner may.
 func (s *People) SetRole(id, role string, by *Person) (*Person, error) {
 	if by == nil || by.Role != Owner {
 		return nil, fail(403, "only the owner can change roles")
 	}
-	if role != Admin && role != Member {
-		return nil, fail(400, "role must be admin or member")
+	if !invitable(role) {
+		return nil, fail(400, "role must be admin, contributor or member")
 	}
 	return s.update(id, func(_ *peopleFile, p *Person) error {
 		if p.Role == Owner {
@@ -333,7 +341,7 @@ func (s *People) SetRole(id, role string, by *Person) (*Person, error) {
 }
 
 // Remove takes someone out of the fleet and ends their sessions. The owner removes anyone but themself; an
-// admin removes members.
+// admin removes members and contributors.
 func (s *People) Remove(id string, by *Person) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -349,8 +357,8 @@ func (s *People) Remove(id string, by *Person) error {
 	switch {
 	case p.Role == Owner:
 		return fail(400, "the owner can't be removed")
-	case by == nil || !by.IsAdmin() || (by.Role == Admin && p.Role != Member):
-		return fail(403, "an admin removes members; the owner removes admins")
+	case by == nil || !by.IsAdmin() || (by.Role == Admin && p.Role == Admin):
+		return fail(403, "only the owner removes admins")
 	}
 	f.People = slices.Delete(f.People, i, i+1)
 	if err := s.save(f); err != nil {

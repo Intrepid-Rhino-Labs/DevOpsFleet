@@ -31,7 +31,7 @@ func (s *Server) adminExec(personID string) func(ctx context.Context, command st
 		}
 		switch args[0] {
 		case "machines":
-			return s.cliMachines()
+			return s.cliMachines(p)
 		case "compute-hosts":
 			return s.cliComputeHosts(ctx, p)
 		case "wait":
@@ -57,15 +57,15 @@ func reply(v any) ([]byte, int) {
 	return append(b, '\n'), 0
 }
 
-// cliMachines is every active Mac this login reaches: its Mac user and its relay ports.
-func (s *Server) cliMachines() ([]byte, int) {
+// cliMachines is every active Mac this login reaches: its Mac user, its relay ports and what the person may do.
+func (s *Server) cliMachines(p *auth.Person) ([]byte, int) {
 	ms, err := s.Registry.Active()
 	if err != nil {
 		return []byte("fleet-relay: the registry can't be read\n"), 1
 	}
-	out := []map[string]any{}
+	out, o := []map[string]any{}, s.owners()
 	for _, m := range ms {
-		if m.ModeOf() == machines.ModeContainer {
+		if m.ModeOf() == machines.ModeContainer || !(o.May(p.ID, m, machines.Terminal) || o.May(p.ID, m, machines.Screen)) {
 			continue
 		}
 		user := m.MacUser
@@ -73,7 +73,7 @@ func (s *Server) cliMachines() ([]byte, int) {
 			user = "-"
 		}
 		out = append(out, map[string]any{"id": m.ID, "label": m.Label, "mac_user": user, "ssh_port": m.Ports().SSH,
-			"vnc_port": m.Ports().VNC, "online": s.Gateway.Online(m.Ports().Web)})
+			"vnc_port": m.Ports().VNC, "may": o.Allowed(p.ID, m), "online": s.Gateway.Online(m.Ports().Web)})
 	}
 	return reply(map[string]any{"relay": hostOnly(s.Host), "relay_port": s.SSHPort, "host_key": s.HostKey, "machines": out})
 }

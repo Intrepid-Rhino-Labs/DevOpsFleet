@@ -33,6 +33,8 @@ type Service struct {
 	GitHubAPI string // https://api.github.com unless a test says otherwise
 	// Secure marks cookies Secure: always, except in tests over plain HTTP.
 	Secure bool
+	// Removing, when set, runs remove, which takes the person out, or refuses: they still own Macs.
+	Removing func(id string, remove func() error) error
 	// Removed is told when a person leaves, after their sessions end, so what else they hold ends too.
 	Removed func(id string)
 	// Google is nil when the relay has no Google OAuth client; Google sign-in is then not offered.
@@ -491,7 +493,12 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.People.Remove(id, by); err != nil {
+	remove := func() error { return s.People.Remove(id, by) }
+	if s.Removing != nil {
+		inner := remove
+		remove = func() error { return s.Removing(id, inner) }
+	}
+	if err := remove(); err != nil {
 		httpx.Error(w, err)
 		return
 	}

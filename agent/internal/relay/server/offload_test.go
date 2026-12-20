@@ -61,9 +61,12 @@ func newOffWorld(t *testing.T, seed bool) *offWorld {
 		if id == "boxes" {
 			mode = machines.ModeContainer
 		}
-		reg = append(reg, &machines.Machine{ID: id, Label: id, Index: i, Pubkey: pub, Status: "active", AgentKey: w.keys[id], Mode: mode})
+		reg = append(reg, &machines.Machine{ID: id, Label: id, Index: i, Pubkey: pub, Status: "active", AgentKey: w.keys[id], Mode: mode, ApprovedBy: "Owner"})
 	}
 	if err := store.Save(w.rl.s.Dir.Path("machines.json"), reg, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.rl.s.AssignOwners(); err != nil {
 		t.Fatal(err)
 	}
 	return w
@@ -194,7 +197,7 @@ func TestOffloadAdminRoutesNeedSignInAdminAndTheHeader(t *testing.T) {
 	member := w.rl.member(w.owner)
 	body := map[string]any{"leader": "lead", "follower": "other", "folders": []string{"x"}, "docker": false}
 	paths := []string{"/api/offload/pairs"}
-	for _, a := range []string{"cancel", "retry", "remove", "plan", "decide", "update", "forwarding", "primary"} {
+	for _, a := range []string{"cancel", "retry", "remove", "plan", "decide", "update", "forwarding", "primary", "auto-update"} {
 		paths = append(paths, "/api/offload/pairs/"+w.pid+"/"+a)
 	}
 	for _, p := range paths {
@@ -205,7 +208,11 @@ func TestOffloadAdminRoutesNeedSignInAdminAndTheHeader(t *testing.T) {
 		if code, _ := w.call("POST", p, body, map[string]string{agentKeyHeader: w.keys["lead"], "X-Fleet-Request": "1"}); code != 401 {
 			t.Fatalf("%s with an agent key: %d", p, code)
 		}
-		if res, _ := member.do("POST", p, body); res.StatusCode != 403 {
+		want := 404 // a pair whose Macs aren't theirs isn't there for them
+		if p == "/api/offload/pairs" {
+			want = 403
+		}
+		if res, _ := member.do("POST", p, body); res.StatusCode != want {
 			t.Fatalf("%s as a member: %d", p, res.StatusCode)
 		}
 		if res, _ := w.owner.do("POST", p, body, "X-Fleet-Request", ""); res.StatusCode != 403 {
@@ -219,8 +226,12 @@ func TestOffloadAdminRoutesNeedSignInAdminAndTheHeader(t *testing.T) {
 		if code, _ := w.call("GET", p, nil, map[string]string{agentKeyHeader: w.keys["lead"]}); code != 401 {
 			t.Fatalf("%s with an agent key: %d", p, code)
 		}
-		if res, _ := member.do("GET", p, nil); res.StatusCode != 200 {
-			t.Fatalf("%s as a member: %d", p, res.StatusCode)
+		want := 200 // with no pairs in it
+		if strings.HasSuffix(p, "audit") {
+			want = 403
+		}
+		if res, body := member.do("GET", p, nil); res.StatusCode != want || strings.Contains(string(body), w.pid) {
+			t.Fatalf("%s as a member: %d %s", p, res.StatusCode, body)
 		}
 	}
 }
