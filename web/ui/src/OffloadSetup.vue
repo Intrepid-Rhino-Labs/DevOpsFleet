@@ -1,6 +1,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue';
 import { offloadApi } from './api.js';
+import { limitsLine } from './offloadLimits.js';
 import { visible } from './visible.js';
 import { settled } from './offloadNotes.js';
 import ConfirmButton from './ConfirmButton.vue';
@@ -188,6 +189,13 @@ const portsChanging = computed(() => updating.value && run.value.forwards
     <p v-if="pair.allowed === false && !pair.removed" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="not-allowed">
       Closed: {{ name(pair.follower) }}'s owner doesn't let {{ name(pair.leader) }}'s owner offload to it. It opens again if they do.
     </p>
+    <template v-if="!pair.removed && pair.allowed !== false">
+      <p v-if="pair.held_for" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="held">
+        Closed: {{ name(pair.follower) }}'s owner limits when jobs start, and {{ name(pair.held_for) }} must be online with the latest
+        Fleet{{ pair.held_for === pair.leader ? ' and offload' : '' }} to follow that. It opens by itself then.
+      </p>
+      <p v-if="limitsLine(pair.limits)" class="m-0 mt-1 text-xs text-(--color-muted)" data-test="limits-line">{{ limitsLine(pair.limits) }}</p>
+    </template>
     <p v-if="standing.none" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="no-primary">
       {{ name(pair.follower) }} has no primary leader, so its ~/.claude no longer follows any leader's instructions. Jobs still run.
     </p>

@@ -86,15 +86,24 @@ export const autoUpdateFleet = (id, on) => adminPost(`/api/machines/${encodeURIC
 
 // Who may use a Mac, for its owner. may is null for someone with no setting of their own: they have everyone's.
 const accessPath = id => `/api/machines/${encodeURIComponent(id)}/access`;
+// When a Mac starts offload jobs, set by its owner (offloadLimits.js).
+const limitsPath = id => `/api/machines/${encodeURIComponent(id)}/limits`;
+export const limitsApi = {
+  get: id => offloadGet(limitsPath(id)),
+  set: (id, limits) => ownerPut(limitsPath(id), limits),
+};
+
+async function ownerPut(path, body) {
+  const res = await fetch(path, { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Fleet-Request': '1' },
+    body: JSON.stringify(body) });
+  const out = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+  return out;
+}
+
 export const accessApi = {
   get: id => offloadGet(accessPath(id)),
-  set: async (id, access) => {
-    const res = await fetch(accessPath(id), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Fleet-Request': '1' },
-      body: JSON.stringify(access) });
-    const out = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
-    return out;
-  },
+  set: (id, access) => ownerPut(accessPath(id), access),
   give: (id, to) => adminPost(`/api/machines/${encodeURIComponent(id)}/owner`, { to }),
 };
 
