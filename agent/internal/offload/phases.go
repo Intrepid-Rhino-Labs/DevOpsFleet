@@ -393,7 +393,7 @@ func (r *Runner) withFollowerPlan(ctx context.Context, t Task) (Task, error) {
 // pairKey waits for the relay to give the key an admin approved for this run's relay access.
 func (r *Runner) pairKey(ctx context.Context, run string) (string, error) {
 	if r.Current == nil {
-		return "", errors.New("the pair's key can't be fetched")
+		return "", errors.New("the link's key can't be fetched")
 	}
 	ctx, cancel := context.WithTimeout(ctx, r.Wait)
 	defer cancel()
@@ -401,7 +401,7 @@ func (r *Runner) pairKey(ctx context.Context, run string) (string, error) {
 		t, err := r.Current(ctx)
 		switch {
 		case err == nil && (t == nil || t.Run != run || t.State != "setting-up"):
-			return "", errors.New("the run moved on before the pair's key was approved")
+			return "", errors.New("the run moved on before the link's key was approved")
 		case err == nil && t.PairKey != "":
 			return t.PairKey, nil
 		}

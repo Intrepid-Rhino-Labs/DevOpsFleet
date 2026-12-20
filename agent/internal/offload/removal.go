@@ -21,7 +21,7 @@ import (
 func RemovalPlan(home string, t Task, key string) Plan {
 	var p Plan
 	if key != "" && !ed25519Key.MatchString(key) {
-		p.Problems = append(p.Problems, "the relay's key for this pair isn't a bare ed25519 key")
+		p.Problems = append(p.Problems, "the relay's key for this link isn't a bare ed25519 key")
 		return p
 	}
 	if t.Role == "follower" {
@@ -29,7 +29,7 @@ func RemovalPlan(home string, t Task, key string) Plan {
 			p.Steps = append(p.Steps, Step{Name: "remove_pair_key", Asks: true,
 				Input: map[string]string{"path": "~/.ssh/authorized_keys", "line": AuthorizedLine(home, key, t.Forwards),
 					"backup": "~/.ssh/authorized_keys.before-fleet-" + t.Run},
-				Why: "Takes the leader's pair key out, so it can't log in here even without the relay. ~/offload stays."})
+				Why: "Takes the leader's link key out, so it can't log in here even without the relay. ~/offload stays."})
 		}
 		return p
 	}
@@ -59,7 +59,7 @@ func RemovalPlan(home string, t Task, key string) Plan {
 		}
 		p.Steps = append(p.Steps, Step{Name: "delete_pair_key", Asks: true,
 			Input: map[string]string{"path": at, "key": key},
-			Why:   "Deletes the pair's private key and its public half, only if it's this pair's key."})
+			Why:   "Deletes the link's private key and its public half, only if it's this link's key."})
 	}
 	return p
 }
@@ -96,7 +96,7 @@ func unpairedConfig(home, follower string) (string, error) {
 // person to look at.
 func RemovePairKey(home, key, backupAt string) (string, error) {
 	if !ed25519Key.MatchString(key) {
-		return "", errors.New("the relay's key for this pair isn't a bare ed25519 key")
+		return "", errors.New("the relay's key for this link isn't a bare ed25519 key")
 	}
 	ssh := filepath.Join(home, ".ssh")
 	path := filepath.Join(ssh, "authorized_keys")
@@ -120,13 +120,13 @@ func RemovePairKey(home, key, backupAt string) (string, error) {
 		case fleets:
 			removed++
 		case strings.Contains(t, body):
-			return "", errors.New("the pair's key is in ~/.ssh/authorized_keys in another form, so nothing was changed")
+			return "", errors.New("the link's key is in ~/.ssh/authorized_keys in another form, so nothing was changed")
 		default:
 			keep = append(keep, l)
 		}
 	}
 	if removed == 0 {
-		return "The pair's key wasn't in ~/.ssh/authorized_keys.", nil
+		return "The link's key wasn't in ~/.ssh/authorized_keys.", nil
 	}
 	backup := expand(home, backupAt)
 	if !strings.HasPrefix(backupAt, "~/.ssh/authorized_keys.before-fleet-") || filepath.Dir(backup) != ssh {
@@ -138,7 +138,7 @@ func RemovePairKey(home, key, backupAt string) (string, error) {
 	if err := replaceFile(path, []byte(strings.Join(keep, ""))); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Took the pair's key out of ~/.ssh/authorized_keys (backup: %s).", backupAt), nil
+	return fmt.Sprintf("Took the link's key out of ~/.ssh/authorized_keys (backup: %s).", backupAt), nil
 }
 
 // DeletePairKey deletes the leader's key for this pair and its .pub, but only if it's the key given. It
@@ -147,27 +147,27 @@ func DeletePairKey(ctx context.Context, c *Checks, home, follower, key string) (
 	if !safeName.MatchString(follower) {
 		return "", errors.New("the follower's name can't be part of a file name")
 	}
-	said := "The pair key isn't there."
+	said := "The link key isn't there."
 	for _, path := range pairKeyPaths(home, follower) {
 		if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if _, err := ownFile(path, true); err != nil {
-			return "", fmt.Errorf("the pair key there can't be checked: %v", err)
+			return "", fmt.Errorf("the link key there can't be checked: %v", err)
 		}
 		have, err := pairPublicKey(ctx, c, path)
 		if err != nil {
 			return "", err
 		}
 		if have != key {
-			said = "The key there isn't this pair's, so it was kept."
+			said = "The key there isn't this link's, so it was kept."
 			continue
 		}
 		pub := path + ".pub"
 		if st, err := os.Lstat(pub); err == nil {
 			data, rerr := os.ReadFile(pub)
 			if !st.Mode().IsRegular() || rerr != nil || keyOf(string(data)) != key {
-				return "", errors.New("its .pub isn't this pair's public key, so nothing was deleted")
+				return "", errors.New("its .pub isn't this link's public key, so nothing was deleted")
 			}
 		}
 		if err := os.Remove(path); err != nil {
@@ -176,7 +176,7 @@ func DeletePairKey(ctx context.Context, c *Checks, home, follower, key string) (
 		if err := os.Remove(pub); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return "", err
 		}
-		return "Deleted the pair's key.", nil
+		return "Deleted the link's key.", nil
 	}
 	return said, nil
 }
@@ -232,7 +232,7 @@ func LeaderRemoved(ctx context.Context, c *Checks, home, follower, key string) e
 	for _, path := range pairKeyPaths(home, follower) {
 		if _, err := os.Lstat(path); err == nil {
 			if have, err := pairPublicKey(ctx, c, path); err != nil || have == key {
-				return errors.New("the pair's key is still in ~/.ssh")
+				return errors.New("the link's key is still in ~/.ssh")
 			}
 		}
 	}
@@ -251,7 +251,7 @@ func FollowerRemoved(home, key string) error {
 		return errors.New("~/.ssh/authorized_keys can't be read")
 	}
 	if strings.Contains(string(data), strings.Fields(key)[1]) {
-		return errors.New("the pair's key is still in ~/.ssh/authorized_keys")
+		return errors.New("the link's key is still in ~/.ssh/authorized_keys")
 	}
 	return nil
 }

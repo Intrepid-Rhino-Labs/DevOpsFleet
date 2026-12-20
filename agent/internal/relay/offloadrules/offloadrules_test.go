@@ -227,7 +227,7 @@ func (f *fx) pair(pid string) *Pair {
 	f.t.Helper()
 	p := f.state.Pairs[pid]
 	if p == nil {
-		f.t.Fatalf("no pair %s", pid)
+		f.t.Fatalf("no link %s", pid)
 	}
 	return p
 }
@@ -1329,7 +1329,7 @@ func TestAccessStaysOpenThroughAnUpdateAndAfterItFails(t *testing.T) {
 	eq(t, f.runOf(pid).State, "failed")
 	eq(t, len(f.access()), 1)
 	if f.pair(pid).Access == nil {
-		t.Fatal("the pair lost its access")
+		t.Fatal("the link lost its access")
 	}
 	f.do(retryFn(pid, false))
 	eq(t, f.runOf(pid).Kind, "update")
@@ -1498,7 +1498,7 @@ func TestRefusedWhileTheSwitchIsOffAndForPortsOutsideItsList(t *testing.T) {
 	eq(t, f.askForward("lead", "follow", 54329).State, "refused")
 	f.allowed(pid, 5432)
 	out := f.askForward("lead", "follow", 54329)
-	eq(t, out, Answer{"refused", "the pair allows the leader to open only 5432"})
+	eq(t, out, Answer{"refused", "the link allows the leader to open only 5432"})
 	eq(t, f.runOf(pid).Kind, "setup")
 	ask := func(m, follower string, port any) func(*Setup) any {
 		return func(s *Setup) any { return s.AskForward(m, follower, port) }
@@ -1546,7 +1546,7 @@ func TestAPlanThatDoesMoreFailsTheRunAndAccessStays(t *testing.T) {
 		f.askForward("lead", "follow", 54329)
 		f.finish(pid, c.lead, c.follow)
 		eq(t, f.runOf(pid).State, "failed", "case", i)
-		contains(t, f.runOf(pid).Why, "may only change the pair's ports")
+		contains(t, f.runOf(pid).Why, "may only change the link's ports")
 		eq(t, pairForwards(f.pair(pid)), []int{})
 		eq(t, len(f.access()), 1)
 		eq(t, f.forwardStatus("lead", "follow", 54329).State, "failed")

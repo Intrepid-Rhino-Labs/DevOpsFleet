@@ -35,7 +35,7 @@ export function historyLine(job, now = Date.now() / 1000) {
 }
 
 // This Mac's place in offload: the Macs it sends work to, or the ones it runs work for, its primary leader first.
-export const NO_PAIR = 'Not in an offload pair';
+export const NO_PAIR = 'Not linked for offloading';
 export function offloadRole(id, pairs, label = x => x) {
   const live = pairs.filter(p => !p.removed);
   const followers = live.filter(p => p.leader === id).map(p => label(p.follower));

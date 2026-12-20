@@ -113,7 +113,7 @@ func (p problems) err() error {
 func (c *Checks) Follower(t Task) error {
 	var p problems
 	if !ed25519Key.MatchString(t.PairKey) {
-		return problems{"the relay gave no approved key for this pair"}.err()
+		return problems{"the relay gave no approved key for this link"}.err()
 	}
 	entry := filepath.Join(c.Home, "offload", "entry.py")
 	keys := filepath.Join(c.Home, ".ssh", "authorized_keys")
@@ -136,7 +136,7 @@ func (c *Checks) Follower(t Task) error {
 		return p.err()
 	}
 	if err := CheckForwards(t.Forwards); err != nil {
-		p.add("the pair's ports: %v", err)
+		p.add("the link's ports: %v", err)
 	}
 	want := AuthorizedLine(c.Home, t.PairKey, t.Forwards)
 	body := strings.Fields(t.PairKey)[1]
@@ -153,11 +153,11 @@ func (c *Checks) Follower(t Task) error {
 	}
 	switch {
 	case found == 0:
-		p.add("the pair's key isn't in ~/.ssh/authorized_keys")
+		p.add("the link's key isn't in ~/.ssh/authorized_keys")
 	case found > 1:
-		p.add("the pair's key is in ~/.ssh/authorized_keys more than once")
+		p.add("the link's key is in ~/.ssh/authorized_keys more than once")
 	case right != 1:
-		p.add("the pair's key in ~/.ssh/authorized_keys isn't limited to offload's entry script and the ports %s",
+		p.add("the link's key in ~/.ssh/authorized_keys isn't limited to offload's entry script and the ports %s",
 			portsText(t.Forwards))
 	}
 	return p.err()
@@ -182,7 +182,7 @@ func (c *Checks) Leader(ctx context.Context, t Task) error {
 	var p problems
 	switch {
 	case !ed25519Key.MatchString(t.PairKey):
-		p.add("the relay gave no approved key for this pair")
+		p.add("the relay gave no approved key for this link")
 	case t.FollowerHost == nil || keyOf(t.FollowerHost.Key) == "-" || !safeName.MatchString(t.FollowerHost.Login):
 		p.add("the follower hasn't given its host key")
 	case t.FollowerPort <= 0 || t.FollowerPort >= 65536:
@@ -291,13 +291,13 @@ func expand(home, path string) string {
 // pairKey checks that the private key is private, and that it's the key an admin approved.
 func (c *Checks) pairKey(ctx context.Context, path, approved string, p *problems) {
 	if _, err := ownFile(path, true); err != nil {
-		p.add("the pair's key file: %v", err)
+		p.add("the link's key file: %v", err)
 		return
 	}
 	out, _, code := c.Exec(ctx, "/usr/bin/ssh-keygen", "-y", "-P", "", "-f", path)
 	f := strings.Fields(out)
 	if code != 0 || len(f) < 2 || f[0]+" "+f[1] != approved {
-		p.add("the pair's key file isn't the key an admin approved")
+		p.add("the link's key file isn't the key an admin approved")
 	}
 }
 
@@ -386,11 +386,11 @@ func (c *Checks) reach(ctx context.Context, key, known string, t Task, p *proble
 	}
 	args := append(append([]string{}, base...), "-W", "localhost:22", relay)
 	if _, errOut, code := c.Exec(ctx, "/usr/bin/ssh", args...); code == 0 || !strings.Contains(errOut, "administratively prohibited") {
-		p.add("the pair's key wasn't refused another port on the relay")
+		p.add("the link's key wasn't refused another port on the relay")
 	}
 	args = append(append([]string{}, base...), relay, "echo "+mark)
 	if out, _, code := c.Exec(ctx, "/usr/bin/ssh", args...); code == 0 || strings.Contains(out, mark) {
-		p.add("the pair's key could run a command on the relay")
+		p.add("the link's key could run a command on the relay")
 	}
 }
 

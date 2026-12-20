@@ -104,10 +104,10 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 		}
 		p.Steps = []Step{
 			{Name: "install_entry", Input: map[string]string{"path": "~/offload/entry.py", "sha256": EntrySHA},
-				Why: "The only command the pair's key will be able to run on this Mac."},
+				Why: "The only command the link's key will be able to run on this Mac."},
 			{Name: "allow_pair_key", Asks: true, Input: map[string]string{"path": "~/.ssh/authorized_keys",
 				"line": AuthorizedLine(home, "<the key an admin approves for the leader's relay access>", t.Forwards)},
-				Why: "Lets the leader's pair key reach offload's entry script here. Through it, the leader can run anything as this Mac's user."},
+				Why: "Lets the leader's link key reach offload's entry script here. Through it, the leader can run anything as this Mac's user."},
 		}
 		if t.Primary != nil { // a relay from before a follower could have several leaders doesn't say
 			if err := checkPrimary(t); err != nil {
@@ -145,9 +145,9 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 		withSkill(home, Step{Name: "install_offload", Input: map[string]string{"command": "~/.local/bin/offload", "tree": OffloadTree},
 			Why: "Fleet's own copy of offload, checked against this tree."}),
 		{Name: "make_pair_key", Asks: true, Input: map[string]string{"path": keyHome},
-			Why: "The pair's SSH key. If it's already there from an earlier run, it's used again. The private key never leaves this Mac."},
-		{Name: "request_relay_access", Asks: true, Input: map[string]string{"key": "<the pair key's public half>",
-			"port": strconv.Itoa(t.FollowerPort)}, Why: "Lets the pair key reach only the follower's SSH port on the relay."},
+			Why: "The link's SSH key. If it's already there from an earlier run, it's used again. The private key never leaves this Mac."},
+		{Name: "request_relay_access", Asks: true, Input: map[string]string{"key": "<the link key's public half>",
+			"port": strconv.Itoa(t.FollowerPort)}, Why: "Lets the link key reach only the follower's SSH port on the relay."},
 	}
 	files := []struct{ home, content string }{
 		{knownHomeFor(t.Follower), fmt.Sprintf("%s %s\n[localhost]:%d %s\n", relayHost, keyOf(relayHostKey), t.FollowerPort, keyOf(t.FollowerHost.Key))},
@@ -188,7 +188,7 @@ func withSkill(home string, s Step) Step {
 func offloadSteps() []Step {
 	return []Step{
 		{Name: "offload", Later: true, Input: map[string]string{"command": "offload setup"},
-			Why: "Installs offload's pinned tools on the follower, over the pair's connection."},
+			Why: "Installs offload's pinned tools on the follower, over the link's connection."},
 		{Name: "offload", Later: true, Input: map[string]string{"command": "offload sync-instructions"},
 			Why: "Copies this user's Claude instructions to the follower, as every offload job does."},
 	}
@@ -205,14 +205,14 @@ func UpdatePlan(home string, t Task) Plan {
 		switch sum := sha256.Sum256(data); {
 		case errors.Is(err, fs.ErrNotExist):
 			p.Steps = append(p.Steps, Step{Name: "install_entry", Input: map[string]string{"path": "~/offload/entry.py", "sha256": EntrySHA},
-				Why: "The only command the pair's key can run on this Mac. It's missing, so it's put back."})
+				Why: "The only command the link's key can run on this Mac. It's missing, so it's put back."})
 		case err != nil:
 			problem("~/offload/entry.py can't be read: %v", err)
 		case hex.EncodeToString(sum[:]) == EntrySHA:
 		case pastEntry(data):
 			p.Steps = append(p.Steps, Step{Name: "update_entry", Input: map[string]string{"path": "~/offload/entry.py",
 				"replaces_sha256": hex.EncodeToString(sum[:]), "sha256": EntrySHA},
-				Why: "Replaces the entry script an earlier Fleet installed with this Fleet's. It's still the only command the pair's key can run here."})
+				Why: "Replaces the entry script an earlier Fleet installed with this Fleet's. It's still the only command the link's key can run here."})
 		default:
 			problem("~/offload/entry.py isn't one Fleet installed, so it won't be replaced")
 		}
@@ -373,7 +373,7 @@ func followersOf(cfg map[string]any) (map[string]any, error) {
 // exactly what it was when the plan was made.
 func writeStep(home, at, content, run string) (Step, error) {
 	s := Step{Name: "write_file", Input: map[string]string{"path": at, "content": content},
-		Why: "Offload's settings for this pair."}
+		Why: "Offload's settings for this link."}
 	path := expand(home, at)
 	if _, err := os.Lstat(path); err == nil {
 		data, err := ownFile(path, false)
@@ -464,7 +464,7 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 			return "", errors.New("that's only for an update")
 		}
 		if s.Input["line"] != AuthorizedLine(home, key, d.t.Forwards) {
-			return "", errors.New("the plan's line isn't this pair's key with its ports")
+			return "", errors.New("the plan's line isn't this link's key with its ports")
 		}
 		if err := d.ask(ctx, s, s.Input); err != nil {
 			return "", err
@@ -476,12 +476,12 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 		path := PairKeyPath(home, d.t.Follower)
 		if _, err := os.Lstat(path); err == nil {
 			if _, err := ownFile(path, true); err != nil {
-				return "", fmt.Errorf("the pair key there can't be used: %v", err)
+				return "", fmt.Errorf("the link key there can't be used: %v", err)
 			}
 			if err := d.ask(ctx, s, map[string]string{"path": keyHomeFor(d.t.Follower), "uses": "the key already there"}); err != nil {
 				return "", err
 			}
-			return "The pair key already there is used.", nil
+			return "The link key already there is used.", nil
 		}
 		if err := d.ask(ctx, s, s.Input); err != nil {
 			return "", err
@@ -490,7 +490,7 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return "Made the pair key " + key, nil
+		return "Made the link key " + key, nil
 	case "request_relay_access":
 		key, err := pairPublicKey(ctx, d.r.Checks, PairKeyPath(home, d.t.Follower))
 		if err != nil {
@@ -503,7 +503,7 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 		if err := decision(ctx, d.calls, d.gate, "relay-access", text); err != nil {
 			return "", err
 		}
-		return "The relay now lets the pair key reach the follower.", nil
+		return "The relay now lets the link key reach the follower.", nil
 	case "allow_pair_key":
 		done := d.gate.wait()
 		key, err := d.r.pairKey(ctx, d.t.Run)
@@ -512,7 +512,7 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 			return "", err
 		}
 		if !ed25519Key.MatchString(key) {
-			return "", errors.New("the relay's key for this pair isn't a bare ed25519 key")
+			return "", errors.New("the relay's key for this link isn't a bare ed25519 key")
 		}
 		if err := d.ask(ctx, s, map[string]string{"path": s.Input["path"], "line": AuthorizedLine(home, key, d.t.Forwards)}); err != nil {
 			return "", err
@@ -527,11 +527,11 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 		// Only for a removal, and only the key the relay holds for this pair, never one from the plan alone.
 		key := d.t.PairKey
 		if d.t.Kind != "remove" || !ed25519Key.MatchString(key) {
-			return "", errors.New("that's only for removing a pair")
+			return "", errors.New("that's only for removing a link")
 		}
 		if s.Name == "remove_pair_key" {
 			if _, ok := fleetPorts(home, key, s.Input["line"]); !ok {
-				return "", errors.New("the plan's key isn't this pair's")
+				return "", errors.New("the plan's key isn't this link's")
 			}
 			if err := d.ask(ctx, s, s.Input); err != nil {
 				return "", err
@@ -539,7 +539,7 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 			return RemovePairKey(home, key, s.Input["backup"])
 		}
 		if s.Input["key"] != key {
-			return "", errors.New("the plan's key isn't this pair's")
+			return "", errors.New("the plan's key isn't this link's")
 		}
 		if err := d.ask(ctx, s, s.Input); err != nil {
 			return "", err
@@ -564,12 +564,12 @@ func (d *doer) do(ctx context.Context, s Step) (string, error) {
 // pairPublicKey is the pair key's public half, read from the private key itself.
 func pairPublicKey(ctx context.Context, c *Checks, path string) (string, error) {
 	if c == nil || c.Exec == nil {
-		return "", errors.New("the pair key can't be read")
+		return "", errors.New("the link key can't be read")
 	}
 	out, _, code := c.Exec(ctx, "/usr/bin/ssh-keygen", "-y", "-P", "", "-f", path)
 	key := keyOf(out)
 	if code != 0 || !ed25519Key.MatchString(key) {
-		return "", errors.New("the pair key can't be read")
+		return "", errors.New("the link key can't be read")
 	}
 	return key, nil
 }

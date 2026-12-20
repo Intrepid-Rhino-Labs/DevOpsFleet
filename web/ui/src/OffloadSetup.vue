@@ -246,7 +246,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
           but offload and its entry script. Anything more waits for you, and so does an offload Fleet didn't install.
         </p>
         <p class="m-0 mt-2 text-xs text-(--color-muted)">
-          {{ name(pair.leader) }} can run anything on {{ name(pair.follower) }} as that Mac's user. Removing the pair ends that at once.
+          {{ name(pair.leader) }} can run anything on {{ name(pair.follower) }} as that Mac's user. Removing the link ends that at once.
         </p>
         <div v-if="record" class="mt-3 grid gap-3 lg:grid-cols-2" data-test="record">
           <section v-for="[m, mac] in macs" :key="m" class="min-w-0" data-test="mac">
@@ -260,7 +260,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
           <button type="button" class="btn" data-test="show-record" :aria-expanded="record" @click="record = !record">
             {{ record ? 'Hide how it was set up' : 'How it was set up' }}
           </button>
-          <ConfirmButton v-if="can('remove')" label="Remove pair" confirm="Remove it? Its relay access ends now." :action="() => act(() => offloadApi.remove(pair.id))" />
+          <ConfirmButton v-if="can('remove')" label="Remove link" confirm="Remove it? Its relay access ends now." :action="() => act(() => offloadApi.remove(pair.id))" />
         </footer>
       </div>
     </template>
@@ -273,22 +273,22 @@ const portsChanging = computed(() => updating.value && run.value.forwards
     <pre v-if="run.why" class="m-0 mt-2 font-sans text-sm whitespace-pre-wrap text-(--color-danger)" data-test="why">{{ visible(run.why) }}</pre>
     <p v-if="promoting" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="primary-note">
       Puts {{ name(pair.leader) }}'s Claude instructions in {{ name(pair.follower) }}'s ~/.claude, in place of the last primary
-      leader's. The other leaders' go in folders of their own. Every pair keeps working.
+      leader's. The other leaders' go in folders of their own. Every link keeps working.
       <template v-if="!active">It may have stopped partway: try again, or make another leader primary.</template>
     </p>
     <p v-else-if="updating" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="update-note">
       Installs the offload that comes with this Fleet: on {{ name(pair.leader) }}, offload itself, then its setup of
       {{ name(pair.follower) }} for any new tools; on {{ name(pair.follower) }}, its entry script if an earlier Fleet put it
-      there. The pair keeps working with the offload it has{{ active ? ' until this finishes' : '' }}.
+      there. The link keeps working with the offload it has{{ active ? ' until this finishes' : '' }}.
     </p>
     <p v-if="portsChanging" class="m-0 mt-2 text-xs text-(--color-warn)" data-test="ports-note">
       It also changes the ports a job may reach on {{ name(pair.leader) }} from {{ portsText(pair.forwards) }} to
-      {{ portsText(run.forwards) }}: {{ name(pair.follower) }}'s plan rewrites the pair's key line. While a job that uses one
+      {{ portsText(run.forwards) }}: {{ name(pair.follower) }}'s plan rewrites the link's key line. While a job that uses one
       runs, anything on {{ name(pair.follower) }} can reach that port on {{ name(pair.leader) }}.
     </p>
     <p v-if="removing" class="m-0 mt-2 text-xs text-(--color-muted)">
-      The relay ended this pair's access when it was removed. Cleaning up takes the pair's key out of the follower's
-      authorized_keys, deletes it on the leader, and stops offload using the pair's connection. Offload, its tools and
+      The relay ended this link's access when it was removed. Cleaning up takes the link's key out of the follower's
+      authorized_keys, deletes it on the leader, and stops offload using the link's connection. Offload, its tools and
       job results stay.
     </p>
 
@@ -330,7 +330,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         </label>
         <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating))">{{ promoting ? 'Try again' : updating ? 'Try the update again' : 'Start again' }}</button>
       </template>
-      <ConfirmButton v-if="!pair.removed && can('remove')" label="Remove pair" confirm="Remove it? Its relay access ends now."
+      <ConfirmButton v-if="!pair.removed && can('remove')" label="Remove link" confirm="Remove it? Its relay access ends now."
                      :action="() => act(() => offloadApi.remove(pair.id))" />
     </footer>
     </template>

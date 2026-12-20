@@ -219,7 +219,7 @@ func TestOffloadAdminRoutesNeedSignInAdminAndTheHeader(t *testing.T) {
 			t.Fatalf("%s without the header: %d", p, res.StatusCode)
 		}
 		if w.saved() != before {
-			t.Fatalf("%s changed the pairs", p)
+			t.Fatalf("%s changed the links", p)
 		}
 	}
 	for _, p := range []string{"/api/offload", "/api/offload/audit"} {
@@ -610,10 +610,10 @@ func TestTheOffloadLoginOpensOnlyTheFollowersSSHWhileThePairMayConnect(t *testin
 	select {
 	case <-done:
 	case <-time.After(5 * time.Second):
-		t.Fatal("the offload login outlived its pair")
+		t.Fatal("the offload login outlived its link")
 	}
 	if _, err := login(); err == nil {
-		t.Fatal("logged in after the pair was removed")
+		t.Fatal("logged in after the link was removed")
 	}
 }
 

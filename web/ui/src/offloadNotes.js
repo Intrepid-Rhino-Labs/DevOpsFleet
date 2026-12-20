@@ -87,7 +87,7 @@ const live = p => !p.removed || ACTIVE.includes(p.run.state);
 
 // What a Mac is busy with in another pair, or '': a Mac is in one run at a time, so while one runs, it can't
 // join a new pair, and no other pair it's in can be updated. except is the pair being asked about.
-const DOING = { setup: 'setting up a pair', update: 'updating offload', remove: 'removing a pair' };
+const DOING = { setup: 'setting up a link', update: 'updating offload', remove: 'removing a link' };
 export function busyWith(id, pairs, except = null) {
   const p = pairs.find(q => q !== except && (!except || q.id !== except.id) && ACTIVE.includes(q.run.state)
     && [q.leader, q.follower].includes(id));

@@ -140,7 +140,7 @@ func guardKeyLine(line, key string) (string, error) {
 	checked, err := checkKeyLine(ctx, line, key)
 	switch {
 	case checked && err != nil:
-		return "", fmt.Errorf("this Mac's sshd would ignore the pair key's new line (%v), so nothing was changed", err)
+		return "", fmt.Errorf("this Mac's sshd would ignore the link key's new line (%v), so nothing was changed", err)
 	case err != nil:
 		return " The line wasn't checked with this Mac's sshd: " + err.Error() + ".", nil
 	}

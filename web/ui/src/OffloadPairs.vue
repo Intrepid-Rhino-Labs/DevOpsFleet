@@ -4,8 +4,8 @@ import { offloadApi } from './api.js';
 import { busyWith, standing, whyNot } from './offloadNotes.js';
 import OffloadSetup from './OffloadSetup.vue';
 
-// Offloading pairs: a leader sends heavy jobs to a follower. Fleet's own code sets them up after their owners
-// approves each Mac's plan. Claude only looks at each Mac and explains what it finds.
+// Offloading pairs: a leader sends heavy jobs to a follower. The page calls each one a link; code and saved data
+// say pair. Fleet's own code sets them up once each Mac's owner approves its plan. Claude only looks at each Mac and explains what it finds.
 const props = defineProps({ machines: { type: Array, default: () => [] } });
 const emit = defineEmits(['waiting', 'pairs']);
 // Whoever owns a Mac may have it send jobs to one whose owner allows it.
@@ -101,7 +101,7 @@ async function start() {
   <section class="mb-6" data-test="offload">
     <div class="mb-2 flex items-baseline justify-between gap-2">
       <h2 class="m-0 text-lg font-semibold">Offloading</h2>
-      <button v-if="!adding && ownsAny" type="button" class="btn" data-test="add" @click="adding = true">Set up a pair</button>
+      <button v-if="!adding && ownsAny" type="button" class="btn" data-test="add" @click="adding = true">Link two Macs</button>
     </div>
     <p v-if="error" role="alert" class="m-0 mb-2 text-sm text-(--color-danger)">{{ error }}</p>
 
@@ -132,7 +132,7 @@ async function start() {
       </p>
       <p class="m-0 mt-2 text-xs text-(--color-warn)" data-test="trust">
         The leader will be able to run anything on the follower as that Mac's user, and read what that user can.
-        Pair only Macs you trust that way. A follower that holds Fleet's admin key is refused.
+        Link only Macs you trust that way. A follower that holds Fleet's admin key is refused.
       </p>
       <p v-if="form.follower && sharing" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="sharing">
         {{ labelOf(form.follower) }} already runs jobs for {{ sharing }}, so this leader will be a shared one: its Claude instructions
@@ -145,13 +145,13 @@ async function start() {
       </div>
     </form>
 
-    <p v-if="!shown.length && !adding" class="m-0 text-sm text-(--color-muted)">No pairs.</p>
+    <p v-if="!shown.length && !adding" class="m-0 text-sm text-(--color-muted)">No Macs are linked.</p>
     <div class="space-y-2">
       <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :standing="standing(p, pairs)" :other="other(p)" :blocked="blocked(p)" @changed="refresh" />
     </div>
     <template v-if="removed.length">
       <button type="button" class="btn mt-3" data-test="show-removed" :aria-expanded="showRemoved" @click="showRemoved = !showRemoved">
-        {{ showRemoved ? 'Hide removed pairs' : `Removed pairs (${removed.length})` }}
+        {{ showRemoved ? 'Hide removed links' : `Removed links (${removed.length})` }}
       </button>
       <div v-if="showRemoved" class="mt-2 space-y-2">
         <OffloadSetup v-for="p in removed" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" @changed="refresh" />

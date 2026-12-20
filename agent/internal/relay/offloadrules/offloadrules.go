@@ -498,7 +498,7 @@ func Do[T any](f func() T) (out T, err error) {
 func (st *Setup) pair(id any) *Pair {
 	s, _ := id.(string)
 	p := st.S.Pairs[s]
-	need(p != nil, 404, "no such pair")
+	need(p != nil, 404, "no such link")
 	return p
 }
 
@@ -621,7 +621,7 @@ func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, 
 		s, ok := m.(string)
 		_, known := machines[s]
 		need(ok && known, 404, "unknown machine")
-		need(machines[s].Mode != "container", 409, fmt.Sprintf("%s only runs containers, so it can't be in a pair", s))
+		need(machines[s].Mode != "container", 409, fmt.Sprintf("%s only runs containers, so it can't be linked", s))
 	}
 	l, f := leader.(string), follower.(string)
 	need(l != f, 400, "the leader and follower must be different Macs")
@@ -671,7 +671,7 @@ func (st *Setup) Retry(pairID any, user string, installClaude any) *Pair {
 	p := st.pair(pairID)
 	need(p.Run.State == "failed" || p.Run.State == "cancelled", 409, "only a failed or cancelled run can be retried")
 	need(p.Run.Kind != "forward", 409, "a port the leader asked for is asked for again by the leader")
-	need(!p.removed() || p.Run.Kind == "remove", 409, "that pair has been removed")
+	need(!p.removed() || p.Run.Kind == "remove", 409, "that link has been removed")
 	need(!p.Gone, 409, "one of its Macs was removed from Fleet")
 	st.checkRoles(p.Leader, p.Follower, p)
 	primary := p.Run.Primary
@@ -695,9 +695,9 @@ func (st *Setup) Update(pairID any, user string, forwards any) *Pair {
 	}
 	ports, ok := PortsOK(forwards)
 	need(ok, 400, "ports must be up to 8 different numbers from 1024 to 65535")
-	need(!p.removed() && !p.Gone, 409, "that pair has been removed")
-	need(p.Access != nil && p.Run.Host != nil, 409, "only a pair that's set up can be updated")
-	need(!isActive(p.Run.State), 409, "a run for this pair is still going")
+	need(!p.removed() && !p.Gone, 409, "that link has been removed")
+	need(p.Access != nil && p.Run.Host != nil, 409, "only a link that's set up can be updated")
+	need(!isActive(p.Run.State), 409, "a run for this link is still going")
 	st.checkRoles(p.Leader, p.Follower, p)
 	st.newRun(p, "update", false)
 	slices.Sort(ports)
@@ -724,7 +724,7 @@ func (st *Setup) SetAutoUpdate(pairID any, user string, on any) *Pair {
 	p := st.pair(pairID)
 	o, ok := on.(bool)
 	need(ok, 400, "say whether Fleet may update offload by itself")
-	need(!p.removed() && !p.Gone, 409, "that pair has been removed")
+	need(!p.removed() && !p.Gone, 409, "that link has been removed")
 	tried := ""
 	if p.AutoUpdate != nil {
 		tried = p.AutoUpdate.Tried
@@ -790,7 +790,7 @@ func (st *Setup) SetForwarding(pairID any, user string, on, only any) *Pair {
 	}
 	ports, ok := PortsOK(only)
 	need(ok, 400, "ports must be up to 8 different numbers from 1024 to 65535")
-	need(!p.removed() && !p.Gone, 409, "that pair has been removed")
+	need(!p.removed() && !p.Gone, 409, "that link has been removed")
 	var asked []int
 	for port, origin := range p.ForwardOrigins {
 		if origin != nil && origin.Asked {
@@ -806,7 +806,7 @@ func (st *Setup) SetForwarding(pairID any, user string, on, only any) *Pair {
 	taking := isActive(run.State) && run.Kind == "update" && !anyIn(asked, runForwards)
 	takeBack := !o && !taking && anyIn(p.forwards(), asked)
 	if takeBack {
-		need(!isActive(p.Run.State), 409, "a run for this pair is still going; try once it ends")
+		need(!isActive(p.Run.State), 409, "a run for this link is still going; try once it ends")
 	}
 	slices.Sort(ports)
 	p.AllowForwards = &AllowForwards{On: o, Only: ports, By: user, At: st.Now}
@@ -865,14 +865,14 @@ func (st *Setup) AskForward(machine string, follower, port any) Answer {
 	allow := p.AllowForwards
 	refuse := func(why string) Answer { return Answer{"refused", why} }
 	if allow == nil || !allow.On {
-		return refuse("Allow port forwarding is off for this pair on Fleet's dashboard")
+		return refuse("Allow port forwarding is off for this link on Fleet's dashboard")
 	}
 	if len(allow.Only) > 0 && !slices.Contains(allow.Only, n) {
 		names := make([]string, len(allow.Only))
 		for i, x := range allow.Only {
 			names[i] = strconv.Itoa(x)
 		}
-		return refuse("the pair allows the leader to open only " + strings.Join(names, ", "))
+		return refuse("the link allows the leader to open only " + strings.Join(names, ", "))
 	}
 	all := slices.Clone(p.forwards())
 	if !slices.Contains(all, n) {
@@ -880,10 +880,10 @@ func (st *Setup) AskForward(machine string, follower, port any) Answer {
 	}
 	slices.Sort(all)
 	if len(all) > MaxForwards {
-		return refuse(fmt.Sprintf("the pair already has %d ports, the most it can have", MaxForwards))
+		return refuse(fmt.Sprintf("the link already has %d ports, the most it can have", MaxForwards))
 	}
 	if p.Access == nil || p.Run.Host == nil {
-		return refuse("the pair isn't set up")
+		return refuse("the link isn't set up")
 	}
 	for _, m := range []string{p.Leader, p.Follower} {
 		if st.running(m, nil) {
@@ -921,9 +921,9 @@ func (st *Setup) forwardStatus(port int, p *Pair) Answer {
 // Remove: access ends now. The cleanup on each Mac is a run of its own.
 func (st *Setup) Remove(pairID any, user string) *Pair {
 	p := st.pair(pairID)
-	need(!p.removed(), 409, "that pair has been removed")
+	need(!p.removed(), 409, "that link has been removed")
 	if isActive(p.Run.State) {
-		st.end(p, "cancelled", "the pair was removed")
+		st.end(p, "cancelled", "the link was removed")
 	}
 	if p.Access != nil {
 		k := p.Access.Key // pairs approved before last_key was kept
@@ -1245,7 +1245,7 @@ func (st *Setup) SubmitPlan(machine string, runID, boot, text, sent any) string 
 			}
 		}
 		if !ok {
-			why := fmt.Sprintf("a port the leader asks for may only change the pair's ports, and %s's plan does more", machine)
+			why := fmt.Sprintf("a port the leader asks for may only change the link's ports, and %s's plan does more", machine)
 			if run.Kind == "update" {
 				why = fmt.Sprintf("Fleet updates offload by itself only when nothing else changes, and %s's plan does more: use Update offload to read and approve it", machine)
 			}
@@ -1392,7 +1392,7 @@ func (st *Setup) Request(machine string, runID, boot, request, kind, text, sent 
 		if run.Kind == "update" {
 			st.end(p, "failed", "Fleet updates offload by itself only when nothing else changes: use Update offload to read and approve this")
 		} else {
-			st.end(p, "failed", "a port the leader asks for may only change the pair's ports")
+			st.end(p, "failed", "a port the leader asks for may only change the link's ports")
 		}
 		return "denied"
 	}
@@ -1409,7 +1409,7 @@ func (st *Setup) checkAccess(p *Pair, machine string, value map[string]any) {
 	need(ok && port == st.SSHPort(p.Follower) && port != 0, 403,
 		"relay access can only open the follower's SSH port")
 	for _, o := range st.S.Pairs {
-		need(!(o != p && o.Access != nil && o.Access.Key == value["key"]), 409, "another pair uses that key")
+		need(!(o != p && o.Access != nil && o.Access.Key == value["key"]), 409, "another link uses that key")
 	}
 }
 
