@@ -406,9 +406,9 @@ func offloadView(p *offloadrules.Pair) map[string]any {
 	}
 	return map[string]any{"id": p.ID, "leader": p.Leader, "follower": p.Follower, "folders": p.Folders, "docker": p.Docker,
 		"by": p.By, "created": p.Created, "removed": p.Removed, "forwards": forwards, "connected": p.Access != nil,
-		"allow_forwards": allow, "forward_origins": origins, "auto_update": p.AutoOn(),
+		"allow_forwards": allow, "forward_origins": origins, "auto_update": p.AutoOn(), "shared": p.Shared,
 		"run": map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "started": run.Started, "ended": run.Ended,
-			"why": run.Why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto,
+			"why": run.Why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto, "primary": run.Primary,
 			"macs": macs, "requests": requests}}
 }
 
@@ -441,6 +441,28 @@ func (s *Server) offloadAudit(w http.ResponseWriter, r *http.Request) {
 	httpx.Reply(w, 200, map[string]any{"entries": s.Offload.readAudit()})
 }
 
+// offloadMachines is the active Macs as the pairs' rules need them, each asked whether its Fleet and offload can
+// be in a follower's pairs with several leaders. One that's offline, or from before that, can't.
+func (s *Server) offloadMachines(ctx context.Context, ms []*machines.Machine) map[string]offloadrules.Machine {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	shares := make([]bool, len(ms))
+	var wg sync.WaitGroup
+	for i, m := range ms {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			shares[i] = s.macStatus(ctx, m)["offload_shared"] == true
+		}()
+	}
+	wg.Wait()
+	tunnel, known := offloadTunnel(ms), map[string]offloadrules.Machine{}
+	for i, m := range ms {
+		known[m.ID] = offloadrules.Machine{Mode: string(m.ModeOf()), TunnelKey: tunnel(m.ID), Shares: shares[i]}
+	}
+	return known
+}
+
 // offloadAdmin: an admin makes a pair, or acts on one.
 func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -467,19 +489,22 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 		if act == "" {
 			act = r.PathValue("action")
 		}
+		// What each Mac says of itself is asked before the pairs are locked.
+		known := map[string]offloadrules.Machine{}
+		if act == "create" || act == "primary" {
+			known = s.offloadMachines(r.Context(), ms)
+		}
 		out, err := updateOffload(s, func(st *offloadrules.Setup) map[string]any {
 			var p *offloadrules.Pair
 			switch act {
 			case "create":
-				known := map[string]offloadrules.Machine{}
-				for _, m := range ms {
-					known[m.ID] = offloadrules.Machine{Mode: string(m.ModeOf()), TunnelKey: offloadTunnel(ms)(m.ID)}
-				}
 				p = st.Create(known, get("leader"), get("follower"), get("folders"), get("docker"), user, installClaude)
 			case "retry":
 				p = st.Retry(id, user, installClaude)
 			case "update":
 				p = st.Update(id, user, get("forwards"))
+			case "primary":
+				p = st.MakePrimary(known, id, user)
 			case "forwarding":
 				p = st.SetForwarding(id, user, get("on"), get("only"))
 			case "auto-update":
@@ -620,6 +645,10 @@ func offloadJobs(st map[string]any, key string, most int) []map[string]any {
 		repo, _ := j["repo"].(string)
 		job := map[string]any{"id": id, "repo": cut(repo, 200), "command": cut(command, 200), "agent": j["agent"] == true,
 			"started": number(j["started"]), "timeout": number(j["timeout"])}
+		// Which of the follower's leaders sent it, by its Fleet name. A job from before they said has none.
+		if leader, _ := j["leader"].(string); machines.MachineID.MatchString(leader) {
+			job["leader"] = leader
+		}
 		if key == "recent" {
 			note, _ := j["note"].(string)
 			state, _ := j["state"].(string)
