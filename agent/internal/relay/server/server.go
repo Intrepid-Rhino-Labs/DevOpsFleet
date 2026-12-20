@@ -54,6 +54,7 @@ type Server struct {
 	// StatusOf, when set, stands in for reading a Mac's /status through its tunnel (tests).
 	StatusOf func(ctx context.Context, m *machines.Machine) map[string]any
 	Gateway  *sshgw.Gateway
+	said     limitsSaid
 	// Static is the dashboard as built: index.html, join.html, term.html, screen.html, assets/, static/.
 	Static fs.FS
 	// Plain serves over plain HTTP (tests and the loopback test site): no Secure cookies, ws: not wss:.
@@ -83,6 +84,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/machines/{id}/revoke", s.revoke)
 	mux.HandleFunc("GET /api/machines/{id}/access", s.getAccess)
 	mux.HandleFunc("PUT /api/machines/{id}/access", s.putAccess)
+	mux.HandleFunc("GET /api/machines/{id}/limits", s.getLimits)
+	mux.HandleFunc("PUT /api/machines/{id}/limits", s.putLimits)
 	mux.HandleFunc("POST /api/machines/{id}/owner", s.giveMachine)
 	mux.HandleFunc("POST /api/machines/{id}/screens/{n}/end", s.endScreen)
 	mux.HandleFunc("POST /api/machines/{id}/update", s.askUpdate)

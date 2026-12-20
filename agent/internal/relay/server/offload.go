@@ -225,9 +225,9 @@ func (s *Server) opens() []offloadrules.Open {
 		return nil
 	}
 	// Only while the follower's owner lets the leader's owner send it jobs.
-	o, allowed := s.owners(), map[string]bool{}
+	o, all, allowed := s.owners(), s.allLimits(), map[string]bool{}
 	for id, p := range st.Pairs {
-		allowed[id] = pairAllowed(o, ms, p.Leader, p.Follower)
+		allowed[id] = pairAllowed(o, ms, p.Leader, p.Follower) && s.heldFor(all, o, ms, p) == ""
 	}
 	return slices.DeleteFunc(offloadrules.Opens(st, s.offloadPort(ms), offloadTunnel(ms)),
 		func(x offloadrules.Open) bool { return !allowed[x.Pair] })
@@ -500,12 +500,12 @@ func (s *Server) offloadList(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	by, o := s.person(r), s.owners()
+	by, o, all := s.person(r), s.owners(), s.allLimits()
 	out, err := updateOffload(s, func(st *offloadrules.Setup) map[string]any {
 		pairs := []map[string]any{}
 		for _, p := range sortedPairs(st.S) {
 			if rights := s.pairRights(by, o, ms, p.Leader, p.Follower); rights.any() || rights.admin {
-				pairs = append(pairs, offloadView(st.S, p, rights))
+				pairs = append(pairs, s.pairLimits(offloadView(st.S, p, rights), all, o, ms, p, rights))
 			}
 		}
 		return map[string]any{"pairs": pairs}
@@ -584,7 +584,7 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 		if act == "create" || act == "primary" {
 			known = s.offloadMachines(r.Context(), ms)
 		}
-		o := s.owners()
+		o, all := s.owners(), s.allLimits()
 		out, err := updateOffload(s, func(st *offloadrules.Setup) map[string]any {
 			var p *offloadrules.Pair
 			if act == "create" {
@@ -628,7 +628,8 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			default:
 				panic(&offloadrules.Problem{Code: 404, Text: "not found"})
 			}
-			view := offloadView(st.S, p, s.pairRights(by, o, ms, p.Leader, p.Follower))
+			rights := s.pairRights(by, o, ms, p.Leader, p.Follower)
+			view := s.pairLimits(offloadView(st.S, p, rights), all, o, ms, p, rights)
 			view["applied"] = true // the gateway applies access changes before this answer goes out
 			return view
 		})
@@ -694,7 +695,7 @@ func (s *Server) offloadAgent(w http.ResponseWriter, r *http.Request) {
 	case "task":
 		var t *offloadrules.Task
 		t, err = updateOffload(s, func(st *offloadrules.Setup) *offloadrules.Task { return st.Task(mid, boot) })
-		out = map[string]any{"machine": mid, "task": t}
+		out = map[string]any{"machine": mid, "task": t, "limits": s.takeLimits(m, get("limits"), get("heeds_limits"))}
 	// The leader's offload asks to open a port to one of its followers, then waits for the answer.
 	case "ask-forward":
 		out, err = updateOffload(s, func(st *offloadrules.Setup) offloadrules.Answer {
