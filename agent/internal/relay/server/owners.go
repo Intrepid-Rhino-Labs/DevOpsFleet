@@ -155,6 +155,9 @@ func (s *Server) giveMachine(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logf("owners: %s (%s) gave %s to %s (%s)", owner.Name, owner.ID, m.ID, s.nameOf(b.To), b.To)
+	if err := s.Vaults.forget(m.ID); err != nil {
+		s.logf("vault: forgetting sign-ins for %s: %v", m.ID, err)
+	}
 	s.Gateway.Recheck()
 	httpx.Reply(w, 200, map[string]any{"owner": map[string]string{"id": b.To, "name": s.nameOf(b.To)}})
 }
@@ -187,7 +190,8 @@ func (s *Server) AssignOwners() error {
 	return err
 }
 
-// forget drops everyone's saved screen sign-in for a Mac id: another Mac under that id must never be sent it.
+// forget drops everyone's saved screen sign-in for a Mac id: another Mac under that id, or the same one in someone
+// else's hands, must never be sent it.
 func (v *Vaults) forget(id string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()

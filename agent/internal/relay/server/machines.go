@@ -120,7 +120,8 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request) {
 		// A replaced Mac (often lost or compromised) loses its tunnel now; admin logins gain the new ports.
 		if done.Replaced {
 			s.endOffload(done.Machine.ID)
-		} else if err := s.Vaults.forget(done.Machine.ID); err != nil {
+		}
+		if err := s.Vaults.forget(done.Machine.ID); err != nil {
 			s.logf("vault: forgetting sign-ins for an earlier %s: %v", done.Machine.ID, err)
 		}
 		s.logf("owners: %s (%s) added %s (replaced: %v)", by.Name, by.ID, done.Machine.ID, done.Replaced)

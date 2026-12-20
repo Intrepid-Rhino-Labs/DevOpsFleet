@@ -354,23 +354,49 @@ func TestJoiningMacsCodesAreNeverShownAndOnlyAdminsReject(t *testing.T) {
 	}
 }
 
-func TestADeletedMacsSavedSignInsAreForgotten(t *testing.T) {
-	p := newPeople(t)
+// A saved sign-in goes only to the Mac, and the owner, it was saved for.
+func TestSavedSignInsAreForgottenWhenAMacChangesHands(t *testing.T) {
 	b64 := func(n int) string { return strings.Repeat("A", (n*8+5)/6) }
-	p.max.do("PUT", "/api/vault/passkey", map[string]string{"id": "AAAA"})
-	if res, body := p.max.do("PUT", "/api/vault/studio", map[string]string{"passkey": "AAAA", "salt": b64(32), "iv": b64(12), "ct": b64(24)}); res.StatusCode != 204 {
-		t.Fatalf("%d %s", res.StatusCode, body)
-	}
-	saved := func() bool {
-		_, body := p.max.do("GET", "/api/vault", nil)
-		return strings.Contains(string(body), "studio")
-	}
-	if !saved() {
-		t.Fatal("not saved")
-	}
-	p.admin.do("POST", "/api/machines/studio/revoke", nil)
-	if saved() {
-		t.Fatal("another Mac could join as studio and be sent this password")
+	for how, change := range map[string]func(p *people) *http.Response{
+		"deleted": func(p *people) *http.Response {
+			res, _ := p.admin.do("POST", "/api/machines/studio/revoke", nil)
+			return res
+		},
+		"given away": func(p *people) *http.Response {
+			res, _ := p.ann.do("POST", "/api/machines/studio/owner", map[string]string{"to": p.cy.id()})
+			return res
+		},
+		"replaced": func(p *people) *http.Response {
+			started, err := enroll.Start(context.Background(), p.rl.http.URL, enroll.Request{Hostname: "Studio", Model: "Mac16,9",
+				Arch: "arm64", OS: "macOS 26.2", MacUser: "pat", Pubkey: bare(newSigner(t).PublicKey())})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, _ := p.ann.do("POST", "/api/enrollments/"+started.Request+"/approve",
+				map[string]any{"code": started.PairingCode, "id": "studio", "replace": true})
+			return res
+		},
+	} {
+		t.Run(how, func(t *testing.T) {
+			p := newPeople(t)
+			p.max.do("PUT", "/api/vault/passkey", map[string]string{"id": "AAAA"})
+			if res, body := p.max.do("PUT", "/api/vault/studio", map[string]string{"passkey": "AAAA", "salt": b64(32), "iv": b64(12), "ct": b64(24)}); res.StatusCode != 204 {
+				t.Fatalf("%d %s", res.StatusCode, body)
+			}
+			saved := func() bool {
+				_, body := p.max.do("GET", "/api/vault", nil)
+				return strings.Contains(string(body), "studio")
+			}
+			if !saved() {
+				t.Fatal("not saved")
+			}
+			if res := change(p); res.StatusCode != 200 {
+				t.Fatal(res.StatusCode)
+			}
+			if saved() {
+				t.Fatal("it could be sent to someone else's Mac")
+			}
+		})
 	}
 }
 
