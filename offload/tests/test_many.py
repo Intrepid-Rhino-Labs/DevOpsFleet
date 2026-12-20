@@ -252,6 +252,30 @@ class Setup(unittest.TestCase):
         self.assertEqual((code, out.splitlines()[-1]), (1, "offload: setup mini missing java-21.0.13.1"))
 
 
+class Token(unittest.TestCase):
+    def run_token(self, typed="", tty=True, **kw):
+        calls = []
+        args = mock.Mock(on="mini", remove=kw.get("remove", False))
+        with mock.patch.object(remote, "call", lambda m, c, r, **k: calls.append((m, c, r)) or {"token": "saved"}), \
+                mock.patch.object(cli.getpass, "getpass", lambda ask: typed), mock.patch.object(cli.sys, "stdin") as stdin, \
+                redirect_stdout(io.StringIO()) as out:
+            stdin.isatty.return_value = tty
+            try:
+                cli.cmd_token(args, {"followers": {"mini": conn("mini")}})
+            except ValueError as e:
+                return calls, str(e)
+        return calls, out.getvalue()
+
+    def test_a_person_types_it_and_it_is_never_shown(self):
+        calls, out = self.run_token("sk-ant-\n oat01-abc\n")
+        self.assertEqual(calls, [("mini", "setup", {"token": "sk-ant-oat01-abc"})])
+        self.assertNotIn("sk-ant", out)
+        self.assertTrue(out.endswith("offload: token saved on mini\n"))
+        self.assertEqual(self.run_token("x", tty=False)[0], [])
+        self.assertEqual(self.run_token(" ")[0], [])
+        self.assertEqual(self.run_token(tty=False, remove=True)[0], [("mini", "setup", {"token": None})])
+
+
 class BatterySetting(unittest.TestCase):
     def load(self, remote):
         with tempfile.TemporaryDirectory() as t:

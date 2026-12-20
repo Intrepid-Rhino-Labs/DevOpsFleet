@@ -218,8 +218,16 @@ class Finder:
         parts = snap.rel.split(os.sep)
         for n in range(1, len(parts)):
             self.add_folder(os.path.join(self.home, *parts[:n]))
+        # Only folders that something is sent from. Rules in any other, such as an ignored scratch folder, are for files
+        # the other Mac doesn't get, so they can't stop the job either.
+        sent = {snap.root}
+        for path in snap.manifest:
+            folder = os.path.dirname(os.path.join(snap.root, path))
+            while folder not in sent:
+                sent.add(folder)
+                folder = os.path.dirname(folder)
         for d, dirs, _ in os.walk(snap.root):
-            dirs[:] = sorted(n for n in dirs if n not in SKIP and n != ".claude"
+            dirs[:] = sorted(n for n in dirs if n not in SKIP and n != ".claude" and os.path.join(d, n) in sent
                              and not os.path.lexists(os.path.join(d, n, ".git")))
             self.add_folder(d)
         # Tracked files in skipped folders are copied too, so their imports need checking.

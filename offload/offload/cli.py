@@ -1,6 +1,7 @@
 """The offload command."""
 import argparse
 import base64
+import getpass
 import hashlib
 import io
 import json
@@ -454,6 +455,23 @@ def cmd_agent(args, config):
     return jobs.run(args, config, snap, found, sync)
 
 
+def cmd_token(args, config):
+    """Gives a follower the Claude token this Mac's agent jobs sign in with there. A person types it: it's read without
+    being shown, and goes only to that follower."""
+    machine = target(args, config)
+    if args.remove:
+        token = None
+    elif not sys.stdin.isatty():
+        raise ValueError("run this yourself in a terminal: it asks for a token, which no session should handle")
+    else:
+        print("Run `claude setup-token` in another window, signed in to the account to use. Then paste the token here.")
+        token = "".join(getpass.getpass("Token (not shown): ").split())  # a wrapped paste has line breaks in it
+        if not token:
+            raise ValueError("no token was given, so nothing changed")
+    print("offload: token %s on %s" % (remote.call(machine, "setup", {"token": token}, timeout=60)["token"], machine))
+    return 0
+
+
 def cmd_docker(args, config):
     m = target(args, config)
     d = remote.call(m, "docker", {"action": args.action}, timeout=1600)["docker"]
@@ -561,6 +579,10 @@ def main(argv=None):
     p.add_argument("--clean", action="store_true", help="start with an empty workspace")
     p.set_defaults(run=cmd_agent)
 
+    p = sub.add_parser("token", help="set the Claude token this Mac's agent jobs use on a follower; run it yourself in a terminal")
+    p.add_argument("--on", metavar="NAME", help="the follower; needed when there are several")
+    p.add_argument("--remove", action="store_true", help="delete the one that's there")
+    p.set_defaults(run=cmd_token)
     p = sub.add_parser("docker", help="offload's own Colima on the other Mac")
     p.add_argument("action", choices=("start", "stop", "status"))
     p.add_argument("--on", metavar="NAME", help="the follower; needed when there's more than one")

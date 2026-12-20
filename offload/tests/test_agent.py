@@ -211,7 +211,7 @@ class Agents(unittest.TestCase):
         self.assertEqual(box["network"]["allowedDomains"], list(w.PACKAGE_SITES))
         home = os.path.realpath(os.path.expanduser("~"))
         for p in (os.path.join(home, ".ssh"), os.path.join(home, "Library/Keychains"),
-                  os.path.join(self.root, w.TOKEN), os.path.join(self.root, "work"), os.path.join(self.root, "jobs")):
+                  os.path.join(self.root, w.TOKEN), os.path.join(self.root, "leaders"), os.path.join(self.root, "work"), os.path.join(self.root, "jobs")):
             self.assertIn(p, box["filesystem"]["denyRead"])
         # Claude's own tools: deny rules win, so none may cover the copy; other workspaces and jobs are closed.
         for p in (os.path.join(home, ".ssh"), os.path.join(self.root, w.TOKEN), other, os.path.join(self.root, "jobs")):
@@ -439,6 +439,52 @@ class Agents(unittest.TestCase):
         self.assertIn("can't be read", self.start()["note"])
         os.remove(os.path.join(self.root, w.TOKEN))
         self.assertIn("no Claude token", self.start()["note"])
+
+    def owners(self, *leaders):
+        with open(os.path.join(self.root, w.LIMITS), "w") as f:
+            json.dump({"others": {}, "mine": {}, "leaders": list(leaders)}, f)
+
+    def test_another_persons_agents_never_use_the_owners_token(self):
+        theirs = "sk-ant-oat01-" + "0ther" * 12
+        self.owners("m5")
+        note = self.start(leader="tays-mac")["note"]
+        self.assertIn("agents from tays-mac need a Claude token of their own", note)
+        self.assertIn("can't tell whose", self.start()["note"])  # it doesn't say who it is
+        self.assertFalse(os.path.exists(os.path.join(self.tool, "called.json")))
+        self.assertEqual(w.save_token(theirs, "tays-mac", self.root), {"token": "saved"})
+        path = w.token_path(self.root, "tays-mac")
+        self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+        for leader, token in (("tays-mac", theirs), ("m5", TOKEN)):
+            job = self.start(leader=leader)["job"]
+            self.assertEqual(self.wait(job)["state"], "passed")
+            self.assertEqual(self.called()["token"], token)
+            self.assertNotIn(token.encode(), self.everything_saved(job))
+        with open(os.path.join(self.root, w.LIMITS), "w") as f:
+            f.write("{")
+        self.assertIn("can't tell whose", self.start(leader="m5")["note"])
+
+    def test_without_fleets_list_the_primary_leader_is_the_owners(self):
+        with open(os.path.join(self.root, w.PRIMARY), "w") as f:
+            f.write("m5")
+        self.assertEqual((w.token_leader("m5", self.root), w.token_leader("mini", self.root)), ("", "mini"))
+
+    def test_saving_and_removing_a_token(self):
+        self.owners("m5")
+        for bad in ("", "short", "has a space in it, so it is not one", "x" * 1001, 5):
+            with self.assertRaisesRegex(w.Refused, "isn't a token") as e:
+                w.save_token(bad, "m5", self.root)
+            self.assertNotIn("has a space", str(e.exception))
+        with self.assertRaises(w.Refused):
+            w.save_token(TOKEN, "../m5", self.root)
+        new = "sk-ant-oat01-" + "newer" * 12
+        w.save_token(new, "m5", self.root)
+        self.assertEqual(w.read_token(self.root, "m5"), new)
+        self.assertEqual([n for n in os.listdir(self.root) if n.startswith(".token")], [])
+        rows = lambda leader: w.token_row(self.root, leader)
+        self.assertEqual((rows("m5")[0], rows(None)[0], rows("mini")), (True, True, (False, w.TOKEN_OWN)))
+        self.assertEqual(w.save_token(None, "mini", self.root), {"token": "there was none"})
+        self.assertEqual(w.save_token(None, "m5", self.root), {"token": "removed"})
+        self.assertFalse(rows("m5")[0])
 
     def test_without_claude_installed_its_refused(self):
         os.remove(os.path.join(self.tool, ".offload-tool.json"))

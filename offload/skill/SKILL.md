@@ -107,6 +107,9 @@ first, quiet periods, `unknown`, and cancelling only your own jobs.
 offload agent --on NAME --cwd ~/projects/app --prompt-file <scratchpad>/task.md --budget 5 --timeout 60m --out <scratchpad>/offload
 ```
 
+If it's refused because there's no Claude token for this Mac's agents, ask the user to run `claude setup-token` and then
+`offload token --on NAME` in their own terminal. Never ask for, read or handle the token yourself.
+
 - Write the prompt as you would for a subagent: the goal, what you already know, the files, and how to check the
   result. It can't ask you anything, and it can't see this conversation.
 - It can't push, deploy, use credentials or Docker, and its commands reach only package sites.

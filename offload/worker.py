@@ -588,7 +588,7 @@ def install_archive(tool, root):
         shutil.rmtree(tmp)
 
 
-def setup(tools, check, root=None):
+def setup(tools, check, root=None, leader=None):
     """Checks each tool and, unless check, installs what's missing. One failure doesn't stop the rest."""
     root = root or ROOT
     os.makedirs(os.path.join(root, "tools"), mode=0o700, exist_ok=True)
@@ -629,7 +629,7 @@ def setup(tools, check, root=None):
             results.append(["python " + tools["python"], did if ok else "missing", text])
         else:
             results.append(["python " + tools["python"], "missing", "needs uv"])
-    return results + system_rows(root)
+    return results + system_rows(root, leader)
 
 
 # ---- what offload can't install: someone has to do it on the Mac itself ----
@@ -640,6 +640,7 @@ XCODE_APP = "/Applications/Xcode.app"
 XCODE_DEV = XCODE_APP + "/Contents/Developer"
 HERE = '/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here'
 TOKEN_HOW = "in a terminal there: claude setup-token, then save it as ~/offload/claude-token (see offload's README)"
+TOKEN_OWN = "for agents from your Mac, in a terminal on it: claude setup-token, then offload token --on and this follower"
 
 
 FIRST_LAUNCH = "Xcode has components of its own to install"
@@ -677,7 +678,16 @@ def ui_state(root):
     return False, "automation mode needs a password each time"
 
 
-def system_rows(root):
+def token_row(root, leader):
+    """(whether this leader's agents can sign in, what to do if not)"""
+    try:
+        whose = token_leader(leader, root) if leader else ""
+    except Refused as e:
+        return False, str(e)
+    return os.path.isfile(token_path(root, whose)), TOKEN_OWN if whose else TOKEN_HOW
+
+
+def system_rows(root, leader=None):
     """[name, state, text] for what offload never installs. "needs you" says what to do, and never fails a job
     that doesn't ask for it with --needs."""
     def row(name, ok, text, how):
@@ -709,7 +719,8 @@ def system_rows(root):
     if not ui and "password" in why:
         here.append("--ui")
     rows.append(row("ui", ui, "on-screen tests can start by themselves", why + (": setup --here --ui" if "password" in why else "")))
-    rows.append(row("claude token", os.path.isfile(token_path(root)), "for offload agent", TOKEN_HOW))
+    signed, how = token_row(root, leader)
+    rows.append(row("claude token", signed, "for offload agent", how))
     desktop = desktop_running()
     rows.append(row("docker (colima)", not desktop, "running" if docker_ready(root) else "starts with a Docker job",
                     "quit Docker Desktop there: Colima won't start beside it"))
@@ -2393,17 +2404,71 @@ if re.search(r"(^|[^A-Za-z0-9_.-])(pkill|killall)([^A-Za-z0-9_.-]|$)", cmd):
 """
 
 
-def token_path(root):
-    return os.path.join(root, TOKEN)
+TOKEN_FORM = re.compile(r"[A-Za-z0-9_-]{20,1000}\Z")
 
 
-def read_token(root):
-    """The agent's sign-in token. Refused unless it's a private file of this user's, so nothing else could have
-    put it there or read it."""
-    path = token_path(root)
+def token_path(root, leader=None):
+    """The token of this Mac's owner, or with leader, the one for agents from another person's Mac."""
+    return os.path.join(leader_home(leader, root), TOKEN) if leader else os.path.join(root, TOKEN)
+
+
+def token_leader(leader, root):
+    """Whose token a leader's agents use: "" for this Mac's owner's, or the leader's name for its own. The owner's Macs
+    are the ones Fleet lists in LIMITS. Without that file, the primary leader is taken to be one. A leader never gets
+    another's token instead of a missing one. This keeps accounts apart; it doesn't hide the files, as any job can read
+    what this user can."""
+    try:
+        with open(os.path.join(root, LIMITS), encoding="utf-8") as f:
+            owners = json.load(f)["leaders"]
+        if not isinstance(owners, list):
+            raise ValueError("leaders isn't a list")
+    except FileNotFoundError:
+        return shared_leader(leader, root)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Refused("it can't tell whose Claude account to use: ~/offload/%s can't be read" % LIMITS)
+    if not isinstance(leader, str) or not LEADER.match(leader):
+        raise Refused("it can't tell whose Claude account to use: the job doesn't say which Mac sent it")
+    return "" if leader in owners else leader
+
+
+def save_token(token, leader, root=None):
+    """Keeps the token that a leader's agents sign in with, or removes it when token is None. Never says what it is."""
+    root = root or ROOT
+    whose = token_leader(leader, root)
+    path = token_path(root, whose)
+    if token is None:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            return {"token": "there was none"}
+        return {"token": "removed"}
+    if not isinstance(token, str) or not TOKEN_FORM.match(token):
+        raise Refused("that isn't a token from claude setup-token")
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".token.")  # only this user can read it
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(token + "\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError:
+        os.unlink(tmp)
+        raise
+    return {"token": "saved"}
+
+
+def read_token(root, leader=None):
+    """The sign-in token for a leader's agents. Refused unless it's a private file of this user's, so nothing else could
+    have put it there or read it."""
+    whose = token_leader(leader, root)
+    path = token_path(root, whose)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
+        if whose:
+            raise Refused("agents from %s need a Claude token of their own here, and there's none. A person adds it there, "
+                          "in a terminal: claude setup-token, then offload token --on and this Mac's name" % whose)
         raise Refused("there's no Claude token for agents (%s); see offload's README" % path)
     except OSError as e:
         raise Refused("the Claude token can't be read: %s" % e)
@@ -2416,7 +2481,7 @@ def read_token(root):
         text = os.read(fd, 4097).decode("ascii", "replace").strip()
     finally:
         os.close(fd)
-    if not re.match(r"[A-Za-z0-9_-]{20,1000}\Z", text):
+    if not TOKEN_FORM.match(text):
         raise Refused("the Claude token file doesn't hold a token")
     return text
 
@@ -2442,7 +2507,7 @@ def check_agent(req, root):
         raise Refused("the model must be one of " + ", ".join(AGENT_MODELS))
     if req["timeout"] <= 2 * AGENT_SPARE:
         raise Refused("an agent job needs a time limit over %d minutes" % (2 * AGENT_SPARE // 60))
-    read_token(root)
+    read_token(root, req.get("leader"))
     tool = os.path.join(root, "tools", "claude-" + AGENT_CLAUDE)
     if read_json(os.path.join(tool, ".offload-tool.json")) is None:
         raise Refused("it doesn't have claude-%s (offload setup)" % AGENT_CLAUDE)
@@ -2463,7 +2528,7 @@ def agent_settings(home, root, src, d):
     """Claude's settings for an agent job: its sandbox, and what its own tools may do."""
     real = os.path.realpath
     home = real(home)
-    secrets = [os.path.join(home, p) for p in AGENT_SECRETS] + [token_path(real(root))]
+    secrets = [os.path.join(home, p) for p in AGENT_SECRETS] + [token_path(real(root)), os.path.join(real(root), "leaders")]
     # Other workspaces and jobs are closed, and only this one's copy and temporary folder are opened again.
     closed = [os.path.join(real(root), "work"), os.path.join(real(root), "jobs"), os.path.join(real(root), "unsure")]
     tmp = os.path.join(real(d), "tmp")
@@ -2757,7 +2822,7 @@ def agent_run(d, root=None, home=None):
         agent_says("Go modules: " + line)
     agent_says("recording the copy as it arrived")
     make_baseline(d, src)
-    token = read_token(root)
+    token = read_token(root, job.get("leader"))
     env = dict(os.environ, CLAUDE_CODE_OAUTH_TOKEN=token, DISABLE_AUTOUPDATER="1",
                CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", HOME=home or os.path.expanduser("~"))
     # Cancelling, or the job's own limit, signals the job's group. Claude isn't in it, so it can't leave its commands
@@ -2942,7 +3007,9 @@ def main(argv, stdin, stdout):
         elif command == "docker":
             reply = {"docker": control_docker(req["action"])}
         elif command == "setup":
-            reply = {"tools": setup(req["tools"], req["check"])}
+            # A token comes in the request, never on a command line, where any program could read it.
+            reply = (save_token(req["token"], req.get("leader")) if "token" in req
+                     else {"tools": setup(req["tools"], req["check"], leader=req.get("leader"))})
         elif command == "user":
             reply = sync_user(req["files"], req["check"], shared=req["shared"])
         elif command == "compare":
