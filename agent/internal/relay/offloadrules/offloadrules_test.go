@@ -1042,6 +1042,46 @@ func TestAMacIsNeverInTwoRuns(t *testing.T) {
 	eq(t, n, 1)
 }
 
+func TestAutomaticUpdatesAreOneSettingForALeader(t *testing.T) {
+	set := func(pid string, on bool) func(*Setup) any {
+		return func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", on) }
+	}
+	f := newFx(t)
+	first := f.toReady()
+	second := f.create("lead", "other")
+	f.cancel(second)
+	f.do(set(second, false)) // set on one pair, off for both
+	eq(t, []any{f.state.AutoOn("lead"), f.candidates(), f.autoStart(first, "1/1")}, []any{false, []string{}, false})
+	eq(t, f.state.AutoOn("other"), true) // another Mac's is its own
+	f.do(set(first, true))
+	eq(t, []any{f.state.AutoOn("lead"), f.candidates()}, []any{true, []string{first}})
+
+	// From when each pair had its own: one that was off holds the leader's, and still does once that pair ends.
+	for _, gone := range []bool{false, true} {
+		f := newFx(t)
+		first := f.toReady()
+		second := f.create("lead", "other")
+		f.pair(second).AutoUpdate = &AutoUpdate{By: "admin", At: 5}
+		f.pair(first).AutoUpdate = &AutoUpdate{On: true, Tried: "1/1"}
+		eq(t, f.state.AutoOn("lead"), false)
+		if gone {
+			f.do(goneFn("other"))
+		} else {
+			f.do(removeFn(second))
+		}
+		eq(t, f.state.AutoOn("lead"), false)
+		eq(t, *f.pair(first).AutoUpdate, AutoUpdate{By: "admin", At: 5, Tried: "1/1"})
+	}
+
+	// A new pair of a leader whose updates are off is held too, even once the older pair is removed.
+	f = newFx(t)
+	first = f.toReady()
+	f.do(set(first, false))
+	second = f.create("lead", "other")
+	f.do(removeFn(first))
+	eq(t, []any{f.state.AutoOn("lead"), f.pair(second).AutoUpdate.On}, []any{false, false})
+}
+
 func TestARemovedPairCannotBeRetriedOnceAMacIsGone(t *testing.T) {
 	f := newFx(t)
 	pid := f.toReady()
@@ -1793,7 +1833,7 @@ func TestTheRelayTriesOnceForEachFleetVersionAndOnlyWhenThePairIsFree(t *testing
 
 	// Turned off, nothing starts; what was tried is kept for when it's turned on again.
 	f.do(func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", false) })
-	eq(t, []any{f.pair(pid).AutoOn(), f.candidates(), f.autoStart(pid, "3/1")}, []any{false, []string{}, false})
+	eq(t, []any{f.state.AutoOn("lead"), f.candidates(), f.autoStart(pid, "3/1")}, []any{false, []string{}, false})
 	f.refused(400, func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", "yes") })
 	f.do(func(s *Setup) any { return s.SetAutoUpdate(pid, "admin", true) })
 	eq(t, []any{f.autoStart(pid, "2/1"), f.autoStart(pid, "3/1")}, []any{false, true})

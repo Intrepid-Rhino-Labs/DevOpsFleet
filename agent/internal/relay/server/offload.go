@@ -443,7 +443,7 @@ func offloadReply(w http.ResponseWriter, out any, err error) {
 // offloadView is a pair for the dashboard, and what the person may do with it. Requests that have been decided keep
 // their text in the audit log only. An admin who owns neither Mac sees that the pair is there and how it's going, not
 // what its Macs say.
-func offloadView(p *offloadrules.Pair, rights pairRights) map[string]any {
+func offloadView(st *offloadrules.State, p *offloadrules.Pair, rights pairRights) map[string]any {
 	run := p.Run
 	macs, why := map[string]any{}, run.Why
 	if !rights.any() {
@@ -487,7 +487,7 @@ func offloadView(p *offloadrules.Pair, rights pairRights) map[string]any {
 	}
 	return map[string]any{"id": p.ID, "leader": p.Leader, "follower": p.Follower, "folders": p.Folders, "docker": p.Docker,
 		"by": p.By, "created": p.Created, "removed": p.Removed, "forwards": forwards, "connected": p.Access != nil,
-		"allow_forwards": allow, "forward_origins": origins, "auto_update": p.AutoOn(), "shared": p.Shared,
+		"allow_forwards": allow, "forward_origins": origins, "auto_update": st.AutoOn(p.Leader), "shared": p.Shared,
 		"can": rights.can(), "allowed": rights.allowed,
 		"run": map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "started": run.Started, "ended": run.Ended,
 			"why": why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto, "primary": run.Primary,
@@ -505,7 +505,7 @@ func (s *Server) offloadList(w http.ResponseWriter, r *http.Request) {
 		pairs := []map[string]any{}
 		for _, p := range sortedPairs(st.S) {
 			if rights := s.pairRights(by, o, ms, p.Leader, p.Follower); rights.any() || rights.admin {
-				pairs = append(pairs, offloadView(p, rights))
+				pairs = append(pairs, offloadView(st.S, p, rights))
 			}
 		}
 		return map[string]any{"pairs": pairs}
@@ -628,7 +628,7 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			default:
 				panic(&offloadrules.Problem{Code: 404, Text: "not found"})
 			}
-			view := offloadView(p, s.pairRights(by, o, ms, p.Leader, p.Follower))
+			view := offloadView(st.S, p, s.pairRights(by, o, ms, p.Leader, p.Follower))
 			view["applied"] = true // the gateway applies access changes before this answer goes out
 			return view
 		})

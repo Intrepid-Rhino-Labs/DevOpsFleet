@@ -169,6 +169,7 @@ describe('OffloadSetup', () => {
     await w.find('[data-test="details"]').trigger('click');
     const box = w.find('[data-test="auto-update"]');
     expect(box.element.checked).toBe(true); // a pair nobody set either way
+    expect(w.text()).toContain('one setting for all of');
     await box.setValue(false);
     await flushPromises();
     expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/auto-update');

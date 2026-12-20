@@ -24,7 +24,7 @@ any of them from the `fleet` command line or from a browser: a terminal, or a sc
   parallel and send heavy commands to followers. A skill of your own named `offload` is left alone.
   When a Mac's Fleet is updated, the relay updates the offload on its links by itself: it starts the update and approves
   both plans, but only plans that change nothing except offload and its entry script, and add no skill. Anything more waits for a
-  person, and it can be turned off for each link on the dashboard. An offload Fleet didn't install, such as one from
+  person, and it can be turned off for each leader on the dashboard. An offload Fleet didn't install, such as one from
   `offload/install` in a checkout, is never replaced unless someone asks for that.
 - **The relay** (`fleet-relay`: `agent/cmd/fleet-relay`, `agent/internal/relay`, Go): one binary for any
   Linux host. It takes the Macs' tunnels with its own SSH server, serves the dashboard (`web/ui`, Vue, built
