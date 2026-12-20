@@ -272,7 +272,7 @@ def listen(machine, job, forward=None):
             err.close()
             if FORWARD_FAILED in said:
                 raise ForwardFailed("%s refused to listen on 127.0.0.1:%d for the job: the port may be in use there, "
-                                    "or the pair may not allow it (see the pair's ports on Fleet's dashboard)"
+                                    "or the link may not allow it (see the link's ports on Fleet's dashboard)"
                                     % (machine, forward))
 
 

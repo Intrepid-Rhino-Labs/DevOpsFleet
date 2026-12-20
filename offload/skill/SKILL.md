@@ -1,11 +1,11 @@
 ---
 name: offload
-description: Decide where background work should run and send it to one of this Mac's followers (the user's other Macs, paired with this one on Fleet's dashboard), as a command or as a whole task for a remote Claude agent. Use before starting a build, tests, type check, lint, dependency install, simulation or fuzzing run in a repo, before giving a self-contained task to a subagent, when planning work that has independent parts to run in parallel, and when adding, checking or clearing this Mac's quiet periods. A project's own rules can limit what it offloads. Not for quick checks, deploys, releases, signing, Terraform, database migrations, device work, or anything that needs secrets, git history or ARM.
+description: Decide where background work should run and send it to one of this Mac's followers (the user's other Macs, linked to this one on Fleet's dashboard), as a command or as a whole task for a remote Claude agent. Use before starting a build, tests, type check, lint, dependency install, simulation or fuzzing run in a repo, before giving a self-contained task to a subagent, when planning work that has independent parts to run in parallel, and when adding, checking or clearing this Mac's quiet periods. A project's own rules can limit what it offloads. Not for quick checks, deploys, releases, signing, Terraform, database migrations, device work, or anything that needs secrets, git history or ARM.
 ---
 
 # Offload work to a follower
 
-This Mac can have several followers: Macs paired with it on Fleet's dashboard. Offload picks the one with the most
+This Mac can have several followers: Macs linked to it on Fleet's dashboard. Offload picks the one with the most
 room. A follower may serve other leaders too, so its job slots can be full when you have sent it nothing. Never
 cancel or release another leader's job. Followers may be slower than this Mac. The point is to keep load off this Mac, not to finish sooner.
 
@@ -143,9 +143,9 @@ it as `none`. Tell the user, and don't delete the file.
   a test database. Use only test data and throwaway passwords, never real data.
 - **`--forward PORT` lets a job reach this Mac's 127.0.0.1:PORT** at the same port on the follower, for a suite that
   needs a database here (for example a project's API tests: `--forward 5432`, and use `127.0.0.1`, not `localhost`, in
-  its URL). Use it only for a port the project or the user names. A port the pair doesn't have yet is asked for through
-  Fleet, and `run` waits up to 3 minutes: Fleet opens it only if the user turned on the pair's "Allow port forwarding".
-  If it's refused, tell the user the reason; never edit `forwards` or the pair's ports yourself. While the job runs,
+  its URL). Use it only for a port the project or the user names. A port the link doesn't have yet is asked for through
+  Fleet, and `run` waits up to 3 minutes: Fleet opens it only if the user turned on the link's "Allow port forwarding".
+  If it's refused, tell the user the reason; never edit `forwards` or the link's ports yourself. While the job runs,
   anything on the follower can reach that port here. Such a job still counts as using that service: don't run it
   beside other work on the same database.
 - **If a job stays `running` because of a container, or a job is refused because another "may still be using" something,

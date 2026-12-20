@@ -15,7 +15,7 @@ CONNECTIONS = {}
 # Keys and relay logins that control the whole relay. Offload never connects with them.
 ADMIN_KEYS = ("tunnelkit-admin", "tunnelkit-admin.pem")
 ADMIN_LOGINS = ("ubuntu", "root")
-NO_PAIR = "offload connects only through a pair set up on Fleet's dashboard"
+NO_PAIR = "offload connects only through a link set up on Fleet's dashboard"
 SAFE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 # -F none: nothing in ~/.ssh/config applies. Host keys must already be known, on both hops.
 OPTIONS = ["-F", "none", "-T"] + [a for o in (
