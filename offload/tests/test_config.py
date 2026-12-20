@@ -118,7 +118,7 @@ class AskFleet(unittest.TestCase):
 
     def test_a_refusal_says_why(self):
         with self.assertRaisesRegex(ValueError, "Allow port forwarding is off"):
-            self.run_ask([{"asked": True, "state": "refused", "why": "Allow port forwarding is off for this pair"}])
+            self.run_ask([{"asked": True, "state": "refused", "why": "Allow port forwarding is off for this link on Fleet's dashboard"}])
         self.assertFalse(os.path.exists(self.path))
         with self.assertRaisesRegex(ValueError, "Fleet didn't open port 5432 to big: the plan does more"):
             self.run_ask([{"asked": True, "state": "failed", "why": "the plan does more"}])
@@ -130,7 +130,7 @@ class AskFleet(unittest.TestCase):
             self.run_ask([{"asked": True, "state": "busy"}] * 40, wait=60)
 
     def test_a_relay_that_cant_answer_is_named_not_taken_for_fleet_missing(self):
-        trouble = "the relay refused (503): the saved offload pairs can't be read"
+        trouble = "the relay refused (503): the saved offload links can't be read"
         with self.assertRaisesRegex(ValueError, r"after 1 minutes: Fleet's agent can't get an answer from the relay "
                                                 r"\(the relay refused \(503\)"):
             self.run_ask([{"trouble": trouble}] * 40, wait=60)
@@ -194,7 +194,7 @@ class Connection(unittest.TestCase):
     def test_fleets_admin_key_and_login_and_unlimited_keys_are_never_used(self):
         for settings in ({"key": "~/.ssh/tunnelkit-admin"}, {"key": "/k/tunnelkit-admin.pem"}, {"relay_user": "ubuntu"},
                          {"relay_user": "root"}, {"entry": False}, {"hosts": None}):
-            with self.assertRaisesRegex(transport.NoHost, "only through a pair", msg=settings):
+            with self.assertRaisesRegex(transport.NoHost, "only through a link", msg=settings):
                 with mock.patch.dict(transport.SETTINGS, settings):
                     transport.ssh_argv("mini", ["true"], None if settings == {"hosts": None} else "/no/hosts")
 

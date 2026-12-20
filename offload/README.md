@@ -1,6 +1,6 @@
 # offload
 
-Runs heavy background commands on this Mac's followers, the fleet Macs paired with it on Fleet's dashboard, when this
+Runs heavy background commands on this Mac's followers, the fleet Macs linked to it on Fleet's dashboard, when this
 Mac is busy or in a quiet period. A leader may have any number of followers, and a follower any number of leaders,
 one of them primary. No Mac does both. Claude sessions use it through the skill in `skill/`. Projects aren't changed:
 no files, remotes, refs or hooks are added.
@@ -28,12 +28,12 @@ offload/install
 This installs the **committed** code from this checkout in `~/.local/share/fleet-offload`, and links the `offload`
 command (`~/.local/bin`) and the Claude skill (`~/.claude/skills`) to it. Switching Fleet branches doesn't change
 what's installed. Run it again after committing a change. Old versions are kept, so commands that are already running
-aren't affected. It connects only through a pair set up on Fleet's dashboard, which writes its key, `hosts` and
+aren't affected. It connects only through a link set up on Fleet's dashboard, which writes its key, `hosts` and
 `known_hosts`. It never uses Fleet's admin key or relay login.
 
 ## Getting a follower ready
 
-Pair the Macs on Fleet's dashboard first. Then, on the leader:
+Link the Macs on Fleet's dashboard first. Then, on the leader:
 
 ```
 offload setup
@@ -53,7 +53,7 @@ offload: setup NAME missing java-21.0.13.1
 
 A follower that `needs you` still takes every job that doesn't ask for those things with `--needs`.
 
-**What needs you.** Offload never asks for a password over the pair's connection. For the steps that need one,
+**What needs you.** Offload never asks for a password over the link's connection. For the steps that need one,
 setup prints one command to run in a terminal on that Mac:
 
 ```
@@ -122,11 +122,11 @@ except the primary leader's instruction files, synced to `~/.claude`.
 name in `~/offload/primary`, and every request says which leader it's from.
 
 - The primary leader's instruction files go in the follower's `~/.claude`. Each shared leader's go in
-  `~/offload/leaders/NAME/claude`, where its remote agents read them. They stay there after its pair is removed.
+  `~/offload/leaders/NAME/claude`, where its remote agents read them. They stay there after its link is removed.
 - Each leader has its own workspaces, even for a repo at the same path.
 - They share the follower's 2 job slots, its one Docker job and its one agent, first come first served.
 - Only the leader that started a job can cancel it.
-- "Make primary" on the dashboard changes who is primary, once you approve it. If the primary leader's pair is removed,
+- "Make primary" on the dashboard changes who is primary, once you approve it. If the primary leader's link is removed,
   nobody takes its place until you choose.
 
 This keeps leaders apart. It doesn't protect them from each other: any leader can run anything as the follower's user.
@@ -192,9 +192,9 @@ was made, not that the patch is right.
 
 - **It isn't a sandbox.** Jobs run as the same user and can use the network, read that user's files there, and change
   the worker, tools or synced files. Use it only for trusted repos.
-- **A pair's key gives the leader that user's account on the follower.** Its entry script allows only offload's own
+- **A link's key gives the leader that user's account on the follower.** Its entry script allows only offload's own
   requests, but one of them installs the worker the leader sends, so whoever holds the key can run anything as that
-  user. Pair only Macs you trust that way, and keep keys that control more, such as Fleet's admin key, off followers.
+  user. Link only Macs you trust that way, and keep keys that control more, such as Fleet's admin key, off followers.
 - **The secret filter reduces accidents but can't catch everything.** It checks names and contents. Exceptions are
   exact paths, such as `projects/app/tests/key.pem`, in `exceptions` in `~/.config/offload/config.json`.
 - **Offload only promises to stop a job's own process group.** A process that leaves it can outlive its job, and
@@ -269,7 +269,7 @@ jobs down; its load is per thread, and counts only while its CPU is busy too (th
 75%), because a load average stays high for minutes after the work that raised it has ended. On battery it takes jobs only while its charge is at least `battery_min` percent
 (0 allows any charge, 101 never on battery). It also turns jobs down when two are already running.
 
-**Followers.** Fleet writes `followers` when it sets up a pair: each follower's name, with its own key
+**Followers.** Fleet writes `followers` when it sets up a link: each follower's name, with its own key
 (`~/.ssh/fleet_offload_NAME_ed25519`), known-hosts file and machine list. A config from before, with one `machine` and
 `connection`, counts as one follower. `check` and `run` ask every follower at once and choose the one whose CPU is
 least busy now, then the lowest load per thread, then the most free memory, then the fewest jobs, among those that would take the job. The follower
@@ -280,17 +280,17 @@ Quiet periods are in `~/.config/offload/quiet.json`. If that file can't be read,
 **Sharing a port with a job (`run --forward PORT`).** A job can reach one of this Mac's loopback ports, such as a test
 database on 127.0.0.1:54329, at the same port on the follower. Both ends must allow the port:
 
-- this Mac's config lists it in `forwards` (for example `"forwards": [54329]`; empty by default). Fleet adds a pair's
+- this Mac's config lists it in `forwards` (for example `"forwards": [54329]`; empty by default). Fleet adds a link's
   ports there when they're set (below); nothing else should. `run --forward` is refused if nothing listens on the port.
-- the pair's ports on Fleet's dashboard (a set-up pair's Details, "Change ports"). Changing them runs an offload
-  update: the leader's approved plan adds new ones to `forwards` (it never takes one away), and the follower's rewrites the pair key's line in its `authorized_keys` to
+- the link's ports on Fleet's dashboard (a set-up link's Details, "Change ports"). Changing them runs an offload
+  update: the leader's approved plan adds new ones to `forwards` (it never takes one away), and the follower's rewrites the link key's line in its `authorized_keys` to
   `restrict,port-forwarding,permitopen="0.0.0.0:1",permitlisten="127.0.0.1:PORT",command="…entry.py" KEY`: it may
   listen on those loopback ports and open no connections of its own (port 1 on 0.0.0.0 stands for nowhere: sshd has no
   "none" for permitopen in this file, and ignored the whole line that Fleet 0.2.21 and 0.2.22 wrote with it).
 
 **Asking for a port.** Each `run --forward` asks Fleet, because this Mac sharing a port doesn't mean the chosen
-follower's pair allows it; for a port the pair has, the answer comes at once. It leaves an ask in
-`~/.cache/offload/forward-asks/` and waits up to 3 minutes. Fleet's agent sends it to the relay. With the pair's "Allow
+follower's link allows it; for a port the link has, the answer comes at once. It leaves an ask in
+`~/.cache/offload/forward-asks/` and waits up to 3 minutes. Fleet's agent sends it to the relay. With the link's "Allow
 port forwarding" on (and the port in its list of ports, if it has one), the relay opens it with no one approving: a
 "forward" run whose plans may only rewrite the follower's key line and add the port to this Mac's `forwards`; any other
 step fails it. Otherwise `run` says why it was refused. The dashboard shows which ports the leader asked for, and

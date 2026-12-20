@@ -103,7 +103,7 @@ def target(args, config, job=None):
     if len(names) == 1:
         return names[0]
     if not names:
-        raise ValueError("this Mac has no followers yet: pair it with one on Fleet's dashboard")
+        raise ValueError("this Mac has no followers yet: link it to one on Fleet's dashboard")
     raise ValueError("%ssay which follower with --on: %s" % (
         "this Mac has no record of job %s; " % job if job else "", ", ".join(names)))
 
@@ -299,7 +299,7 @@ def cmd_check(args, config):
     def refused():
         answers = ask_all(config, args.needs)
         if not answers:
-            return ["no follower is set up for this Mac: pair one on Fleet's dashboard"]
+            return ["no follower is set up for this Mac: link one on Fleet's dashboard"]
         for m in sorted(answers):
             if answers[m][0]:
                 show(m, answers[m][0])
@@ -420,7 +420,7 @@ def ask_fleet(port, follower, wait=ASK_WAIT, picked_up=ASK_PICKED_UP, sleep=time
                 if trouble:
                     raise ValueError("Fleet hasn't opened port %d to %s after %d minutes: Fleet's agent can't get an "
                                      "answer from the relay (%s)" % (port, follower, wait // 60, trouble))
-                raise ValueError("Fleet hasn't opened port %d to %s after %d minutes (%s); see the pair on Fleet's "
+                raise ValueError("Fleet hasn't opened port %d to %s after %d minutes (%s); see the link on Fleet's "
                                  "dashboard" % (port, follower, wait // 60, answer.get("why") or state or "no answer"))
             sleep(2)
     finally:
@@ -544,7 +544,7 @@ def main(argv=None):
     p.add_argument("--on", metavar="NAME", help="the follower to use; without it, the one with the most room that would take it")
     p.add_argument("--forward", type=int, metavar="PORT",
                    help="let the job reach this Mac's 127.0.0.1:PORT at the same port on the follower, while it's "
-                        "followed. The port must be in forwards in the config, and the pair must allow it")
+                        "followed. The port must be in forwards in the config, and the link must allow it")
     p.add_argument("command_argv", nargs=argparse.REMAINDER, metavar="-- COMMAND")
     p.set_defaults(run=cmd_run)
     p = sub.add_parser("agent", help="run Claude on the other Mac on a copy of this repo; brings back a report and a patch")
