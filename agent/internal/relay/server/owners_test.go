@@ -85,7 +85,8 @@ var routeRules = map[string]string{
 	"GET /auth/google/start": open, "GET /auth/google/callback": open,
 	"PUT /api/me/email": signedIn, "DELETE /api/me/email": signedIn, "PUT /api/me/password": signedIn,
 	"DELETE /api/me/password": signedIn, "DELETE /api/me/signins/{what}": signedIn,
-	"GET /api/people": admins, "POST /api/people/invites": admins, "DELETE /api/people/{id}": admins,
+	"GET /api/people": admins, "POST /api/people/invites": admins, "GET /api/people/invites": admins,
+	"PATCH /api/people/invites/{id}": admins, "DELETE /api/people/invites/{id}": admins, "DELETE /api/people/{id}": admins,
 	"PATCH /api/people/{id}": admins, // and of them only the fleet's owner sets a role: auth's own tests
 }
 

@@ -283,6 +283,69 @@ func (s *People) AcceptInvite(token, name string) (*Person, error) {
 	return p, s.save(f)
 }
 
+// InviteView is an unused invite, as admins see it. The link itself is shown only when it's made.
+type InviteView struct {
+	ID      string `json:"id"`
+	Role    string `json:"role"`
+	By      string `json:"by"`
+	Expires int64  `json:"expires"`
+}
+
+// view names an invite by the start of its token's hash, which can't be turned back into the token.
+func (i invite) view() InviteView {
+	return InviteView{i.Hash[:min(16, len(i.Hash))], i.Role, i.By, i.Expires}
+}
+
+// Invites returns the invites that can still be used.
+func (s *People) Invites() ([]InviteView, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.load()
+	out := []InviteView{}
+	for _, i := range f.Invites {
+		out = append(out, i.view())
+	}
+	return out, err
+}
+
+// changeInvite changes one unused invite, for an admin.
+func (s *People) changeInvite(id string, by *Person, change func(f *peopleFile, i int)) error {
+	if !by.IsAdmin() {
+		return fail(403, "only an admin can change invites")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := s.load()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(f.Invites, func(v invite) bool { return v.view().ID == id })
+	if i < 0 {
+		return fail(404, "this invite has been used, cancelled or has expired")
+	}
+	change(f, i)
+	return s.save(f)
+}
+
+// SetInviteRole changes the role an unused invite gives. Its link stays the same. Any admin may: they could as
+// well cancel it and make another.
+func (s *People) SetInviteRole(id, role string, by *Person) (InviteView, error) {
+	if !invitable(role) {
+		return InviteView{}, fail(400, "role must be admin, contributor or member")
+	}
+	var out InviteView
+	err := s.changeInvite(id, by, func(f *peopleFile, i int) {
+		f.Invites[i].Role = role
+		out = f.Invites[i].view()
+	})
+	return out, err
+}
+
+// CancelInvite makes an unused invite's link stop working.
+func (s *People) CancelInvite(id string, by *Person) error {
+	return s.changeInvite(id, by, func(f *peopleFile, i int) { f.Invites = slices.Delete(f.Invites, i, i+1) })
+}
+
 // List returns everyone.
 func (s *People) List() ([]*Person, error) {
 	s.mu.Lock()

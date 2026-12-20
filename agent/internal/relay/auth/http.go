@@ -173,7 +173,10 @@ func (s *Service) Routes(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /api/me/password", s.removePassword)
 	mux.HandleFunc("DELETE /api/me/signins/{what}", s.unlink)
 	mux.HandleFunc("GET /api/people", s.listPeople)
+	mux.HandleFunc("GET /api/people/invites", s.listInvites)
 	mux.HandleFunc("POST /api/people/invites", s.invite)
+	mux.HandleFunc("PATCH /api/people/invites/{id}", s.setInviteRole)
+	mux.HandleFunc("DELETE /api/people/invites/{id}", s.cancelInvite)
 	mux.HandleFunc("PATCH /api/people/{id}", s.setRole)
 	mux.HandleFunc("DELETE /api/people/{id}", s.remove)
 }
@@ -467,6 +470,48 @@ func (s *Service) invite(w http.ResponseWriter, r *http.Request) {
 	// The token travels in the fragment, which browsers don't send to servers or put in logs.
 	httpx.Reply(w, 201, map[string]any{"link": "/invite#" + tok, "role": b.Role,
 		"expires": time.Now().Add(InviteTTL).Unix()})
+}
+
+func (s *Service) listInvites(w http.ResponseWriter, r *http.Request) {
+	if s.admin(w, r) == nil {
+		return
+	}
+	out, err := s.People.Invites()
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.Reply(w, 200, out)
+}
+
+func (s *Service) setInviteRole(w http.ResponseWriter, r *http.Request) {
+	by := s.admin(w, r)
+	if by == nil {
+		return
+	}
+	var b struct{ Role string }
+	if err := httpx.ReadJSON(r, 4096, &b); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	out, err := s.People.SetInviteRole(r.PathValue("id"), b.Role, by)
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.Reply(w, 200, out)
+}
+
+func (s *Service) cancelInvite(w http.ResponseWriter, r *http.Request) {
+	by := s.admin(w, r)
+	if by == nil {
+		return
+	}
+	if err := s.People.CancelInvite(r.PathValue("id"), by); err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	httpx.Reply(w, 204, nil)
 }
 
 func (s *Service) setRole(w http.ResponseWriter, r *http.Request) {

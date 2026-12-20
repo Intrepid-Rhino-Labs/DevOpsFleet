@@ -39,6 +39,9 @@ export const unlink = what => call('DELETE', `/api/me/signins/${encodeURICompone
 
 export const listPeople = () => call('GET', '/api/people');
 export const invite = role => call('POST', '/api/people/invites', { role });
+export const listInvites = () => call('GET', '/api/people/invites');
+export const setInviteRole = (id, role) => call('PATCH', `/api/people/invites/${encodeURIComponent(id)}`, { role });
+export const cancelInvite = id => call('DELETE', `/api/people/invites/${encodeURIComponent(id)}`);
 export const setRole = (id, role) => call('PATCH', `/api/people/${encodeURIComponent(id)}`, { role });
 export const removePerson = id => call('DELETE', `/api/people/${encodeURIComponent(id)}`);
 
