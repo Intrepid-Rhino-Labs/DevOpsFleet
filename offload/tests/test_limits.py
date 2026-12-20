@@ -123,8 +123,9 @@ class Starting(unittest.TestCase):
         kept(self.root, mine={"cpu": 90}, leaders=["m5"])
         reads = "w.readings = lambda root=None: %r\nw.strays =" % dict(NOW, jobs=0)
         with mock.patch.object(j, "START", j.START.replace("w.strays =", reads)):
-            self.assertEqual(self.run_and_read("ps -o nice= -p $$", leader="m5"), "10")
-        self.assertEqual(self.run_and_read("ps -o nice= -p $$", leader="x"), "0")
+            low = int(self.run_and_read("ps -o nice= -p $$", leader="m5"))
+        usual = int(self.run_and_read("ps -o nice= -p $$", leader="x"))
+        self.assertEqual(low - usual, 10)  # these tests may run at another priority themselves
 
     def run_and_read(self, script, **kw):
         job = self.start(script, **kw)["job"]
