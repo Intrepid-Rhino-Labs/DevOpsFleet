@@ -42,6 +42,8 @@ type Service struct {
 	GoogleUserinfo string // Google's OpenID userinfo endpoint unless a test says otherwise
 	// Mail is nil when the relay has no mail settings: sign-in links are then not offered.
 	Mail Mailer
+	// Version is the relay's own, told to people who are signed in.
+	Version string
 	// Origin is https://host, for the links mail carries.
 	Origin string
 	// ClientIP is who a request came from, for rate limits; the connection's address when nil.
@@ -191,7 +193,7 @@ func (s *Service) state(w http.ResponseWriter, r *http.Request) {
 		"google": s.Google != nil, "email": s.Mail != nil, "passwords": true, "person": nil}
 	if p := s.Person(r); p != nil {
 		v := viewOf(p)
-		out["person"] = v
+		out["person"], out["version"] = v, s.Version
 	}
 	httpx.Reply(w, 200, out)
 }
