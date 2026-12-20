@@ -141,8 +141,10 @@ Host fleet-relay
   UserKnownHostsFile $known
   StrictHostKeyChecking yes
 CFG
-  local mid hport ktype kval
-  while read -r _ mid hport ktype kval; do
+  local what mid hport ktype kval
+  while read -r what mid hport ktype kval; do
+    # No child process may end during this loop: macOS's bash can then fail an echo with EINTR, which ends the script.
+    [[ "$what" == host ]] || continue
     echo ""
     echo "Host fleet-$mid"
     echo "  HostName localhost"
@@ -159,7 +161,7 @@ CFG
     else
       echo "fleet-$mid $ktype $kval" >>"$known.new"
     fi
-  done < <(grep '^host ' <<<"$lines")
+  done <<<"$lines"
   mv "$known.new" "$known"
   echo "fleet: known hosts written to $known" >&2
 }
@@ -211,8 +213,9 @@ Host fleet-slot-relay
   UserKnownHostsFile $known
   StrictHostKeyChecking yes
 CFG
-  local lid port state login ktype kval
-  while read -r _ lid port state login ktype kval; do
+  local what lid port state login ktype kval
+  while read -r what lid port state login ktype kval; do
+    [[ "$what" == slot ]] || continue
     echo ""
     echo "Host fleet-slot-$lid"
     [[ "$state" == ending ]] && echo "  # ending: its Mac lets it go when the notice runs out"
@@ -226,7 +229,7 @@ CFG
     echo "  UserKnownHostsFile $known"
     echo "  StrictHostKeyChecking yes"
     echo "fleet-slot-$lid $ktype $kval" >>"$known.new"
-  done < <(grep '^slot ' <<<"$lines")
+  done <<<"$lines"
   mv "$known.new" "$known"
   echo "fleet: known hosts written to $known" >&2
 }
