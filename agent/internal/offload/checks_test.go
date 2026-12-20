@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -132,6 +133,7 @@ type fakeMac struct {
 	keygen                                        string
 	unknownCode, outsideCode, portCode, relayCode int
 	relayEcho, jobPasses, setupFails              bool
+	refusals                                      []string // why the next test jobs are turned down, in order
 }
 
 func newFake() *fakeMac {
@@ -147,6 +149,11 @@ func (f *fakeMac) exec(ctx context.Context, name string, args ...string) (string
 	case name == "/usr/bin/git":
 		return "", "", 0
 	case strings.HasSuffix(name, "/bin/offload") && args[0] == "run":
+		if len(f.refusals) > 0 {
+			why := f.refusals[0]
+			f.refusals = f.refusals[1:]
+			return "offload: " + why + "\noffload: job=x state=refused exit=75 on=follow\n", "", 75
+		}
 		data, _ := os.ReadFile(filepath.Join(args[2], "check.txt"))
 		if !f.jobPasses {
 			return string(data) + "offload: job=x state=failed exit=1\n", "", 1
@@ -310,6 +317,54 @@ func TestLeaderFailures(t *testing.T) {
 				t.Fatalf("the test job's repo was left behind: %v", left)
 			}
 		})
+	}
+}
+
+// An update can reach a follower that runs other jobs. That isn't a failed setup: the test job waits its turn.
+func TestTheTestJobWaitsForABusyFollower(t *testing.T) {
+	jobs, load := "it's already running 2 jobs", "its load is 1.20 per thread, and its CPU is 90% busy"
+	many := slices.Repeat([]string{jobs}, 1000)
+	for _, c := range []struct {
+		name     string
+		refusals []string
+		wait     time.Duration
+		asked    int // how many times the job was sent, or 0 for more than once
+		want     string
+	}{
+		{"it has room again", []string{jobs, load}, time.Minute, 3, ""},
+		{"it never has room", many, 30 * time.Millisecond, 0, "already running 2 jobs"},
+		{"waiting wouldn't help", []string{"it's on battery at 10%, below 25%", jobs}, time.Minute, 1, "on battery"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, f := leaderHome(t), newFake()
+			f.refusals = c.refusals
+			k := leaderChecks(h, f)
+			k.BusyWait, k.BusyPoll = c.wait, time.Millisecond
+			err := k.Leader(context.Background(), task())
+			if (err == nil) != (c.want == "") || (err != nil && !strings.Contains(err.Error(), c.want)) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+			sent := 0
+			for _, call := range f.calls {
+				if strings.Contains(call, "/bin/offload run ") {
+					sent++
+				}
+			}
+			if sent != c.asked && (c.asked != 0 || sent < 2) {
+				t.Fatalf("sent %d times, want %d", sent, c.asked)
+			}
+		})
+	}
+	// Cancelling the run ends the wait.
+	h, f := leaderHome(t), newFake()
+	f.refusals = many
+	k := leaderChecks(h, f)
+	k.BusyWait, k.BusyPoll = time.Minute, time.Minute
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	if err := k.Leader(ctx, task()); err == nil || time.Since(began) > 10*time.Second {
+		t.Fatalf("%v after %v", err, time.Since(began))
 	}
 }
 
