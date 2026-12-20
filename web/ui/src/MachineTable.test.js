@@ -129,8 +129,8 @@ describe('MachineTable', () => {
     expect(w.findAll('[data-test="job-row"]')).toHaveLength(0);
     await toggle.trigger('click');
     const jobs = w.findAll('[data-test="job-row"]');
-    expect(jobs.map(j => j.findAll('span').map(s => s.text()))).toEqual([['npm test <b>x</b>', 'projects/app', 'for MacBook Pro', '5m of 30m'],
-      ['Claude agent', 'projects/fleet', 'for MacBook Pro', '10s']]);
+    expect(jobs.map(j => j.findAll('span').map(s => s.text()))).toEqual([['npm test <b>x</b>', 'projects/app', 'from MacBook Pro', '5m of 30m'],
+      ['Claude agent', 'projects/fleet', 'from MacBook Pro', '10s']]);
     expect(w.find('tbody b').exists()).toBe(false);
     expect(w.find('tr[data-machine="mbp"] [data-test="offload-note"]').text()).toBe('Offloads work to Spare (2 running)');
     // A leader runs no jobs itself: its column is a dash.
@@ -141,6 +141,29 @@ describe('MachineTable', () => {
     expect(t2.text()).toContain('0');
     await t2.trigger('click');
     expect(idle.text()).toContain('No jobs running.');
+  });
+
+  it('says who sent each job, running or ended, and from which Mac', async () => {
+    const run = { state: 'ready', requests: [] };
+    const pairs = [{ leader: 'mbp', follower: 'spare', removed: null, run }, { leader: 'tays', follower: 'spare', removed: null, shared: true, run }];
+    const base = { agent: false, repo: 'r', started: 1700, timeout: 1800 };
+    const jobs = [{ ...base, id: 'a'.repeat(12), command: 'mine', leader: 'mbp' }, { ...base, id: 'b'.repeat(12), command: 'theirs', leader: 'tays' },
+      { ...base, id: 'c'.repeat(12), command: 'gone', leader: 'old-mac' }, { ...base, id: 'd'.repeat(12), command: 'unsaid' }];
+    const ms = machines();
+    ms[0] = { ...ms[0], mine: true, owner: { id: 'j', name: 'Jo' } };
+    ms[1] = { ...ms[1], online: true, checked: 2000, offload_jobs: jobs };
+    ms.push({ ...ms[0], id: 'tays', label: "Tay's Mac", mine: false, may: [], owner: { id: 't', name: 'Tay' } });
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ available: true, running: jobs,
+      recent: jobs.map(j => ({ ...j, state: 'passed', exit: 0, ended: 1800, note: '' })) }) })));
+    const w = mount(MachineTable, { props: { machines: ms, pairs } });
+    await w.get('tr[data-machine="spare"] [data-test="toggle-jobs"]').trigger('click');
+    const want = ['by you from MacBook Pro', "by Tay from Tay's Mac", 'from old-mac', ''];
+    const said = rows => rows.map(r => (r.find('[data-test="sent-by"]').exists() ? r.get('[data-test="sent-by"]').text() : ''));
+    expect(said(w.findAll('[data-test="job-row"]'))).toEqual(want);
+    await w.get('tr[data-machine="spare"] [data-test="toggle-details"]').trigger('click');
+    await flushPromises();
+    expect(said(w.findAll('[data-test="running"] li'))).toEqual(want);
+    expect(said(w.findAll('[data-test="recent-job"]'))).toEqual(want);
   });
 
   it("opens a Mac's details and its jobs from its name, read from the relay", async () => {

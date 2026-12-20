@@ -8,6 +8,7 @@ import MachineTable from './MachineTable.vue';
 import OffloadPairs from './OffloadPairs.vue';
 import UpdateAll from './UpdateAll.vue';
 import PendingMachines from './PendingMachines.vue';
+import VersionFooter from './VersionFooter.vue';
 
 const POLL_MS = 10000;
 const machines = ref(null);
@@ -82,8 +83,8 @@ const summary = computed(() => {
 </script>
 
 <template>
-  <div class="min-h-screen bg-(--color-bg)">
-    <header class="mx-auto flex max-w-[1440px] items-center justify-between px-4 py-4 sm:px-7">
+  <div class="flex min-h-screen flex-col bg-(--color-bg)">
+    <header class="mx-auto flex w-full max-w-[1440px] items-center justify-between px-4 py-4 sm:px-7">
       <a href="/" class="flex items-center gap-2.5 font-mono text-base font-semibold tracking-wide">
         <span class="grid size-6.5 place-items-center rounded-md bg-(--color-accent) text-xs font-extrabold text-(--color-accent-ink)">&gt;_</span>
         fleet
@@ -105,7 +106,7 @@ const summary = computed(() => {
       </nav>
     </header>
 
-    <main class="mx-auto max-w-[1440px] px-4 pt-4 pb-16 sm:px-7">
+    <main class="mx-auto w-full max-w-[1440px] px-4 pt-4 pb-16 sm:px-7">
       <p class="m-0 font-mono text-xs text-(--color-faint)"><b class="font-medium text-(--color-accent)">~</b> fleet status</p>
       <div class="mt-4 mb-1.5 flex flex-wrap items-center justify-between gap-3">
         <h1 class="m-0 text-3xl font-semibold tracking-tight">Machines</h1>
@@ -130,5 +131,6 @@ const summary = computed(() => {
         Sessions keep running after you close the page. Screen sharing shows whoever is logged in at the Mac.
       </p>
     </main>
+    <VersionFooter />
   </div>
 </template>

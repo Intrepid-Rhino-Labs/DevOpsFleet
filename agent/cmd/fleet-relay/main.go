@@ -193,7 +193,7 @@ func serve(dir store.Dir) error {
 		log.Printf("fleet-relay: %s is an IP address, so passkeys are off; give the relay a DNS name for them", name)
 	}
 	people := &auth.People{Dir: dir}
-	svc := &auth.Service{People: people, WebAuthn: wa, Secure: public, Origin: origin}
+	svc := &auth.Service{People: people, WebAuthn: wa, Secure: public, Origin: origin, Version: version}
 	if set.GitHubID != "" && set.GitHubSecret != "" {
 		svc.GitHub = &oauth2.Config{ClientID: set.GitHubID, ClientSecret: set.GitHubSecret, Endpoint: github.Endpoint,
 			RedirectURL: origin + "/auth/github/callback"}
