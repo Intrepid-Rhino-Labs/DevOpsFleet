@@ -27,6 +27,8 @@ function waitingOn(m) {
 // button installs. endSessions, when set, is how many terminal sessions stand alone between an installed
 // update and its start: ending them lets the agent restart.
 export function updateLine(m) {
+  // The relay leaves the version out for someone who may not use the Mac. A null one is an old agent's.
+  if (m.may && m.version === undefined) return null;
   if (!m.version) {
     // Agents before 0.2.9 don't report a version, and can't be updated from here.
     return m.online ? { text: 'Fleet 0.2.8 or older: update it on the Mac', tone: 'muted', offer: null } : null;

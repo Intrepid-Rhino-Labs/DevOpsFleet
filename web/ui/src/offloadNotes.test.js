@@ -50,6 +50,9 @@ describe('whyNot', () => {
 
   it('refuses offline and container Macs, and a Mac in a run', () => {
     expect(whyNot('leader', mac('x', { online: false }), [])).toBe('offline');
+    expect(whyNot('leader', mac('x', { mine: false, may: ['offload'] }), [])).toBe('not yours');
+    expect(whyNot('follower', mac('x', { mine: false, may: ['terminal'] }), [])).toBe("its owner hasn't allowed it");
+    expect(whyNot('follower', mac('x', { mine: false, may: ['offload'] }), [])).toBe('');
     expect(whyNot('follower', mac('x', { mode: 'container' }), [])).toBe('only runs containers');
     expect(whyNot('leader', mac('lead'), [pair('checking', { run: { kind: 'setup', state: 'checking', requests: [] } })])).toBe('setting up a pair');
     expect(whyNot('leader', mac('lead'), [pair('planned', { run: { kind: 'update', state: 'planned', requests: [] } })])).toBe('updating offload');

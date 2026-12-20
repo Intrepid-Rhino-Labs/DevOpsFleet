@@ -1,9 +1,11 @@
 package machines
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,6 +39,9 @@ func newFixture(t *testing.T) *fixture {
 		Status: "active", EnrolledAt: &at, AgentKey: NewKey()}}); err != nil {
 		t.Fatal(err)
 	}
+	if err := f.r.saveOwners(&Owners{Macs: map[string]*owned{"mbp": {Pubkey: keyFor(999), Owner: "p-owner"}}}); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -57,7 +62,7 @@ func (f *fixture) approve(request string, a Approval) (*Approved, error) {
 	if a.Code == "" {
 		a.Code = f.codes[request]
 	}
-	return f.r.Approve(request, a, "owner")
+	return f.r.Approve(request, a, By{"p-owner", "owner"})
 }
 
 func code(err error) int {
@@ -91,9 +96,12 @@ func TestJoinPollApprove(t *testing.T) {
 		}
 	}
 	pending, _ := f.r.Pending()
-	if len(pending) != 1 || pending[0].PairingCode != s.PairingCode || pending[0].SuggestedID != "ada-s-mac-studio" ||
+	if len(pending) != 1 || pending[0].SuggestedID != "ada-s-mac-studio" ||
 		pending[0].IP != "198.51.100.7" || pending[0].Fingerprint[:7] != "SHA256:" {
 		t.Fatalf("pending = %+v", pending)
+	}
+	if shown, _ := json.Marshal(pending); strings.Contains(string(shown), s.PairingCode) {
+		t.Fatal("the pairing code is given away: whoever reads it could own this Mac")
 	}
 	a, err := f.approve(s.Request, Approval{ID: "studio", Label: "Studio"})
 	if err != nil || a.Machine.Index != 1 || a.Replaced {
@@ -248,11 +256,11 @@ func TestExpiry(t *testing.T) {
 func TestApproveNeedsTheCodeFromTheMac(t *testing.T) {
 	f := newFixture(t)
 	s, _ := f.join(1, "198.51.100.7", nil)
-	if _, err := f.r.Approve(s.Request, Approval{ID: "studio", Code: "AAA-AAA"}, "owner"); code(err) != 403 {
+	if _, err := f.r.Approve(s.Request, Approval{ID: "studio", Code: "AAA-AAA"}, By{"p-owner", "owner"}); code(err) != 403 {
 		t.Fatalf("wrong code: %v", err)
 	}
 	f.codes[s.Request] = "" // what an empty field sends
-	if _, err := f.r.Approve(s.Request, Approval{ID: "studio"}, "owner"); code(err) != 403 {
+	if _, err := f.r.Approve(s.Request, Approval{ID: "studio"}, By{"p-owner", "owner"}); code(err) != 403 {
 		t.Fatalf("empty code: %v", err)
 	}
 	typed := ""
@@ -263,7 +271,7 @@ func TestApproveNeedsTheCodeFromTheMac(t *testing.T) {
 			typed += string(c | 0x20)
 		}
 	}
-	if _, err := f.r.Approve(s.Request, Approval{ID: "studio", Code: typed}, "owner"); err != nil {
+	if _, err := f.r.Approve(s.Request, Approval{ID: "studio", Code: typed}, By{"p-owner", "owner"}); err != nil {
 		t.Fatalf("typed %q: %v", typed, err)
 	}
 }

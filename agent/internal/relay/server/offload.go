@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/auth"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/httpx"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/machines"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/offloadrules"
@@ -223,8 +224,70 @@ func (s *Server) opens() []offloadrules.Open {
 	if err != nil {
 		return nil
 	}
-	return offloadrules.Opens(st, s.offloadPort(ms), offloadTunnel(ms))
+	// Only while the follower's owner lets the leader's owner send it jobs.
+	o, allowed := s.owners(), map[string]bool{}
+	for id, p := range st.Pairs {
+		allowed[id] = pairAllowed(o, ms, p.Leader, p.Follower)
+	}
+	return slices.DeleteFunc(offloadrules.Opens(st, s.offloadPort(ms), offloadTunnel(ms)),
+		func(x offloadrules.Open) bool { return !allowed[x.Pair] })
 }
+
+// pairAllowed says whether the leader's owner may send jobs to the follower.
+func pairAllowed(o *machines.Owners, ms []*machines.Machine, leader, follower string) bool {
+	l, f := machineIn(ms, leader), machineIn(ms, follower)
+	return o.May(o.Owner(l), f, machines.Offload)
+}
+
+func machineIn(ms []*machines.Machine, id string) *machines.Machine {
+	if i := slices.IndexFunc(ms, func(m *machines.Machine) bool { return m.ID == id }); i >= 0 {
+		return ms[i]
+	}
+	return nil
+}
+
+// pairRights is what one person may do with a pair. The leader's owner sends the jobs, so they set it up and change
+// it, while the follower's owner lets them. Each Mac's own owner approves what changes on it, and opening the way to
+// the follower is the follower's owner's to approve. Either ends it, and so may an admin.
+type pairRights struct {
+	leads, follows, admin bool
+	allowed               bool // the follower's owner lets the leader's send jobs
+}
+
+func (s *Server) pairRights(by *auth.Person, o *machines.Owners, ms []*machines.Machine, leader, follower string) pairRights {
+	return pairRights{o.Owns(by.ID, machineIn(ms, leader)), o.Owns(by.ID, machineIn(ms, follower)), by.IsAdmin(),
+		pairAllowed(o, ms, leader, follower)}
+}
+
+func (r pairRights) any() bool { return r.leads || r.follows }
+
+// can lists the actions the person may take, as the dashboard shows them.
+func (r pairRights) can() []string {
+	out := []string{}
+	if r.leads && r.allowed {
+		out = append(out, "update", "forwarding", "auto-update")
+	}
+	if r.follows && r.allowed {
+		out = append(out, "primary")
+	}
+	if r.any() {
+		out = append(out, "cancel", "retry")
+	}
+	if r.any() || r.admin {
+		out = append(out, "remove")
+	}
+	return out
+}
+
+// decides says whether the person may approve something that changes the machine id, or opens relay access.
+func (r pairRights) decides(p *offloadrules.Pair, machine, kind string) bool {
+	if kind == "relay-access" || machine == p.Follower {
+		return r.follows
+	}
+	return machine == p.Leader && r.leads
+}
+
+func refuse(code int, text string) { panic(&offloadrules.Problem{Code: code, Text: text}) }
 
 // updateOffload runs change on the state, then logs and saves what it did. A refusal saves nothing. When who
 // may connect changed, every login is rechecked before the answer goes out, so access the reply speaks of is
@@ -301,9 +364,13 @@ func (s *Server) refreshOffload() {
 // from one it didn't is left to a person.
 func (s *Server) autoUpdateOffload(ms []*machines.Machine) {
 	type pair struct{ id, leader, follower string }
+	o := s.owners()
 	pairs, err := updateOffload(s, func(st *offloadrules.Setup) []pair {
 		var out []pair
 		for _, p := range st.AutoCandidates() {
+			if !pairAllowed(o, ms, p.Leader, p.Follower) {
+				continue // the leader can't reach it now
+			}
 			out = append(out, pair{p.ID, p.Leader, p.Follower})
 		}
 		return out
@@ -373,22 +440,36 @@ func offloadReply(w http.ResponseWriter, out any, err error) {
 	httpx.Reply(w, 200, out)
 }
 
-// offloadView is a pair for the dashboard. Requests that have been decided keep their text in the audit log only.
-func offloadView(p *offloadrules.Pair) map[string]any {
+// offloadView is a pair for the dashboard, and what the person may do with it. Requests that have been decided keep
+// their text in the audit log only. An admin who owns neither Mac sees that the pair is there and how it's going, not
+// what its Macs say.
+func offloadView(p *offloadrules.Pair, rights pairRights) map[string]any {
 	run := p.Run
-	macs := map[string]any{}
+	macs, why := map[string]any{}, run.Why
+	if !rights.any() {
+		why = ""
+	}
 	for id, m := range run.Macs {
-		macs[id] = map[string]any{"role": m.Role, "done": m.Done, "note": m.Note, "plan": m.Plan, "joined": m.Boot != nil}
+		if !rights.any() {
+			macs[id] = map[string]any{"role": m.Role, "done": m.Done, "note": "", "plan": nil, "joined": m.Boot != nil, "decides": false}
+			continue
+		}
+		macs[id] = map[string]any{"role": m.Role, "done": m.Done, "note": m.Note, "plan": m.Plan, "joined": m.Boot != nil,
+			"decides": rights.decides(p, id, "")}
 	}
 	requests := []map[string]any{}
 	for _, id := range run.RequestIDs() {
+		if !rights.any() {
+			break
+		}
 		r := run.Requests[id]
 		var text any
 		if r.Status == "pending" {
 			text = r.Text
 		}
 		requests = append(requests, map[string]any{"id": id, "machine": r.Machine, "kind": r.Kind, "digest": r.Digest,
-			"status": r.Status, "sent": r.Sent, "expires": r.Expires, "text": text})
+			"status": r.Status, "sent": r.Sent, "expires": r.Expires, "text": text,
+			"decides": rights.decides(p, r.Machine, r.Kind)})
 	}
 	allow := map[string]any{"on": false, "only": []int{}}
 	if p.AllowForwards != nil {
@@ -407,16 +488,25 @@ func offloadView(p *offloadrules.Pair) map[string]any {
 	return map[string]any{"id": p.ID, "leader": p.Leader, "follower": p.Follower, "folders": p.Folders, "docker": p.Docker,
 		"by": p.By, "created": p.Created, "removed": p.Removed, "forwards": forwards, "connected": p.Access != nil,
 		"allow_forwards": allow, "forward_origins": origins, "auto_update": p.AutoOn(), "shared": p.Shared,
+		"can": rights.can(), "allowed": rights.allowed,
 		"run": map[string]any{"id": run.ID, "kind": run.Kind, "state": run.State, "started": run.Started, "ended": run.Ended,
-			"why": run.Why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto, "primary": run.Primary,
+			"why": why, "host": run.Host, "forwards": run.Forwards, "by": run.By, "asked": run.Asked, "auto": run.Auto, "primary": run.Primary,
 			"macs": macs, "requests": requests}}
 }
 
 func (s *Server) offloadList(w http.ResponseWriter, r *http.Request) {
+	ms, err := s.Registry.Active()
+	if err != nil {
+		httpx.Error(w, err)
+		return
+	}
+	by, o := s.person(r), s.owners()
 	out, err := updateOffload(s, func(st *offloadrules.Setup) map[string]any {
 		pairs := []map[string]any{}
 		for _, p := range sortedPairs(st.S) {
-			pairs = append(pairs, offloadView(p))
+			if rights := s.pairRights(by, o, ms, p.Leader, p.Follower); rights.any() || rights.admin {
+				pairs = append(pairs, offloadView(p, rights))
+			}
 		}
 		return map[string]any{"pairs": pairs}
 	})
@@ -438,6 +528,9 @@ func sortedPairs(s *offloadrules.State) []*offloadrules.Pair {
 }
 
 func (s *Server) offloadAudit(w http.ResponseWriter, r *http.Request) {
+	if s.admin(w, r) == nil {
+		return
+	}
 	httpx.Reply(w, 200, map[string]any{"entries": s.Offload.readAudit()})
 }
 
@@ -463,13 +556,10 @@ func (s *Server) offloadMachines(ctx context.Context, ms []*machines.Machine) ma
 	return known
 }
 
-// offloadAdmin: an admin makes a pair, or acts on one.
+// offloadAdmin: someone makes a pair, or acts on one, as their Macs let them (pairRights).
 func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		by := s.admin(w, r)
-		if by == nil {
-			return
-		}
+		by := s.person(r)
 		body, err := offloadBody(r, httpx.MaxBody)
 		if err != nil {
 			httpx.Error(w, err)
@@ -494,8 +584,24 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 		if act == "create" || act == "primary" {
 			known = s.offloadMachines(r.Context(), ms)
 		}
+		o := s.owners()
 		out, err := updateOffload(s, func(st *offloadrules.Setup) map[string]any {
 			var p *offloadrules.Pair
+			if act == "create" {
+				leader, _ := get("leader").(string)
+				follower, _ := get("follower").(string)
+				rights := s.pairRights(by, o, ms, leader, follower)
+				if machineIn(ms, leader) != nil && !rights.leads {
+					refuse(403, "only the leader's owner can set up a pair")
+				}
+				if machineIn(ms, leader) != nil && machineIn(ms, follower) != nil && !rights.allowed {
+					refuse(403, "the follower's owner doesn't let you offload to it")
+				}
+			} else if q := st.S.Pairs[id]; q != nil {
+				s.checkPair(s.pairRights(by, o, ms, q.Leader, q.Follower), q, act, get)
+			} else if !by.IsAdmin() {
+				refuse(404, "no such pair")
+			}
 			switch act {
 			case "create":
 				p = st.Create(known, get("leader"), get("follower"), get("folders"), get("docker"), user, installClaude)
@@ -520,11 +626,42 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			default:
 				panic(&offloadrules.Problem{Code: 404, Text: "not found"})
 			}
-			view := offloadView(p)
+			view := offloadView(p, s.pairRights(by, o, ms, p.Leader, p.Follower))
 			view["applied"] = true // the gateway applies access changes before this answer goes out
 			return view
 		})
 		offloadReply(w, out, err)
+	}
+}
+
+// checkPair refuses what the person may not do with a pair.
+func (s *Server) checkPair(rights pairRights, p *offloadrules.Pair, act string, get func(string) any) {
+	ok := false
+	switch act {
+	case "plan":
+		machine, _ := get("machine").(string)
+		if ok = rights.decides(p, machine, ""); machine != p.Leader && machine != p.Follower {
+			ok = rights.any() // the rules say it isn't in this pair
+		}
+	case "decide":
+		if id, _ := get("request").(string); p.Run.Requests[id] != nil {
+			ok = rights.decides(p, p.Run.Requests[id].Machine, p.Run.Requests[id].Kind)
+		} else {
+			ok = rights.any() // the rules say it isn't waiting
+		}
+	default:
+		ok = slices.Contains(rights.can(), act)
+	}
+	switch {
+	case ok:
+	case !rights.any() && !rights.admin:
+		refuse(404, "no such pair")
+	case act == "plan" || act == "decide":
+		refuse(403, "only the owner of the Mac it changes can decide that")
+	case !rights.allowed && rights.any():
+		refuse(403, "the follower's owner doesn't let the leader's owner offload to it")
+	default:
+		refuse(403, "only the Mac's owner can do that")
 	}
 }
 
@@ -676,6 +813,10 @@ func offloadJobs(st map[string]any, key string, most int) []map[string]any {
 func (s *Server) machineJobs(w http.ResponseWriter, r *http.Request) {
 	m := s.activeMachine(w, r.PathValue("id"))
 	if m == nil {
+		return
+	}
+	if len(s.owners().Allowed(s.person(r).ID, m)) == 0 {
+		httpx.Error(w, httpx.Fail(403, "you aren't allowed to use this Mac"))
 		return
 	}
 	var got map[string]any

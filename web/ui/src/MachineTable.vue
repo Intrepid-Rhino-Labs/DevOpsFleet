@@ -2,6 +2,7 @@
 import { computed, reactive } from 'vue';
 import { jobLeader, leadersOf, offloadNotes } from './offloadNotes.js';
 import { visible } from './visible.js';
+import { askWhom, may, mayAny, ownerName } from './rights.js';
 import { computeLine, duration, pct } from './format.js';
 import LoadCell from './LoadCell.vue';
 import UsageBar from './UsageBar.vue';
@@ -17,7 +18,7 @@ const props = defineProps({ machines: { type: Array, required: true }, pairs: { 
 const notes = computed(() => offloadNotes(props.pairs, props.machines));
 const labels = computed(() => Object.fromEntries(props.machines.map(m => [m.id, m.label || m.id])));
 // Only followers run offload jobs. Each job is for one of the follower's leaders.
-const runsJobs = m => m.online && (props.pairs.some(p => !p.removed && p.follower === m.id) || !!m.offload_jobs?.length);
+const runsJobs = m => m.online && mayAny(m) && (props.pairs.some(p => !p.removed && p.follower === m.id) || !!m.offload_jobs?.length);
 const leaderName = m => job => {
   const id = jobLeader(job, leadersOf(m.id, props.pairs));
   return visible(labels.value[id] || id);
@@ -60,6 +61,9 @@ const COLS = 11;
                       data-test="toggle-details" :aria-expanded="open.has(`${m.id}:details`)" title="Details and jobs"
                       @click="toggle(`${m.id}:details`)">{{ m.label }} <span class="font-normal text-(--color-muted)">{{ open.has(`${m.id}:details`) ? '▴' : '▾' }}</span></button>
               <div class="font-mono text-xs whitespace-nowrap text-(--color-muted)">{{ [m.id, m.detail].filter(Boolean).join(' · ') }}</div>
+              <div v-if="m.owner !== undefined" class="text-xs text-(--color-muted)" data-test="owner">
+                {{ m.mine ? 'Yours' : m.owner ? `Owner: ${ownerName(m)}` : 'No owner' }}<template v-if="!mayAny(m)"> · you can't use it</template>
+              </div>
               <div v-if="m.mode && m.mode !== 'native'" class="font-mono text-xs whitespace-nowrap text-(--color-accent)" data-test="compute">
                 {{ computeLine(m) }}
               </div>
@@ -69,9 +73,9 @@ const COLS = 11;
               <UpdateLine :machine="m" @changed="emit('changed')" />
             </td>
             <td class="px-2 py-3">
-              <button type="button" class="btn" :disabled="!m.online || m.mode === 'container'" data-test="toggle-sessions"
+              <button type="button" class="btn" :disabled="!m.online || m.mode === 'container' || !mayAny(m)" data-test="toggle-sessions"
                       :aria-expanded="open.has(`${m.id}:sessions`)" @click="toggle(`${m.id}:sessions`)">
-                {{ m.online && m.mode !== 'container' ? m.sessions.length : '—' }}
+                {{ m.online && m.mode !== 'container' && mayAny(m) ? m.sessions.length : '—' }}
                 <span class="text-(--color-muted)">{{ open.has(`${m.id}:sessions`) ? '▴' : '▾' }}</span>
               </button>
             </td>
@@ -97,8 +101,10 @@ const COLS = 11;
             <td class="py-3 pr-4 pl-2">
               <div class="flex justify-end gap-1.5">
                 <template v-if="m.mode !== 'container'">
-                  <a class="btn btn-primary" :href="`/${m.id}/`" :aria-disabled="!m.online || undefined" title="Open a terminal on this Mac" data-test="open-terminal">Terminal</a>
-                  <ScreenShareButton :machine="m.id" :disabled="!m.online" />
+                  <a class="btn btn-primary" :href="may(m, 'terminal') ? `/${m.id}/` : undefined" :aria-disabled="!m.online || !may(m, 'terminal') || undefined"
+                     :title="may(m, 'terminal') ? 'Open a terminal on this Mac' : `You aren't allowed a terminal here. ${askWhom(m)}.`" data-test="open-terminal">Terminal</a>
+                  <ScreenShareButton :machine="m.id" :disabled="!m.online || !may(m, 'screen')"
+                                     :title="may(m, 'screen') ? undefined : `You aren't allowed its screen. ${askWhom(m)}.`" />
                 </template>
                 <MachineMenu :machine="m" @changed="emit('changed')" />
               </div>

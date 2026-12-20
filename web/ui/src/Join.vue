@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue';
 
 // Public page: how to add a Mac to this fleet. Nothing here is secret; the Mac still has to be
-// approved on the dashboard by someone signed in.
+// added on the dashboard, with the code it shows, by someone who may add Macs.
 const release = ref(null);
 const missing = ref(false);
 const copied = ref(false);
@@ -38,7 +38,7 @@ async function copy() {
       <h1 class="mt-0 mb-2 text-3xl font-semibold tracking-tight">Add a Mac to the fleet</h1>
       <p class="mt-0 mb-8 text-(--color-muted)">
         Fleet keeps a secure tunnel from the Mac to this fleet, so its owner can open terminals and share its screen from
-        the dashboard. The Mac joins only after someone signed in to the dashboard approves it.
+        the dashboard. The Mac joins only once someone who may add Macs types the code it shows. It's then theirs.
       </p>
 
       <p v-if="missing" class="rounded-lg border border-(--color-warn)/40 px-4 py-3 text-sm text-(--color-warn)" data-test="no-release">
@@ -60,7 +60,7 @@ async function copy() {
         <ol class="mt-0 mb-8 space-y-2 pl-5 text-sm text-(--color-text)">
           <li>Fleet asks you to turn on <b>Remote Login</b> and <b>Screen Sharing</b> (System Settings › General › Sharing).</li>
           <li>Click <b>Join</b>. Fleet shows a six-character code.</li>
-          <li>On the dashboard, under <b>Waiting to join</b>, approve the Mac showing the <b>same code</b>.</li>
+          <li>On the dashboard, under <b>Waiting to join</b>, type <b>that code</b> for this Mac and add it. It's then yours: only you can use it until you let others.</li>
           <li>Fleet asks macOS to keep it running in the background. Allow it if asked (Login Items).</li>
         </ol>
 

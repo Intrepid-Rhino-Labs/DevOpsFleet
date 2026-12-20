@@ -32,6 +32,12 @@ describe('Dashboard', () => {
     expect(w.find('[data-test="add-mac"]').exists()).toBe(false);
     expect(w.get('[data-test="me"]').attributes('href')).toBe('/people');
     expect(w.get('[data-test="me"]').text()).toContain('Max');
+    state.person = { id: 'c', name: 'Cy', role: 'contributor' };
+    const c = mount(Dashboard);
+    await flushPromises();
+    expect(c.find('[data-test="add-mac"]').exists()).toBe(true);
+    expect(c.get('[data-test="me"]').text()).toContain('Account'); // adding Macs isn't managing people
+    c.unmount();
     state.person = { id: 'a', name: 'Ada', role: 'admin' };
     w.unmount();
   });

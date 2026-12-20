@@ -221,7 +221,11 @@ func serve(dir store.Dir) error {
 		AdminKeys: &server.AdminKeys{Dir: dir}, Updates: &server.Updates{Dir: dir}, Vaults: &server.Vaults{Dir: dir}, Slots: &server.Slots{Dir: dir}, Offload: &server.Offload{Dir: dir}, Static: static, Plain: !public,
 		BehindProxy: set.BehindTLS && !set.HTTPS}
 	s.Registry = &machines.Registry{Dir: dir, AgentsKeySet: func() bool { return compute(dir) != "" }}
-	s.Gateway = &sshgw.Gateway{HostKey: key, Authorize: s.Authorize, Logf: log.Printf}
+	s.Gateway = &sshgw.Gateway{HostKey: key, Authorize: s.Authorize, Allowed: s.StreamAllowed, Logf: log.Printf}
+	if err := s.AssignOwners(); err != nil {
+		log.Printf("fleet-relay: giving Macs their owners: %v", err)
+	}
+	svc.Removing = s.Registry.RemovePerson
 	svc.Removed = func(id string) {
 		if err := s.AdminKeys.RemovePerson(id); err != nil {
 			log.Printf("fleet-relay: removing %s's keys: %v", id, err)

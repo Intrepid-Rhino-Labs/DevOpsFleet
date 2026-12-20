@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, provide, ref } from 'vue';
 import { fetchEnrollments, fetchMachines, fetchMe } from './api.js';
 import { authState } from './auth.js';
 import { visible } from './visible.js';
+import { addsMacs, manages } from './rights.js';
 import MachineTable from './MachineTable.vue';
 import OffloadPairs from './OffloadPairs.vue';
 import UpdateAll from './UpdateAll.vue';
@@ -15,9 +16,11 @@ const error = ref('');
 const me = ref(null);
 // The old Python relay has no /api/auth/state and no people page; everyone it lets in is an admin.
 const oldRelay = ref(false);
-// Members see the fleet and use it; only the owner and admins change it.
+// Admins manage people, and update and remove any Mac. Using one is for its owner to allow (rights.js).
 const isAdmin = computed(() => me.value?.role === 'owner' || me.value?.role === 'admin');
 provide('isAdmin', isAdmin);
+const mayAdd = computed(() => addsMacs(me.value?.role));
+const managed = computed(() => (machines.value || []).filter(m => manages(m, isAdmin.value)));
 const pairs = ref([]);
 let timer;
 const baseTitle = document.title;
@@ -101,11 +104,11 @@ const summary = computed(() => {
     <main class="mx-auto max-w-[1440px] px-4 pt-4 pb-16 sm:px-7">
       <p class="m-0 font-mono text-xs text-(--color-faint)"><b class="font-medium text-(--color-accent)">~</b> fleet status</p>
       <div class="mt-4 mb-1.5 flex flex-wrap items-center justify-between gap-3">
-        <h1 class="m-0 text-3xl font-semibold tracking-tight">Your machines</h1>
+        <h1 class="m-0 text-3xl font-semibold tracking-tight">Machines</h1>
         <!-- The public join page: the command to run on the new Mac, which then waits here for approval. -->
         <span class="flex flex-wrap items-center gap-2">
-          <UpdateAll v-if="machines && isAdmin" :machines="machines" @changed="refresh" />
-          <a v-if="isAdmin" href="/join" target="_blank" rel="noopener" class="btn btn-primary" data-test="add-mac">Add a Mac</a>
+          <UpdateAll v-if="managed.length" :machines="managed" @changed="refresh" />
+          <a v-if="mayAdd" href="/join" target="_blank" rel="noopener" class="btn btn-primary" data-test="add-mac">Add a Mac</a>
         </span>
       </div>
       <p class="mb-6 text-(--color-muted)" data-test="summary">{{ summary }}</p>
@@ -113,7 +116,7 @@ const summary = computed(() => {
       <p v-if="error" role="alert"
          class="mb-4 rounded-lg border border-(--color-danger)/40 px-3 py-2 text-sm text-(--color-danger)">{{ error }}</p>
 
-      <PendingMachines v-if="enrollments.length && isAdmin" :enrollments="enrollments" :machines="machines || []" @changed="refresh" />
+      <PendingMachines v-if="enrollments.length && mayAdd" :enrollments="enrollments" :machines="machines || []" @changed="refresh" />
       <MachineTable v-if="machines" :machines="machines" :pairs="pairs" @changed="refresh" />
       <div class="mt-8">
         <OffloadPairs :machines="machines || []" @waiting="setWaiting" @pairs="p => (pairs = p)" />

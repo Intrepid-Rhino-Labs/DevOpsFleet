@@ -1,15 +1,15 @@
 <script setup>
-import { computed, inject, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import { offloadApi } from './api.js';
 import { busyWith, standing, whyNot } from './offloadNotes.js';
 import OffloadSetup from './OffloadSetup.vue';
 
-// Offloading pairs: a leader sends heavy jobs to a follower. Fleet's own code sets them up after an admin
+// Offloading pairs: a leader sends heavy jobs to a follower. Fleet's own code sets them up after their owners
 // approves each Mac's plan. Claude only looks at each Mac and explains what it finds.
 const props = defineProps({ machines: { type: Array, default: () => [] } });
 const emit = defineEmits(['waiting', 'pairs']);
-// Setting up a pair is an admin's; without a provider (tests) it shows.
-const isAdmin = inject('isAdmin', ref(true));
+// Whoever owns a Mac may have it send jobs to one whose owner allows it.
+const ownsAny = computed(() => props.machines.some(m => m.mine !== false));
 
 const POLL_MS = 5000;
 const pairs = ref([]);
@@ -54,8 +54,8 @@ const folderOk = computed(() => folders.value.length > 0 && folders.value.length
 const ready = computed(() => form.leader && form.follower && form.leader !== form.follower && folderOk.value && !form.busy);
 
 const waitingCount = computed(() => pairs.value.reduce((n, p) => n
-  + p.run.requests.filter(r => r.status === 'pending' && r.text != null && r.expires > now.value).length
-  + (p.run.state === 'planned' ? Object.values(p.run.macs).filter(m => m.plan?.status === 'pending').length : 0), 0));
+  + p.run.requests.filter(r => r.status === 'pending' && r.text != null && r.expires > now.value && r.decides !== false).length
+  + (p.run.state === 'planned' ? Object.values(p.run.macs).filter(m => m.plan?.status === 'pending' && m.decides !== false).length : 0), 0));
 watch(waitingCount, n => emit('waiting', n), { immediate: true });
 
 const newest = (a, b) => b.created - a.created;
@@ -101,7 +101,7 @@ async function start() {
   <section class="mb-6" data-test="offload">
     <div class="mb-2 flex items-baseline justify-between gap-2">
       <h2 class="m-0 text-lg font-semibold">Offloading</h2>
-      <button v-if="!adding && isAdmin" type="button" class="btn" data-test="add" @click="adding = true">Set up a pair</button>
+      <button v-if="!adding && ownsAny" type="button" class="btn" data-test="add" @click="adding = true">Set up a pair</button>
     </div>
     <p v-if="error" role="alert" class="m-0 mb-2 text-sm text-(--color-danger)">{{ error }}</p>
 
@@ -128,7 +128,7 @@ async function start() {
       </div>
       <p class="m-0 mt-3 text-xs text-(--color-muted)">
         Claude runs on both Macs to look and explain, signed in as each Mac's user, for up to about $3 and 15 minutes each.
-        The limit is approximate. Claude never changes anything: Fleet's own code makes each change after you approve both Macs' plans.
+        The limit is approximate. Claude never changes anything: Fleet's own code makes each change after each Mac's owner approves its plan.
       </p>
       <p class="m-0 mt-2 text-xs text-(--color-warn)" data-test="trust">
         The leader will be able to run anything on the follower as that Mac's user, and read what that user can.

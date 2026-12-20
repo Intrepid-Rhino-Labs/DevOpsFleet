@@ -81,7 +81,7 @@ final class Fleet: ObservableObject {
         }
         var detail: String {
             switch self {
-            case .native: return "Fleet admins can open terminals on this Mac and share its screen from the dashboard."
+            case .native: return "Whoever adds this Mac with its code owns it, and decides who else can open terminals on it and share its screen."
             case .container: return "The fleet's agents server runs containers in a Linux VM on this Mac. No terminal or screen access to the Mac itself."
             case .both: return "Terminals and screen sharing, and containers in a Linux VM."
             }

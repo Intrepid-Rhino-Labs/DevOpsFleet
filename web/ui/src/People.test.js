@@ -53,7 +53,7 @@ describe('People', () => {
     expect(w.get('[data-test="invite-link"]').text()).toBe(`${window.location.origin}/invite#tok`);
   });
 
-  it('lets an admin remove members only, and not change roles', async () => {
+  it('lets an admin remove members and contributors, and not change roles', async () => {
     me = people[1];
     const w = mount(People);
     await flushPromises();
@@ -61,6 +61,15 @@ describe('People', () => {
     expect(w.find('[data-test="role"]').exists()).toBe(false);
     expect(rows[1].text()).not.toContain('Remove'); // themself
     expect(rows[2].text()).toContain('Remove');
+  });
+
+  it('offers the contributor role, and says no role opens a Mac', async () => {
+    const w = mount(People);
+    await flushPromises();
+    for (const s of ['role', 'invite-role']) {
+      expect(w.get(`[data-test="${s}"]`).findAll('option').map(o => o.element.value)).toContain('contributor');
+    }
+    expect(w.text()).toContain('No role lets anyone use a Mac');
   });
 
   it('shows a member only their own sign-in and keys', async () => {

@@ -25,7 +25,8 @@ func bare(k ssh.PublicKey) string { return strings.TrimSpace(string(ssh.MarshalA
 //   - tunnel and boxhost: an active Mac's own key, which may hold its own ports for its mode, and nothing
 //     else. A Mac's login must match its mode, as today's key files do.
 //
-//   - admin: a person's key from admin_keys.json, which may open any active Mac's ssh and vnc ports.
+//   - admin: a person's key from admin_keys.json, which may open the ssh port of each Mac whose owner
+//     allows that person the terminal, and the vnc port of each that allows them the screen.
 //
 //   - agents: the agents server's key from compute.json, which may hold the agents API port and open each
 //     container Mac's VM SSH port.
@@ -34,7 +35,7 @@ func bare(k ssh.PublicKey) string { return strings.TrimSpace(string(ssh.MarshalA
 //     ending after it was ready). The Mac's own login may hold those ports, on connections of their own.
 //
 //   - offload: an offload pair's leader key, which an admin approved, may open its follower's SSH port, while
-//     the pair is set up. A state file that can't be read opens nothing.
+//     the pair is set up and the follower's owner allows the leader's. A state file that can't be read opens nothing.
 func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error) {
 	line := bare(key)
 	switch user {
@@ -114,11 +115,17 @@ func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error)
 		if err != nil {
 			return nil, err
 		}
-		g := &sshgw.Grant{Who: "person:" + k.Person + ":" + k.ID, Open: map[int]bool{}, Exec: s.adminExec(k.Person)}
+		g := &sshgw.Grant{Who: "person:" + k.Person + ":" + k.ID, Person: k.Person, Open: map[int]bool{}, Exec: s.adminExec(k.Person)}
+		o := s.owners()
 		for _, m := range ms {
-			if m.ModeOf() != machines.ModeContainer {
-				p := m.Ports()
-				g.Open[p.SSH], g.Open[p.VNC] = true, true
+			if m.ModeOf() == machines.ModeContainer {
+				continue
+			}
+			if o.May(k.Person, m, machines.Terminal) {
+				g.Open[m.Ports().SSH] = true
+			}
+			if o.May(k.Person, m, machines.Screen) {
+				g.Open[m.Ports().VNC] = true
 			}
 		}
 		return g, nil

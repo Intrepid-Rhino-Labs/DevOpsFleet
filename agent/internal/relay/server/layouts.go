@@ -36,7 +36,7 @@ func (s *Server) activeMachine(w http.ResponseWriter, id string) *machines.Machi
 
 func (s *Server) getLayout(w http.ResponseWriter, r *http.Request) {
 	m := s.activeMachine(w, r.PathValue("id"))
-	if m == nil {
+	if m == nil || !s.mayUse(w, r, m, machines.Terminal) {
 		return
 	}
 	var layout map[string]json.RawMessage
@@ -48,7 +48,7 @@ func (s *Server) getLayout(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putLayout(w http.ResponseWriter, r *http.Request) {
 	m := s.activeMachine(w, r.PathValue("id"))
-	if m == nil {
+	if m == nil || !s.mayUse(w, r, m, machines.Terminal) {
 		return
 	}
 	var layout map[string]json.RawMessage

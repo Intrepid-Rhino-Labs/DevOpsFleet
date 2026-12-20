@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
+import { ref } from 'vue';
 import PendingMachines from './PendingMachines.vue';
 import MachineMenu from './MachineMenu.vue';
 
-const E = { request: 'r'.repeat(22), pairing_code: 'K7M-3QX', hostname: 'Mac Studio', model: 'Mac14,13', arch: 'arm64',
+const E = { request: 'r'.repeat(22), hostname: 'Mac Studio', model: 'Mac14,13', arch: 'arm64',
   os: 'macOS 26.1', mac_user: 'ada', ip: '198.51.100.7', fingerprint: 'SHA256:abcdefghijklmnopqrstuvwxyz', age: 75,
   suggested_id: 'mac-studio' };
 
@@ -23,9 +24,9 @@ describe('PendingMachines', () => {
     expect(rows[1].find('[data-test="mode"]').text()).toContain('can read everything');
   });
 
-  it('shows the pairing code and details, and approves with the edited id and name', async () => {
+  it('never shows the code, which is on the Mac, and approves with the edited id and name', async () => {
     const w = mount(PendingMachines, { props: { enrollments: [E], machines: [] } });
-    expect(w.find('[data-test="code"]').text()).toBe('K7M-3QX');
+    expect(w.text()).toContain('type the code it shows');
     expect(w.text()).toContain('from 198.51.100.7');
     expect(w.find('[data-test="id"]').element.value).toBe('mac-studio');
     await w.find('[data-test="id"]').setValue('studio');
@@ -50,6 +51,22 @@ describe('PendingMachines', () => {
     await w.find('[data-test="approve"]').trigger('click');
     await flushPromises();
     expect(JSON.parse(calls[0].body).replace).toBe(true);
+  });
+
+  it("won't put a Mac in place of someone else's", async () => {
+    const theirs = { id: 'mbp', label: 'MacBook Pro', mine: false, owner: { id: 'a', name: 'Ann' } };
+    const w = mount(PendingMachines, { props: { enrollments: [E], machines: [theirs] } });
+    await w.find('[data-test="id"]').setValue('mbp');
+    await w.find('[data-test="typed-code"]').setValue('K7M3QX');
+    expect(w.find('[data-test="taken"]').text()).toContain('belongs to Ann');
+    expect(w.find('[data-test="replace"]').exists()).toBe(false);
+    expect(w.find('[data-test="approve"]').attributes('disabled')).toBeDefined();
+  });
+
+  it('lets only admins turn a Mac down', () => {
+    const w = mount(PendingMachines, { props: { enrollments: [E], machines: [] }, global: { provide: { isAdmin: ref(false) } } });
+    expect(w.text()).not.toContain('Reject');
+    expect(w.find('[data-test="approve"]').exists()).toBe(true);
   });
 
   it('shows the server error and keeps the form', async () => {
@@ -91,5 +108,11 @@ describe('MachineMenu', () => {
     expect(calls[0].headers['X-Fleet-Request']).toBe('1');
     expect(w.emitted('changed')).toHaveLength(1);
     w.unmount();
+  });
+
+  it("is for the Mac's owner and admins", () => {
+    const menu = (mine, admin) => mount(MachineMenu, { props: { machine: { id: 'studio', label: 'Studio', mine } },
+      global: { provide: { isAdmin: ref(admin) } } }).find('[data-test="machine-menu"]').exists();
+    expect([menu(true, false), menu(false, true), menu(false, false)]).toEqual([true, true, false]);
   });
 });

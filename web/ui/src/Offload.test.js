@@ -179,7 +179,7 @@ describe('OffloadSetup', () => {
     const auto = pair('planned', { connected: true, run: { ...pair('planned').run, kind: 'update', auto: true } });
     expect(mount(OffloadSetup, { props: { pair: auto, now: NOW } }).find('[data-test="state"]').text()).toBe('Updating offload: approved by the relay');
     const mine = pair('planned', { connected: true, run: { ...pair('planned').run, kind: 'update' } });
-    expect(mount(OffloadSetup, { props: { pair: mine, now: NOW } }).find('[data-test="state"]').text()).toContain('waiting for you to approve');
+    expect(mount(OffloadSetup, { props: { pair: mine, now: NOW } }).find('[data-test="state"]').text()).toContain('waiting for both plans');
   });
 
   it("shows the pair's ports and changes them through an update", async () => {
@@ -264,7 +264,7 @@ describe('OffloadSetup', () => {
   it('labels an update run, and retries a failed one as an update', async () => {
     const update = (state, o = {}) => pair(state, { connected: true, run: { ...pair(state).run, kind: 'update' }, ...o });
     const going = mount(OffloadSetup, { props: { pair: update('planned'), now: NOW } });
-    expect(going.find('[data-test="state"]').text()).toBe('Updating offload: waiting for you to approve both plans');
+    expect(going.find('[data-test="state"]').text()).toBe('Updating offload: waiting for both plans to be approved');
     expect(going.find('[data-test="update-note"]').text()).toContain('keeps working with the offload it has until this finishes');
     const failed = mount(OffloadSetup, { props: { pair: update('failed'), now: NOW } });
     expect(failed.find('[data-test="state"]').text()).toBe('Offload update failed');
@@ -291,7 +291,7 @@ describe('OffloadSetup', () => {
     expect(held.find('[data-test="make-primary"]').attributes('disabled')).toBeDefined();
     const run = state => pair(state, { connected: true, shared: true, run: { ...pair(state).run, kind: 'update', primary: true } });
     const going = mount(OffloadSetup, { props: { ...props, pair: run('planned') } });
-    expect(going.find('[data-test="state"]').text()).toBe('Making it primary: waiting for you to approve both plans');
+    expect(going.find('[data-test="state"]').text()).toBe('Making it primary: waiting for both plans to be approved');
     expect(going.find('[data-test="update-note"]').exists()).toBe(false);
     const failed = mount(OffloadSetup, { props: { ...props, pair: run('failed') } });
     expect(failed.find('[data-test="primary-note"]').text()).toContain('may have stopped partway');
@@ -300,7 +300,7 @@ describe('OffloadSetup', () => {
 
   it('decides a plan with the digest that was shown', async () => {
     const w = mount(OffloadSetup, { props: { pair: pair(), now: NOW } });
-    expect(w.find('[data-test="state"]').text()).toContain('approve both plans');
+    expect(w.find('[data-test="state"]').text()).toContain('both plans to be approved');
     await w.find('[data-test="approve-plan"]').trigger('click');
     await flushPromises();
     expect(calls[0].url).toBe('/api/offload/pairs/0123456789abcdef/plan');
@@ -370,6 +370,25 @@ describe('OffloadSetup', () => {
     const w = mount(OffloadSetup, { props: { pair: p, now: NOW } });
     expect(w.find('[data-test="details"]').exists()).toBe(false);
     expect(w.findAll('[data-test="approval"]')).toHaveLength(1);
+  });
+
+  it('offers each owner only what is theirs to do', async () => {
+    const waiting = pair('planned', { can: ['cancel', 'remove'], allowed: true });
+    waiting.run.macs.follow.decides = false;
+    waiting.run.requests = [request({ decides: false, kind: 'relay-access' })];
+    const w = mount(OffloadSetup, { props: { pair: waiting, now: NOW, labels: { follow: 'Studio' } } });
+    expect(w.find('[data-test="approve-plan"]').exists()).toBe(false);
+    expect(w.text()).toContain("for Studio's owner to decide");
+    expect(w.findComponent(OffloadApproval).exists()).toBe(false);
+    expect(w.get('[data-test="others-approval"]').text()).toBe("Studio's owner has a request to decide.");
+    expect(w.text()).toContain('Waiting for someone else');
+    expect(w.text()).toContain('Cancel');
+    const ready = can => {
+      const p = mount(OffloadSetup, { props: { pair: pair('ready', { can, allowed: can.length > 0, connected: true }), now: NOW, stale: true, labels: {} } });
+      return [p.find('[data-test="update-offload"]').exists(), p.find('[data-test="not-allowed"]').exists()];
+    };
+    expect(ready(['update'])).toEqual([true, false]);
+    expect(ready([])).toEqual([false, true]);
   });
 
   it('names a removal by what it does, and a finished one as cleaned up', () => {

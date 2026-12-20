@@ -129,6 +129,43 @@ func TestInvitesAndRoles(t *testing.T) {
 	}
 }
 
+func TestAContributorAddsMacsAndNothingMore(t *testing.T) {
+	s, _ := newPeople(t)
+	owner := setupOwner(t, s)
+	join := func(role, name string, by *Person) *Person {
+		t.Helper()
+		tok, err := s.Invite(role, by)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := s.AcceptInvite(tok, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	admin := join(Admin, "Ada", owner)
+	cy, max := join(Contributor, "Cy", admin), join(Member, "Max", admin)
+	if !cy.AddsMacs() || cy.IsAdmin() || max.AddsMacs() || !admin.AddsMacs() || !owner.AddsMacs() || (*Person)(nil).AddsMacs() {
+		t.Fatal("who may add Macs")
+	}
+	if _, err := s.Invite(Member, cy); status(err) != 403 {
+		t.Fatal("a contributor invites:", err)
+	}
+	if err := s.Remove(max.ID, cy); status(err) != 403 {
+		t.Fatal("a contributor removes someone:", err)
+	}
+	if _, err := s.SetRole(max.ID, "boss", owner); status(err) != 400 {
+		t.Fatal(err)
+	}
+	if p, err := s.SetRole(max.ID, Contributor, owner); err != nil || !p.AddsMacs() {
+		t.Fatal(err)
+	}
+	if err := s.Remove(cy.ID, admin); err != nil {
+		t.Fatal("an admin can't remove a contributor:", err)
+	}
+}
+
 func TestInvitesExpire(t *testing.T) {
 	s, now := newPeople(t)
 	owner := setupOwner(t, s)

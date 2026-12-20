@@ -92,7 +92,8 @@ func newRelay(t *testing.T) *relay {
 			"term.html":          {Data: []byte("terminal page")},
 			"assets/app-1234.js": {Data: []byte("js")},
 		}}
-	s.Gateway = &sshgw.Gateway{HostKey: rl.host, Authorize: s.Authorize, Logf: t.Logf}
+	s.Gateway = &sshgw.Gateway{HostKey: rl.host, Authorize: s.Authorize, Allowed: s.StreamAllowed, Logf: t.Logf}
+	s.Auth.Removing = s.Registry.RemovePerson
 	s.Auth.Removed = func(id string) { s.AdminKeys.RemovePerson(id); s.Gateway.Recheck() }
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -162,16 +163,26 @@ func (rl *relay) owner() *browser {
 	return b
 }
 
-func (rl *relay) member(owner *browser) *browser {
-	_, body := owner.do("POST", "/api/people/invites", map[string]string{"role": "member"})
+func (rl *relay) member(owner *browser) *browser { return rl.invited(owner, "member", "Max") }
+
+func (rl *relay) invited(owner *browser, role, name string) *browser {
+	_, body := owner.do("POST", "/api/people/invites", map[string]string{"role": role})
 	var inv struct{ Link string }
 	json.Unmarshal(body, &inv)
 	b := rl.browser()
 	tok := strings.TrimPrefix(inv.Link, "/invite#")
-	if res, body := b.do("POST", "/api/auth/invite", map[string]string{"token": tok, "name": "Max"}); res.StatusCode != 200 {
+	if res, body := b.do("POST", "/api/auth/invite", map[string]string{"token": tok, "name": name}); res.StatusCode != 200 {
 		rl.t.Fatalf("invite: %d %s", res.StatusCode, body)
 	}
 	return b
+}
+
+// id is the person signed in.
+func (b *browser) id() string {
+	_, body := b.do("GET", "/api/me", nil)
+	var me struct{ ID string }
+	json.Unmarshal(body, &me)
+	return me.ID
 }
 
 // mac is a Mac's agent: the real enrollment client and tunnel, with a stand-in for its web handler.

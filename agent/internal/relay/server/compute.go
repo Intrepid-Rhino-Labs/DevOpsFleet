@@ -20,6 +20,9 @@ type computeFile struct {
 }
 
 func (s *Server) computeHosts(w http.ResponseWriter, r *http.Request) {
+	if s.admin(w, r) == nil {
+		return
+	}
 	ms, err := s.Registry.Active()
 	if err != nil {
 		httpx.Error(w, err)

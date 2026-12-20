@@ -22,7 +22,7 @@ import (
 )
 
 // Updates, as fleet-api.py had them. The dashboard shows each Mac's Fleet version beside the relay's release.
-// An admin asks a Mac to update: the relay records the request, and the Mac's agent, polling with its agent
+// Its owner, or an admin, asks a Mac to update: the relay records the request, and the Mac's agent, polling with its agent
 // key, installs it and says how it went. The relay never sends anything to install: the agent fetches
 // release.json itself and installs only a newer build signed by Fleet's team and notarized by Apple.
 
@@ -290,7 +290,7 @@ func (s *Server) updateFields(m *machines.Machine, st map[string]any) map[string
 	return map[string]any{
 		"version": nilIfEmpty(have), "update_installed": nilIfEmpty(installed), "update_blocked_by": blocked,
 		"update_waiting": waiting, "update_request": req, "latest": nilIfEmpty(s.releaseVersion()),
-		// An admin's choice: the relay asks this Mac to install each new release itself.
+		// Its owner's or an admin's choice: the relay asks this Mac to install each new release itself.
 		"auto_update": s.Updates.Auto()[m.ID],
 		// Its offload isn't the one its Fleet bundles: a pair it's in can be updated.
 		"offload_stale": st["offload_stale"] == true,
@@ -299,15 +299,14 @@ func (s *Server) updateFields(m *machines.Machine, st map[string]any) map[string
 	}
 }
 
-// askUpdate: an admin asks a Mac to install the relay's release.
+// askUpdate: a Mac's owner, or an admin, asks it to install the relay's release.
 func (s *Server) askUpdate(w http.ResponseWriter, r *http.Request) {
-	by := s.admin(w, r)
-	if by == nil {
+	m := s.activeMachine(w, r.PathValue("id"))
+	if m == nil {
 		return
 	}
-	m, err := s.Registry.Get(r.PathValue("id"))
-	if err != nil || m == nil || m.Status != "active" {
-		httpx.Error(w, httpx.Fail(404, "unknown machine"))
+	by := s.manages(w, r, m)
+	if by == nil {
 		return
 	}
 	latest := s.releaseVersion()
@@ -323,15 +322,14 @@ func (s *Server) askUpdate(w http.ResponseWriter, r *http.Request) {
 	httpx.Reply(w, 200, map[string]any{"request": req})
 }
 
-// setAutoUpdate: an admin says whether a Mac installs new releases with nobody asking.
+// setAutoUpdate: a Mac's owner, or an admin, says whether a Mac installs new releases with nobody asking.
 func (s *Server) setAutoUpdate(w http.ResponseWriter, r *http.Request) {
-	by := s.admin(w, r)
-	if by == nil {
+	m := s.activeMachine(w, r.PathValue("id"))
+	if m == nil {
 		return
 	}
-	m, err := s.Registry.Get(r.PathValue("id"))
-	if err != nil || m == nil || m.Status != "active" {
-		httpx.Error(w, httpx.Fail(404, "unknown machine"))
+	by := s.manages(w, r, m)
+	if by == nil {
 		return
 	}
 	var b struct {
