@@ -1,4 +1,5 @@
 import { ago, duration } from './format.js';
+import { ownerName } from './rights.js';
 import { visible } from './visible.js';
 
 // A job a follower runs for its leader, as one line: what it runs, in which repo, and how long it has run of
@@ -12,6 +13,15 @@ export function jobLine(job, now) {
     repo: visible(job.repo || ''),
     time,
   };
+}
+
+// Who sent a job: the owner of the Mac it came from, and that Mac. leader is that Mac's id, '' if it isn't known. A Mac
+// that has left the fleet, or a relay from before owners, gives only the Mac.
+export function sentBy(leader, machines) {
+  if (!leader) return '';
+  const m = machines.find(x => x.id === leader);
+  const who = m?.mine ? 'you' : m ? ownerName(m) : '';
+  return `${who ? `by ${who} ` : ''}from ${visible(m?.label || leader)}`;
 }
 
 export const jobCount = n => `${n} job${n === 1 ? '' : 's'}`;

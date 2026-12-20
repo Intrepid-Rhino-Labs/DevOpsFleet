@@ -1,7 +1,7 @@
 <script setup>
 import { computed, reactive } from 'vue';
 import { jobLeader, leadersOf, offloadNotes } from './offloadNotes.js';
-import { visible } from './visible.js';
+import { sentBy } from './offloadJobs.js';
 import { askWhom, may, mayAny, ownerName } from './rights.js';
 import { computeLine, duration, pct } from './format.js';
 import LoadCell from './LoadCell.vue';
@@ -19,10 +19,7 @@ const notes = computed(() => offloadNotes(props.pairs, props.machines));
 const labels = computed(() => Object.fromEntries(props.machines.map(m => [m.id, m.label || m.id])));
 // Only followers run offload jobs. Each job is for one of the follower's leaders.
 const runsJobs = m => m.online && mayAny(m) && (props.pairs.some(p => !p.removed && p.follower === m.id) || !!m.offload_jobs?.length);
-const leaderName = m => job => {
-  const id = jobLeader(job, leadersOf(m.id, props.pairs));
-  return visible(labels.value[id] || id);
-};
+const sender = m => job => sentBy(jobLeader(job, leadersOf(m.id, props.pairs)), props.machines);
 const emit = defineEmits(['changed']);
 
 // Which sub-row lists are open, keyed "<machine>:sessions", ":screens" or ":jobs".
@@ -110,14 +107,14 @@ const COLS = 11;
               </div>
             </td>
           </tr>
-          <MachineDetails v-if="open.has(`${m.id}:details`)" :machine="m" :pairs="pairs" :labels="labels" :cols="COLS"
+          <MachineDetails v-if="open.has(`${m.id}:details`)" :machine="m" :pairs="pairs" :labels="labels" :sender="sender(m)" :cols="COLS"
                           @changed="emit('changed')" />
           <SessionRows v-if="m.online && open.has(`${m.id}:sessions`)" :machine="m.id" :sessions="m.sessions"
                        :cols="COLS" @changed="emit('changed')" />
           <ScreenRows v-if="m.screens && open.has(`${m.id}:screens`)" :machine="m.id" :screens="m.screens"
                       :cols="COLS" @changed="emit('changed')" />
           <JobRows v-if="runsJobs(m) && open.has(`${m.id}:jobs`)" :jobs="m.offload_jobs || []" :checked="m.checked"
-                   :leader-name="leaderName(m)" :cols="COLS" />
+                   :sender="sender(m)" :cols="COLS" />
         </template>
       </tbody>
     </table>
