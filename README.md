@@ -45,8 +45,8 @@ owner need the Mac owner's permission too.
 | Admin | yes | yes | invites people, and removes members and contributors |
 | Owner | yes | yes | yes, roles and admins too |
 
-Only a Mac's owner can give it to someone else. Anyone else can at most delete it, and then it has to join again from
-the Mac itself. Someone who owns Macs can't be removed from the fleet until they give them away or the Macs are deleted.
+Only a Mac's owner can give it to someone else. Admins can at most delete it, and then it has to join again from the
+Mac itself. Someone who owns Macs can't be removed from the fleet until they give them away or the Macs are deleted.
 
 Terminal and offload each give full control of that Mac's user account, so blocking only the screen keeps nobody
 out. The relay enforces these rules: whoever has root on its host can get around them. Compute slots aren't per
