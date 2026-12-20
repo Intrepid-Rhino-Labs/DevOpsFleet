@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { offloadApi } from './api.js';
 import { busyWith, standing, whyNot } from './offloadNotes.js';
 import OffloadSetup from './OffloadSetup.vue';
+import ReviewChoice from './ReviewChoice.vue';
 
 // Offloading pairs: a leader sends heavy jobs to a follower. The page calls each one a link; code and saved data
 // say pair. Fleet's own code sets them up once each Mac's owner approves its plan. Claude only looks at each Mac and explains what it finds.
@@ -79,8 +80,8 @@ const stale = p => props.machines.some(m => (m.id === p.leader || m.id === p.fol
 // The name of a Mac in the pair whose offload isn't one Fleet installed, such as one from a checkout.
 const other = p => { const m = props.machines.find(x => (x.id === p.leader || x.id === p.follower) && x.offload_other === true); return m ? (m.label || m.id) : ''; };
 // A leader with an earlier Fleet would start Claude whatever was chosen.
-const canSkip = computed(() => props.machines.find(m => m.id === form.leader)?.offload_no_review === true);
-watch(canSkip, can => { if (!can) form.review = ''; });
+const canSkip = id => props.machines.some(m => m.id === id && m.offload_no_review === true);
+const owned = id => props.machines.some(m => m.id === id && m.mine === true);
 const labels = computed(() => Object.fromEntries(props.machines.map(m => [m.id, m.label || m.id])));
 
 async function start() {
@@ -88,7 +89,7 @@ async function start() {
   form.error = '';
   try {
     await offloadApi.create({ leader: form.leader, follower: form.follower, folders: folders.value, docker: form.docker,
-      install_claude: form.installClaude && !form.review, ...(form.review && { review: form.review }) });
+      install_claude: form.installClaude && form.review !== 'none', ...(form.review && { review: form.review }) });
     adding.value = false;
     form.leader = form.follower = '';
     await refresh();
@@ -123,21 +124,18 @@ async function start() {
                  class="mt-1 block w-64 rounded-md border border-(--color-border-strong) bg-(--color-bg) px-2 py-1 font-mono text-(--color-text)">
           <span v-if="!folderOk && form.folders.trim()" class="text-(--color-danger)">Names of folders, separated by commas</span>
         </label>
-        <label class="text-xs text-(--color-muted)">Claude's review
-          <select v-model="form.review" data-test="review"
-                  class="mt-1 block min-w-52 rounded-md border border-(--color-border-strong) bg-(--color-bg) px-2 py-1 text-(--color-text)">
-            <option value="">Claude on the leader</option>
-            <option value="none" :disabled="!canSkip">No review{{ form.leader && !canSkip ? ' (update Fleet on the leader first)' : '' }}</option>
-          </select>
+        <label class="max-w-full text-xs text-(--color-muted)">Claude's review
+          <ReviewChoice v-model="form.review" class="mt-1 block max-w-full min-w-52" data-test="review" :leader="form.leader"
+                        :owned="owned(form.leader)" :can-skip="canSkip(form.leader)" />
         </label>
       </div>
       <div class="mt-3 flex flex-col gap-1.5">
         <label class="flex items-center gap-1.5 text-xs"><input v-model="form.docker" type="checkbox" data-test="docker"> Jobs may use Docker</label>
-        <label v-if="!form.review" class="flex items-center gap-1.5 text-xs"><input v-model="form.installClaude" type="checkbox" data-test="install-claude">
+        <label v-if="form.review !== 'none'" class="flex items-center gap-1.5 text-xs"><input v-model="form.installClaude" type="checkbox" data-test="install-claude">
           Fleet may download its own copy of Claude Code (about 400 MB) if the leader doesn't have the tested version</label>
       </div>
       <p class="m-0 mt-3 text-xs text-(--color-muted)" data-test="review-note">
-        <template v-if="form.review">Claude isn't used. You read each Mac's steps without its notes.</template>
+        <template v-if="form.review === 'none'">Claude isn't used. You read each Mac's steps without its notes.</template>
         <template v-else>Claude runs on the leader to look and explain, signed in as that Mac's user, for up to about $3 and 15 minutes.
         The limit is approximate. Claude never changes anything.</template>
         Fleet's own code makes each change after each Mac's owner approves its plan.
@@ -159,7 +157,7 @@ async function start() {
 
     <p v-if="!shown.length && !adding" class="m-0 text-sm text-(--color-muted)">No Macs are linked.</p>
     <div class="space-y-2">
-      <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :standing="standing(p, pairs)" :other="other(p)" :can-skip="machines.some(m => m.id === p.leader && m.offload_no_review === true)" :blocked="blocked(p)" @changed="refresh" />
+      <OffloadSetup v-for="p in shown" :key="p.id + p.run.id" :pair="p" :now="now" :labels="labels" :stale="stale(p)" :standing="standing(p, pairs)" :other="other(p)" :can-skip="canSkip(p.leader)" :owns-leader="owned(p.leader)" :blocked="blocked(p)" @changed="refresh" />
     </div>
     <template v-if="removed.length">
       <button type="button" class="btn mt-3" data-test="show-removed" :aria-expanded="showRemoved" @click="showRemoved = !showRemoved">

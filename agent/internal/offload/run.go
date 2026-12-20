@@ -30,6 +30,7 @@ type Launch struct {
 	Claude, Agent string // full paths of claude and fleet-agent
 	Socket        string
 	Home, Cwd     string
+	Config        string // the settings folder of the account to use; "" is the one plain claude uses
 	Phase         Phase
 	Model         string
 	Rules         string // Fleet's instructions for this phase, then this user's own CLAUDE.md
@@ -67,6 +68,9 @@ func (l Launch) settings() map[string]any {
 	// Also the gate itself: its socket, the agent, and Claude, which enforces the rest of this. Claude's own
 	// folder is included, so it can't be moved aside and replaced.
 	write = append(write, filepath.Dir(l.Socket), l.Agent, l.Claude, filepath.Dir(l.Claude))
+	if l.Config != "" {
+		write = append(write, l.Config) // as ~/.claude is, in protected
+	}
 	return map[string]any{
 		// Other Claude sessions on this Mac can still see this one, but their messages are dropped, and it
 		// can't message or list them. Only bare mode would hide it, and that can't use this user's sign-in.
@@ -109,10 +113,14 @@ func (l Launch) rulesFile() string { return filepath.Join(filepath.Dir(l.Socket)
 // env is all Claude gets. Nothing is passed on from the agent: a variable could change how Claude signs in,
 // which settings it reads or where it sends things.
 func (l Launch) env(user string) []string {
-	return []string{"HOME=" + l.Home, "USER=" + user, "LOGNAME=" + user, "LANG=en_US.UTF-8",
+	env := []string{"HOME=" + l.Home, "USER=" + user, "LOGNAME=" + user, "LANG=en_US.UTF-8",
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
 		"DISABLE_AUTOUPDATER=1",
 		"MCP_TOOL_TIMEOUT=" + strconv.FormatInt((l.Wait+2*time.Minute).Milliseconds(), 10)}
+	if l.Config != "" { // never set for ~/.claude: Claude would look for that one's sign-in under another name
+		env = append(env, "CLAUDE_CONFIG_DIR="+l.Config)
+	}
+	return env
 }
 
 // check refuses a Claude that didn't start exactly as it should.

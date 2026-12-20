@@ -147,7 +147,9 @@ export const offloadApi = {
   audit: async () => (await offloadGet('/api/offload/audit')).entries || [],
   create: form => adminPost('/api/offload/pairs', form),
   cancel: id => adminPost(pairPath(id, 'cancel')),
-  // review: 'none' sets up without Claude's review.
+  // The Claude accounts signed in on a Mac, for its owner only: [{ id, email, plan }]. id '' is its usual one.
+  accounts: async machine => (await offloadGet(`/api/machines/${encodeURIComponent(machine)}/claude-accounts`)).accounts || [],
+  // review: 'none' sets up without Claude's review; an account's id has that one review it.
   retry: (id, installClaude, review = '') => adminPost(pairPath(id, 'retry'), { install_claude: installClaude, ...(review && { review }) }),
   remove: id => adminPost(pairPath(id, 'remove')),
   // Forgets a removed pair, so it's no longer listed.

@@ -75,7 +75,7 @@ var routeRules = map[string]string{
 	"GET /api/agent/leases": open, "GET /api/slot-consumers": signedIn, "POST /api/slot-consumers": admins, "DELETE /api/slot-consumers/{name}": admins,
 	"GET /api/offload": signedIn, "GET /api/offload/audit": admins,
 	"POST /api/offload/pairs": owns, "POST /api/offload/pairs/{id}/{action}": signedIn, // tested apart
-	"POST /api/agent/offload": open, "GET /api/machines/{id}/jobs": uses,
+	"POST /api/agent/offload": open, "GET /api/machines/{id}/jobs": uses, "GET /api/machines/{id}/claude-accounts": owns,
 	"GET /api/compute/hosts": admins, "GET /api/compute/key": signedIn, "POST /api/compute/key": admins,
 	"/api/": signedIn, "/": signedIn,
 

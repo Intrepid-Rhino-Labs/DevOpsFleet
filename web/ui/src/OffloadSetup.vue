@@ -7,6 +7,7 @@ import { settled } from './offloadNotes.js';
 import ConfirmButton from './ConfirmButton.vue';
 import OffloadApproval from './OffloadApproval.vue';
 import OffloadPlan from './OffloadPlan.vue';
+import ReviewChoice from './ReviewChoice.vue';
 
 // One leader and follower pair, and its latest run (setting up, or cleaning up after removal).
 const props = defineProps({
@@ -16,6 +17,7 @@ const props = defineProps({
   blocked: { type: String, default: '' }, // why it can't be updated now: a Mac of it is busy in another run
   standing: { type: Object, default: () => ({ rank: '', make: false, none: false }) }, // among its follower's leaders
   canSkip: { type: Boolean, default: false }, // its leader's Fleet can set up without Claude's review
+  ownsLeader: { type: Boolean, default: false }, // so its Claude accounts can be chosen
   other: { type: String, default: '' }, // the name of a Mac in it whose offload isn't one Fleet installed
 });
 const emit = defineEmits(['changed']);
@@ -92,7 +94,6 @@ watch(() => waiting.value.map(r => r.id).join(), () => {
 const error = ref('');
 const installClaude = ref(false);
 const review = ref('');
-watch(() => props.canSkip, can => { if (!can) review.value = ''; });
 
 async function act(fn) {
   busy.value = true;
@@ -357,16 +358,14 @@ const portsChanging = computed(() => updating.value && run.value.forwards
     <footer class="mt-3 flex flex-wrap items-center gap-2 border-t border-(--color-border) pt-3">
       <ConfirmButton v-if="active && can('cancel')" label="Cancel" confirm="Stop it? Changes already made stay." :action="() => act(() => offloadApi.cancel(pair.id))" />
       <template v-if="!active && !pair.removed && run.state !== 'ready' && !asking && can('retry')">
-        <label v-if="run.kind === 'setup' && canSkip" class="flex items-center gap-1.5 text-xs text-(--color-muted)">Claude's review
-          <select v-model="review" data-test="retry-review" class="rounded-md border border-(--color-border-strong) bg-(--color-bg) px-2 py-1 text-(--color-text)">
-            <option value="">Claude on {{ name(pair.leader) }}</option>
-            <option value="none">No review</option>
-          </select>
+        <label v-if="run.kind === 'setup' && (canSkip || ownsLeader)" class="flex max-w-full items-center gap-1.5 text-xs text-(--color-muted)">Claude's review
+          <ReviewChoice v-model="review" class="min-w-0" data-test="retry-review" :leader="pair.leader" :leader-name="name(pair.leader)"
+                        :owned="ownsLeader" :can-skip="canSkip" :show-skip="false" />
         </label>
-        <label v-if="!updating && !review" class="flex items-center gap-1.5 text-xs text-(--color-muted)">
+        <label v-if="!updating && review !== 'none'" class="flex items-center gap-1.5 text-xs text-(--color-muted)">
           <input v-model="installClaude" type="checkbox" data-test="retry-install"> Fleet may download Claude Code
         </label>
-        <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating && !review, review))">{{ promoting ? 'Try again' : updating ? 'Try the update again' : 'Start again' }}</button>
+        <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating && review !== 'none', review))">{{ promoting ? 'Try again' : updating ? 'Try the update again' : 'Start again' }}</button>
       </template>
       <ConfirmButton v-if="!pair.removed && can('remove')" label="Remove link" confirm="Remove it? Its relay access ends now."
                      :action="() => act(() => offloadApi.remove(pair.id))" />

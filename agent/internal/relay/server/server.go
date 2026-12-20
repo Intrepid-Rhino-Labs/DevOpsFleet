@@ -55,6 +55,8 @@ type Server struct {
 	StatusOf func(ctx context.Context, m *machines.Machine) map[string]any
 	Gateway  *sshgw.Gateway
 	said     limitsSaid
+	// AccountsOf, when set, stands in for reading a Mac's /claude-accounts through its tunnel (tests).
+	AccountsOf func(m *machines.Machine) map[string]any
 	// Static is the dashboard as built: index.html, join.html, term.html, screen.html, assets/, static/.
 	Static fs.FS
 	// Plain serves over plain HTTP (tests and the loopback test site): no Secure cookies, ws: not wss:.
@@ -110,6 +112,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/offload/pairs/{id}/{action}", s.offloadAdmin(""))
 	mux.HandleFunc("POST /api/agent/offload", s.offloadAgent)
 	mux.HandleFunc("GET /api/machines/{id}/jobs", s.machineJobs)
+	mux.HandleFunc("GET /api/machines/{id}/claude-accounts", s.machineAccounts)
 	mux.HandleFunc("GET /api/compute/hosts", s.computeHosts)
 	mux.HandleFunc("GET /api/compute/key", s.getComputeKey)
 	mux.HandleFunc("POST /api/compute/key", s.setComputeKey)
@@ -310,16 +313,16 @@ func (s *Server) serveFrom(w http.ResponseWriter, r *http.Request, files fs.FS, 
 // agentGet is one of a Mac's JSON answers (status, jobs) through its tunnel; nil when it doesn't answer.
 // Bounded in size and in time, so one slow or chatty Mac can't hold up the dashboard.
 func (s *Server) agentGet(ctx context.Context, m *machines.Machine, what string) map[string]any {
-	return s.agentGetMax(ctx, m, what, statusMaxBytes)
+	return s.agentGetMax(ctx, m, what, statusMaxBytes, statusTimeout)
 }
 
-// agentGetMax is agentGet with its own size limit.
-func (s *Server) agentGetMax(ctx context.Context, m *machines.Machine, what string, most int) map[string]any {
-	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+// agentGetMax is agentGet with its own limits.
+func (s *Server) agentGetMax(ctx context.Context, m *machines.Machine, what string, most int, wait time.Duration) map[string]any {
+	ctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, "GET", "http://"+portHost(m.Ports().Web)+"/"+m.ID+"/"+what, nil)
 	req.Header.Set(agentKeyHeader, m.AgentKey)
-	res, err := s.client().Do(req)
+	res, err := s.client(wait).Do(req)
 	if err != nil {
 		return nil
 	}
@@ -352,9 +355,9 @@ func (s *Server) dialer(m sshgw.Meta) func(ctx context.Context, network, addr st
 	}
 }
 
-func (s *Server) client() *http.Client {
+func (s *Server) client(wait time.Duration) *http.Client {
 	return &http.Client{Transport: &http.Transport{DialContext: s.dialer(sshgw.Meta{Kind: "relay"}),
-		DisableKeepAlives: true, ResponseHeaderTimeout: statusTimeout}}
+		DisableKeepAlives: true, ResponseHeaderTimeout: wait}}
 }
 
 func (s *Server) logf(format string, args ...any) { log.Printf("fleet-relay: "+format, args...) }

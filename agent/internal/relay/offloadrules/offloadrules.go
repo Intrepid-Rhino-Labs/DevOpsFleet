@@ -338,7 +338,8 @@ type Run struct {
 	Ended         *int64 `json:"ended,omitempty"`
 	Why           string `json:"why"`
 	InstallClaude bool   `json:"install_claude"`
-	// Review is NoReview when the leader's Claude doesn't review this setup. "": it does.
+	// Review is NoReview when the leader's Claude doesn't review this setup, or the id of the leader's Claude account
+	// that does. "": the one its plain claude uses.
 	Review   string              `json:"review,omitempty"`
 	Requests map[string]*Request `json:"requests"`
 	Host     *Host               `json:"host"`
@@ -730,17 +731,23 @@ func (st *Setup) Retry(pairID any, user string, installClaude any) *Pair {
 // each Mac's steps, and each Mac's owner still approves them.
 const NoReview = "none"
 
-// ChooseReview says whether the leader's Claude reviews the setup that was just started. can: the leader's Fleet knows
-// the choice. An earlier one would leave it out and start Claude.
+// AccountID is how a leader's Fleet names one of its Claude accounts.
+var AccountID = regexp.MustCompile(`\A[0-9a-f]{16}\z`)
+
+// ChooseReview says whether the leader's Claude reviews the setup that was just started, and as which account. can: the
+// leader's Fleet knows the choice, or has that account now. An earlier Fleet would leave the choice out and start Claude.
 func (st *Setup) ChooseReview(p *Pair, review any, can bool) {
-	need(review == "" || review == NoReview, 400, "choose whether Claude reviews the setup")
-	if review == "" {
+	choice, ok := review.(string)
+	account := AccountID.MatchString(choice)
+	need(ok && (choice == "" || choice == NoReview || account), 400, "choose whether Claude reviews the setup")
+	if choice == "" {
 		return
 	}
 	need(p.Run.Kind == "setup", 409, "Claude only reviews a setup")
+	need(can || !account, 409, fmt.Sprintf("%s doesn't have that Claude account now: choose again", p.Leader))
 	need(can, 409, fmt.Sprintf("%s must be online with the newest Fleet to set up without Claude's review", p.Leader))
-	p.Run.Review = NoReview
-	st.log("review-chosen", p, "review", NoReview)
+	p.Run.Review = choice
+	st.log("review-chosen", p, "review", choice)
 }
 
 // Update installs the offload this Fleet bundles, on a pair that's set up: the leader's offload and the

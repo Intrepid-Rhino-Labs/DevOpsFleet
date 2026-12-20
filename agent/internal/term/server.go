@@ -40,8 +40,11 @@ type Server struct {
 	// OffloadJobs is the "offload_jobs" part of /status: the jobs this Mac runs for its leader.
 	OffloadJobs func() any
 	// Jobs answers /jobs: the offload jobs running here and those that ended in the last 7 days. nil: not found.
-	Jobs    func() any
-	Display http.Handler // /display; nil answers 404
+	Jobs func() any
+	// ClaudeAccounts answers /claude-accounts: the Claude accounts signed in here. nil: not found. They're kept out of
+	// /status, which the relay reads for everyone.
+	ClaudeAccounts func() any
+	Display        http.Handler // /display; nil answers 404
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -158,6 +161,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, body)
 		case strings.HasSuffix(r.URL.Path, "/jobs") && s.Jobs != nil:
 			writeJSON(w, http.StatusOK, s.Jobs())
+		case strings.HasSuffix(r.URL.Path, "/claude-accounts") && s.ClaudeAccounts != nil:
+			writeJSON(w, http.StatusOK, map[string]any{"accounts": s.ClaudeAccounts()})
 		case strings.HasSuffix(r.URL.Path, "/display") && s.Display != nil:
 			s.Display.ServeHTTP(w, r)
 		default:

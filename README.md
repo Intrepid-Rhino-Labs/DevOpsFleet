@@ -26,6 +26,9 @@ any of them from the `fleet` command line or from a browser: a terminal, or a sc
   both plans, but only plans that change nothing except offload and its entry script, and add no skill. Anything more waits for a
   person, and it can be turned off for each leader on the dashboard. An offload Fleet didn't install, such as one from
   `offload/install` in a checkout, is never replaced unless someone asks for that.
+  Claude on the leader reviews the plans: its owner picks which of the Claude accounts signed in there does, or none.
+  Fleet finds those in `~/.claude` and in other settings folders (`CLAUDE_CONFIG_DIR`) with `claude` in their name, in
+  the home folder or `~/.config`.
 - **The relay** (`fleet-relay`: `agent/cmd/fleet-relay`, `agent/internal/relay`, Go): one binary for any
   Linux host. It takes the Macs' tunnels with its own SSH server, serves the dashboard (`web/ui`, Vue, built
   in), the web terminal and screen share, and signs people in with passkeys, GitHub, Google, email links or
