@@ -39,7 +39,7 @@ func startGoRelay(t *testing.T, key string) harness {
 		rand.Read(agentKey)
 		keys[id] = hex.EncodeToString(agentKey)
 		reg = append(reg, &machines.Machine{ID: id, Label: id, Index: i, Pubkey: string(ssh.MarshalAuthorizedKey(sp)[:len(ssh.MarshalAuthorizedKey(sp))-1]),
-			Status: "active", AgentKey: keys[id], Mode: machines.ModeNative})
+			Status: "active", AgentKey: keys[id], Mode: machines.ModeNative, ApprovedBy: "Harness"})
 	}
 	if err := store.Save(dir.Path("machines.json"), reg, 0o600); err != nil {
 		t.Fatal(err)
@@ -60,6 +60,9 @@ func startGoRelay(t *testing.T, key string) harness {
 	code, _ := people.NewSetupCode()
 	owner, err := people.ClaimSetup(code, "Harness")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AssignOwners(); err != nil { // both Macs are the harness's
 		t.Fatal(err)
 	}
 	token, _ := people.NewSession(owner.ID)
