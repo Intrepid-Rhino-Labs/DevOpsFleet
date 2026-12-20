@@ -25,7 +25,7 @@ import (
 
 // OffloadTree is the git tree of the offload/ folder Fleet.app bundles. A test keeps it in step with the
 // repo, and the bundle is installed only if it still has this tree.
-const OffloadTree = "28dea7e7d90e2572070b44ed30a760a987ed820a"
+const OffloadTree = "588b53b3a527866ba3a6cab0e5b6fbe161aa19a7"
 
 // legacyKeyHome is the one pair key a leader had before it could lead several followers. A pair set up
 // then keeps using it until it's removed.
