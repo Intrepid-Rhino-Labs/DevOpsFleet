@@ -195,6 +195,38 @@ describe('MachineTable', () => {
     expect(member.find('[data-test="auto-update-fleet"]').exists()).toBe(false);
   });
 
+  it("offers only what the Mac's owner allows, and says whom to ask", async () => {
+    const [mbp] = machines();
+    const ann = { id: 'a', name: 'Ann' };
+    const ms = [
+      { ...mbp, id: 'mine', owner: { id: 'me', name: 'Me' }, mine: true, may: ['terminal', 'screen', 'offload'] },
+      { ...mbp, id: 'seen', owner: ann, mine: false, may: ['screen'], screens: [{ ...mbp.screens[0], who: 'Ann', can_end: false }] },
+      { id: 'shut', label: 'Shut', online: true, owner: ann, mine: false, may: [], sessions: [], screens: null, system: null },
+      { id: 'lost', label: 'Lost', online: true, owner: null, mine: false, may: [], sessions: [], screens: null, system: null },
+    ];
+    const w = mount(MachineTable, { props: { machines: ms }, global: { provide: { isAdmin: ref(false) } } });
+    const row = id => w.find(`tr[data-machine="${id}"]`);
+    const off = (id, what) => row(id).get(`[data-test="${what}"]`).attributes(what === 'open-terminal' ? 'aria-disabled' : 'disabled') !== undefined;
+    expect(['mine', 'seen', 'shut', 'lost'].map(id => row(id).get('[data-test="owner"]').text())).toEqual(
+      ['Yours', 'Owner: Ann', "Owner: Ann · you can't use it", "No owner · you can't use it"]);
+    expect(['mine', 'seen', 'shut'].map(id => [off(id, 'open-terminal'), off(id, 'screen-share')])).toEqual([[false, false], [true, false], [true, true]]);
+    expect(row('seen').get('[data-test="open-terminal"]').attributes('href')).toBeUndefined();
+    expect(row('shut').get('[data-test="open-terminal"]').attributes('title')).toContain('Ask Ann, who owns it');
+    expect(off('shut', 'toggle-sessions')).toBe(true);
+    expect(['mine', 'seen'].map(id => row(id).find('[data-test="machine-menu"]').exists())).toEqual([true, false]);
+    await row('seen').get('[data-test="toggle-screens"]').trigger('click');
+    expect(w.get('[data-test="screen-row"]').text()).toContain('Ann');
+    expect(w.get('[data-test="screen-row"]').text()).not.toContain('End');
+    fetch.mockClear();
+    await row('shut').get('[data-test="toggle-details"]').trigger('click');
+    await flushPromises();
+    expect(w.get('[data-test="not-allowed"]').text()).toContain('Ask Ann, who owns it.');
+    expect(w.find('[data-test="access"]').exists()).toBe(false);
+    expect(w.find('[data-test="role"]').exists()).toBe(false);
+    expect(row('shut').text()).not.toContain('Fleet 0.2.8');
+    expect(fetch).not.toHaveBeenCalled(); // its jobs would be refused
+  });
+
   it('pages recent jobs ten at a time, newest first', async () => {
     const recent = Array.from({ length: 23 }, (_, i) => ({ id: i.toString(16).padStart(12, '0'), repo: 'r', command: `job ${i}`,
       agent: false, started: now - 100, ended: now - 50, timeout: 60, state: 'passed', exit: 0, note: '' }));

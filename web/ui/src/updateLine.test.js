@@ -26,6 +26,7 @@ describe('updateLine', () => {
   it('an old agent says to update on the Mac', () => {
     expect(updateLine(mac({ version: null })).text).toBe('Fleet 0.2.8 or older: update it on the Mac');
     expect(updateLine(mac({ version: null, online: false }))).toBe(null);
+    expect(updateLine({ id: 'a', online: true, may: [] })).toBe(null); // not told, so nothing is claimed
   });
   it("says when the relay asked by itself", () => {
     const req = { id: 'r', version: '0.2.10', by: 'relay (auto update)', result: null };

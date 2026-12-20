@@ -28,7 +28,7 @@ const showPasswords = ref(false);
 const passwordSaved = ref(false);
 
 const isAdmin = p => p && (p.role === 'owner' || p.role === 'admin');
-const roleName = r => ({ owner: 'Owner', admin: 'Admin', member: 'Member' })[r] || r;
+const roleName = r => ({ owner: 'Owner', admin: 'Admin', contributor: 'Contributor', member: 'Member' })[r] || r;
 
 async function load() {
   state.value = await authState();
@@ -120,8 +120,8 @@ const leave = () => run(async () => {
   await signOut();
   navigate('/signin');
 });
-// Who may remove whom: the owner removes anyone else, an admin removes members.
-const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?.role === 'owner' || p.role === 'member');
+// Who may remove whom: the owner removes anyone else, an admin removes members and contributors.
+const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?.role === 'owner' || p.role !== 'admin');
 </script>
 
 <template>
@@ -204,7 +204,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
       <section class="mb-8 rounded-xl border border-(--color-border) bg-(--color-panel) p-5">
         <h2 class="m-0 mb-1 text-base font-semibold">Your SSH keys</h2>
         <p class="mt-0 mb-3 text-sm text-(--color-muted)">
-          These keys can reach your Macs' SSH and Screen Sharing through the relay's <code class="font-mono">admin</code> login.
+          These keys reach the Macs you're allowed to use, through the relay's <code class="font-mono">admin</code> login.
         </p>
         <ul class="m-0 mb-3 list-none p-0">
           <li v-for="k in keys" :key="k.id" class="flex items-center justify-between gap-3 border-b border-(--color-border) py-2 text-sm" data-test="key">
@@ -223,7 +223,11 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
       </section>
 
       <section v-if="isAdmin(me)" class="rounded-xl border border-(--color-border) bg-(--color-panel) p-5" data-test="people">
-        <h2 class="m-0 mb-3 text-base font-semibold">People in this fleet</h2>
+        <h2 class="m-0 mb-1 text-base font-semibold">People in this fleet</h2>
+        <p class="mt-0 mb-3 text-sm text-(--color-muted)">
+          No role lets anyone use a Mac: its own owner does, in the Mac's details. Someone who owns Macs can't be removed
+          until they give them away, or an admin removes the Macs.
+        </p>
         <table class="mb-4 w-full border-collapse text-sm">
           <tbody>
             <tr v-for="p in people" :key="p.id" class="border-b border-(--color-border)" data-test="person">
@@ -232,6 +236,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
                 <select v-if="me.role === 'owner' && p.role !== 'owner'" :value="p.role" class="field py-1 text-xs" data-test="role"
                         @change="e => changeRole(p.id, e.target.value)">
                   <option value="admin">Admin</option>
+                  <option value="contributor">Contributor</option>
                   <option value="member">Member</option>
                 </select>
                 <span v-else>{{ roleName(p.role) }}</span>
@@ -245,8 +250,9 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
         </table>
         <div class="flex flex-wrap items-center gap-2">
           <select v-model="inviteRole" class="field py-1 text-xs" data-test="invite-role">
-            <option value="member">Member: terminals and screens</option>
-            <option value="admin">Admin: also adds and removes Macs and people</option>
+            <option value="member">Member: uses the Macs their owners allow</option>
+            <option value="contributor">Contributor: also adds Macs of their own</option>
+            <option value="admin">Admin: also manages people, and updates and removes any Mac</option>
           </select>
           <button type="button" class="btn btn-primary" :disabled="busy" data-test="invite" @click="makeInvite">Invite someone</button>
         </div>

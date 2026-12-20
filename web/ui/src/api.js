@@ -84,6 +84,20 @@ export const requestUpdate = id => adminPost(`/api/machines/${encodeURIComponent
 // Whether the relay asks this Mac to install each new Fleet release, with nobody asking.
 export const autoUpdateFleet = (id, on) => adminPost(`/api/machines/${encodeURIComponent(id)}/auto-update`, { on });
 
+// Who may use a Mac, for its owner. may is null for someone with no setting of their own: they have everyone's.
+const accessPath = id => `/api/machines/${encodeURIComponent(id)}/access`;
+export const accessApi = {
+  get: id => offloadGet(accessPath(id)),
+  set: async (id, access) => {
+    const res = await fetch(accessPath(id), { method: 'PUT', headers: { 'Content-Type': 'application/json', 'X-Fleet-Request': '1' },
+      body: JSON.stringify(access) });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(out.error || `HTTP ${res.status}`);
+    return out;
+  },
+  give: (id, to) => adminPost(`/api/machines/${encodeURIComponent(id)}/owner`, { to }),
+};
+
 // ---- saved screen sign-ins (ciphertext only; see vault.js) ----
 
 async function vaultCall(method, path, body) {

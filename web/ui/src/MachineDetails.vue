@@ -2,8 +2,10 @@
 import { computed, inject, onMounted, ref, watch } from 'vue';
 import { bytes, duration } from './format.js';
 import { autoUpdateFleet, fetchJobs } from './api.js';
-import { historyLine, jobLine, offloadRole } from './offloadJobs.js';
+import { historyLine, jobLine, NO_PAIR, offloadRole } from './offloadJobs.js';
 import { jobLeader, leadersOf } from './offloadNotes.js';
+import { askWhom, manages, mayAny } from './rights.js';
+import MachineAccess from './MachineAccess.vue';
 import { updateLine } from './updateLine.js';
 import { visible } from './visible.js';
 
@@ -15,7 +17,7 @@ const props = defineProps({
 });
 
 const emit = defineEmits(['changed']);
-// Only admins change a Mac. Without a provider (tests, older pages) it shows.
+// Its owner and admins change a Mac. Without a provider (tests, older pages) it shows.
 const isAdmin = inject('isAdmin', ref(true));
 const saving = ref(false);
 const autoError = ref('');
@@ -35,6 +37,7 @@ async function setAuto(on) {
 const jobs = ref(null);
 const error = ref('');
 async function load() {
+  if (!mayAny(props.machine)) return;
   try {
     jobs.value = await fetchJobs(props.machine.id);
     error.value = '';
@@ -54,7 +57,11 @@ const facts = computed(() => [
   ['Up for', s.value.uptime != null ? duration(s.value.uptime) : ''], ['At the Mac', s.value.console_user],
   ['Fleet', updateLine(props.machine)?.text],
 ].filter(([, v]) => v !== '' && v != null).map(([k, v]) => [k, visible(String(v))]));
-const role = computed(() => offloadRole(props.machine.id, props.pairs, label));
+// Someone else's Mac may be in pairs the relay doesn't tell of, so nothing is said where none is known.
+const role = computed(() => {
+  const r = offloadRole(props.machine.id, props.pairs, label);
+  return props.machine.mine === false && r === NO_PAIR ? '' : r;
+});
 const leaders = computed(() => leadersOf(props.machine.id, props.pairs));
 // Which leader a job is for, where there's more than one it could be.
 const from = j => { const id = jobLeader(j, leaders.value); return id && (leaders.value.length > 1 || !leaders.value.includes(id)) ? label(id) : ''; };
@@ -82,8 +89,8 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
               <dd class="m-0 min-w-0 break-words">{{ v }}</dd>
             </template>
           </dl>
-          <p class="m-0 mt-2 text-xs" data-test="role">{{ role }}</p>
-          <template v-if="isAdmin && machine.version">
+          <p v-if="role" class="m-0 mt-2 text-xs" data-test="role">{{ role }}</p>
+          <template v-if="manages(machine, isAdmin) && machine.version">
             <label class="mt-3 flex items-center gap-1.5 text-xs">
               <input type="checkbox" :checked="machine.auto_update === true" :disabled="saving" data-test="auto-update-fleet"
                      @change="setAuto($event.target.checked)">
@@ -97,7 +104,10 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
           </template>
         </section>
 
-        <section class="min-w-0">
+        <p v-if="!mayAny(machine)" class="m-0 text-xs text-(--color-muted)" data-test="not-allowed">
+          You aren't allowed to use this Mac, so its sessions, load and jobs aren't shown. {{ askWhom(machine) }}.
+        </p>
+        <section v-else class="min-w-0">
           <h4 class="m-0 mb-1.5 text-xs font-semibold text-(--color-muted) uppercase">Offload jobs running</h4>
           <p v-if="!running.length" class="m-0 text-xs text-(--color-muted)">None.</p>
           <ul v-else class="m-0 list-none space-y-1 p-0 text-xs" data-test="running">
@@ -136,6 +146,7 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
             <button type="button" class="btn" :disabled="page >= pages - 1" data-test="older" @click="page++">Older</button>
           </nav>
         </section>
+        <MachineAccess v-if="machine.mine" :machine="machine" @changed="emit('changed')" />
       </div>
     </td>
   </tr>

@@ -1,5 +1,6 @@
 import { visible } from './visible.js';
 import { jobCount } from './offloadJobs.js';
+import { may } from './rights.js';
 
 const ACTIVE = ['waiting', 'looking', 'planned', 'setting-up', 'checking'];
 
@@ -95,10 +96,12 @@ export function busyWith(id, pairs, except = null) {
 
 // Why a Mac can't take a role in a new pair, or '' if it can. The relay's rules: a Mac may lead any number of
 // followers or follow any number of leaders, never both, two Macs are in one pair at most, and a Mac is in one
-// run at a time. other is the Mac chosen for the other role, if one is.
+// run at a time. The leader is the person's own, and the follower's owner lets them offload to it. other is the Mac chosen for the other role, if one is.
 export function whyNot(role, m, pairs, labelOf = id => id, other = '') {
   if (m.mode === 'container') return 'only runs containers';
   if (!m.online) return 'offline';
+  if (role === 'leader' && m.mine === false) return 'not yours';
+  if (role === 'follower' && !may(m, 'offload')) return 'its owner hasn\'t allowed it';
   const bosses = pairs.filter(p => live(p) && p.follower === m.id).map(p => p.leader);
   const followers = pairs.filter(p => live(p) && p.leader === m.id).map(p => p.follower);
   if (role === 'leader') {
