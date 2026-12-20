@@ -10,9 +10,9 @@ const emit = defineEmits(['changed']);
 const SETS = [{ id: 'others', label: "Other people's jobs" }, { id: 'mine', label: 'Jobs from my Macs' }];
 // The limits that are a number: what it starts at when ticked, and how far it goes.
 const NUMBERS = [
-  { id: 'away_min', label: "Only when I'm away for", unit: 'minutes', start: 15, min: 5, max: 240 },
-  { id: 'cpu', label: 'Only below', unit: '% CPU', start: 50, min: 10, max: 95 },
-  { id: 'memory', label: 'Only below', unit: '% memory', start: 70, min: 10, max: 95 },
+  { id: 'away_min', off: "Only when I'm away", label: "Only when I'm away for", unit: 'minutes', start: 15, min: 5, max: 240 },
+  { id: 'cpu', off: 'Only below a share of its CPU', label: 'Only below', unit: '% CPU', start: 50, min: 10, max: 95 },
+  { id: 'memory', off: 'Only below a share of its memory', label: 'Only below', unit: '% memory', start: 70, min: 10, max: 95 },
 ];
 
 const form = ref(null);
@@ -77,11 +77,13 @@ const FIELD = 'rounded-md border border-(--color-border-strong) bg-(--color-bg) 
             <label class="flex items-center gap-1.5">
               <input type="checkbox" :checked="form[s.id][n.id] !== 0" :data-test="`${n.id}-on`"
                      @change="form[s.id][n.id] = $event.target.checked ? n.start : 0">
-              {{ n.label }}
+              {{ form[s.id][n.id] !== 0 ? n.label : n.off }}
             </label>
-            <input v-if="form[s.id][n.id] !== 0" v-model.number="form[s.id][n.id]" type="number" required :min="n.min" :max="n.max" step="1"
-                   class="w-16" :class="FIELD" :aria-label="`${s.label}: ${n.label} ${n.unit}`" :data-test="n.id">
-            <span>{{ n.unit }}</span>
+            <template v-if="form[s.id][n.id] !== 0">
+              <input v-model.number="form[s.id][n.id]" type="number" required :min="n.min" :max="n.max" step="1"
+                     class="w-16" :class="FIELD" :aria-label="`${s.label}: ${n.label} ${n.unit}`" :data-test="n.id">
+              <span>{{ n.unit }}</span>
+            </template>
           </div>
           <div>
             <label class="flex items-center gap-1.5">

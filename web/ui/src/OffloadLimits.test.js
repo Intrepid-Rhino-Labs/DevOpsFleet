@@ -30,6 +30,8 @@ describe('OffloadLimits', () => {
     expect(calls[0].url).toBe('/api/machines/studio/limits');
     expect(w.findAll('input:checked')).toHaveLength(0);
     expect(w.find('[data-test="received"]').exists()).toBe(false);
+    expect(w.text()).toContain('Only below a share of its CPU');
+    expect(w.text()).not.toContain('% CPU');
     expect(w.get('[data-test="save-limits"]').attributes('disabled')).toBeDefined();
     expect(w.text()).toContain("don't stop someone determined");
   });
