@@ -285,6 +285,9 @@ jobs down; its load is per thread, and counts only while its CPU is busy too (th
 **The owner's limits.** A Mac's owner can set more limits on Fleet's dashboard, in the Mac's details, for jobs from their
 own Macs and for other people's. Fleet keeps them on that Mac in `~/offload/limits.json`, and `check` and `run` both
 follow them. They're checked only before a job starts. "Away" is the time since its keyboard or mouse was last used.
+On-screen tests click and type too, so what happens while a job with `--needs ui` runs doesn't count as the owner, unless
+someone is connected to the Mac's screen when a job is asked for. Other jobs' clicks do count. During such a job, the
+owner at the Mac's own keyboard isn't noticed.
 With a CPU limit, jobs also run at `nice` 10, except what they do in Docker. If the file can't be read, every job is
 refused. Fleet's own test job, when it sets up or updates a link, skips these limits and can take at most 2 minutes.
 

@@ -1290,6 +1290,54 @@ def idle_seconds(root):
     return int(m.group(1)) / 1e9 if m else None
 
 
+UI_JOB = "ui.json"  # in the folder of a job that asked for "ui"
+
+
+def keep_idle(d, root):
+    """Before a job that may click and type: how long this Mac had been idle, so that its input isn't taken for the
+    owner's. Not in job.json, which its leader gets: nobody is told how long the owner has been away."""
+    write_json(os.path.join(d, UI_JOB), {"idle": idle_seconds(root)})
+
+
+def screen_shared(root):
+    """Whether someone is connected to this Mac's screen. Both of Fleet's viewers come in on port 5900, as Screen
+    Sharing does. It counts as yes if that can't be read."""
+    ok, text = output(["/usr/sbin/netstat", "-an", "-p", "tcp"], root, 15, keep=10**7)
+    return not ok or bool(re.search(r"(?m)^tcp\S*\s+\d+\s+\d+\s+\S+\.5900\s.*ESTABLISHED", text))
+
+
+def ui_jobs(root):
+    """(start, end, idle seconds at its start) of each job that asked for "ui", the latest start first. One that can't
+    be read is left out, so its input counts as the owner's."""
+    jobs = []
+    for path in glob.glob(os.path.join(glob.escape(root), "jobs", "*", UI_JOB)):
+        d = os.path.dirname(path)
+        try:
+            idle, started = read_json(path)["idle"], read_json(os.path.join(d, "job.json"))["started"]
+            running = lock_busy(os.path.join(d, "alive"))
+            result = read_json(os.path.join(d, "result.json"))  # after the lock: it may be ending now
+            ended = result["ended"] if result else time.time() if running else None
+            jobs.append((float(started), float(ended), float(idle)))
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return sorted(jobs, reverse=True)
+
+
+def owner_idle(root, enough):
+    """How long the owner has been away, or None if that can't be read. macOS has one idle time for all input, so
+    input while a "ui" job ran is taken for that job's, unless someone is connected to the screen. Then the last input
+    before it counts. The jobs matter only when the plain idle time isn't enough seconds."""
+    idle = idle_seconds(root)
+    if idle is None or idle >= enough or screen_shared(root):
+        return idle
+    now = time.time()
+    last = now - idle
+    for started, ended, before in ui_jobs(root):
+        if started <= last <= ended:
+            last = started - before
+    return now - last
+
+
 def in_hours(hours, at):
     """Whether at (time.localtime's form) is in one of the owner's windows. One whose end is before its start runs
     past midnight, and belongs to the day it starts. The same rules as agent/internal/offers/rules.go."""
@@ -1312,7 +1360,7 @@ def owner_refusals(now, limits, root=None, at=None):
     why = []
     try:
         if limits.get("away_min"):
-            idle = idle_seconds(root or ROOT)
+            idle = owner_idle(root or ROOT, limits["away_min"] * 60)
             if idle is None:
                 why.append("it can't tell whether its owner is using it")
             elif idle < limits["away_min"] * 60:
@@ -1700,6 +1748,8 @@ def start(req, root=None):
             env = job_env(d, req["node"], root, "docker" in req["needs"])
             if forward is not None:
                 env["OFFLOAD_FORWARD_PORT"] = str(forward)
+            if agent is None and "ui" in req["needs"]:
+                keep_idle(d, root)
             started = time.time()
             if agent is not None:
                 env.update(agent_cache_env(root))
