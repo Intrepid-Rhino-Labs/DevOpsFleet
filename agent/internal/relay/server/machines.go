@@ -203,9 +203,25 @@ func (s *Server) endScreen(w http.ResponseWriter, r *http.Request) {
 	httpx.Reply(w, 200, map[string]any{"ended": n, "tunnel_closed": closed})
 }
 
+// publicStats is what everyone on the fleet sees of how busy a Mac is: numbers, and its chip and macOS. Who is logged in
+// at it and its host name are left out, and so is anything an agent adds later, until it's listed here.
+func publicStats(st map[string]any) any {
+	sys, ok := st["system"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	out := map[string]any{}
+	for _, k := range []string{"cpu", "cpus", "load", "mem_used", "mem_total", "disk_used", "disk_total", "uptime", "sampled", "os", "arch"} {
+		if v, has := sys[k]; has {
+			out[k] = v
+		}
+	}
+	return out
+}
+
 // machineView is one row of /api/machines, as fleet-api.py's machine_view gave it. Offload jobs come with
-// offload's phase; until then there are none. Someone who may not use the Mac sees its name, its owner and whether
-// it's online; an admin, who may update it, also sees its version.
+// offload's phase; until then there are none. Someone who may not use the Mac sees its name, its owner, whether
+// it's online and how busy it is (publicStats); an admin, who may update it, also sees its version.
 func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.Person, o *machines.Owners) map[string]any {
 	may, owns := o.Allowed(p.ID, m), o.Owns(p.ID, m)
 	var owner any
@@ -213,14 +229,15 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.P
 		owner = map[string]string{"id": id, "name": s.nameOf(id)}
 	}
 	if len(may) == 0 {
+		online := s.Gateway.Online(m.Ports().Web)
+		var st map[string]any
+		if online {
+			st = s.agentGet(ctx, m, "status")
+		}
 		view := map[string]any{"id": m.ID, "label": m.Label, "detail": "", "mode": m.ModeOf(), "owner": owner, "mine": false, "may": may,
-			"online": s.Gateway.Online(m.Ports().Web), "checked": time.Now().Unix(), "compute": nil, "system": nil,
+			"online": online, "checked": time.Now().Unix(), "compute": nil, "system": publicStats(st),
 			"sessions": []any{}, "screens": nil, "offload_jobs": []any{}}
 		if p.IsAdmin() {
-			var st map[string]any
-			if view["online"] == true {
-				st = s.agentGet(ctx, m, "status")
-			}
 			for k, v := range s.updateFields(m, st) {
 				view[k] = v
 			}

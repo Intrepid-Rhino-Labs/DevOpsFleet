@@ -104,7 +104,7 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
         </section>
 
         <p v-if="!mayAny(machine)" class="m-0 text-xs text-(--color-muted)" data-test="not-allowed">
-          You aren't allowed to use this Mac, so its sessions, load and jobs aren't shown. {{ askWhom(machine) }}.
+          You aren't allowed to use this Mac, so you see only how busy it is, not its sessions, screens or jobs. {{ askWhom(machine) }}.
         </p>
         <section v-else class="min-w-0">
           <h4 class="m-0 mb-1.5 text-xs font-semibold text-(--color-muted) uppercase">Offload jobs running</h4>

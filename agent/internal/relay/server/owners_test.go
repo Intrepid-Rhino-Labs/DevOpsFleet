@@ -6,8 +6,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -167,8 +169,14 @@ func TestEachPermissionOpensOnlyItsOwn(t *testing.T) {
 	}
 }
 
-func TestOthersSeeAMacsNameOwnerAndWhetherItsOnline(t *testing.T) {
+func TestOthersSeeAMacsNameOwnerAndHowBusyItIs(t *testing.T) {
 	p := newPeople(t)
+	stats := map[string]any{"cpu": 3.5, "cpus": 10.0, "load": []any{1.0, 2.0, 3.0}, "mem_used": 5.0, "mem_total": 9.0, "disk_used": 1.0,
+		"disk_total": 2.0, "uptime": 60.0, "sampled": 7.0, "os": "26.1", "arch": "arm64"}
+	all := maps.Clone(stats)
+	all["hostname"], all["console_user"], all["later"] = "anns-private-mac", "ann", "something new"
+	p.m.says(map[string]any{"version": "1.4.0", "system": all, "sessions": []any{map[string]any{"id": "s1"}},
+		"offload_jobs": []any{map[string]any{"id": "0123456789ab"}}})
 	row := func(b *browser) map[string]any {
 		_, body := b.do("GET", "/api/machines", nil)
 		var rows []map[string]any
@@ -180,18 +188,23 @@ func TestOthersSeeAMacsNameOwnerAndWhetherItsOnline(t *testing.T) {
 	for who, b := range map[string]*browser{"a member": p.mo, "the fleet's owner": p.owner} {
 		r := row(b)
 		if r["label"] != "Studio" || r["online"] != true || r["owner"].(map[string]any)["name"] != "Ann" || r["mine"] != false ||
-			len(r["may"].([]any)) != 0 || len(r["sessions"].([]any)) != 0 || r["system"] != nil || r["screens"] != nil {
+			len(r["may"].([]any)) != 0 || len(r["sessions"].([]any)) != 0 || r["screens"] != nil ||
+			len(r["offload_jobs"].([]any)) != 0 || !reflect.DeepEqual(r["system"], any(stats)) {
 			t.Errorf("%s sees %v", who, r)
 		}
 		if _, has := r["version"]; has != (who == "the fleet's owner") {
 			t.Errorf("%s: version shown = %v", who, has)
 		}
 	}
-	if r := row(p.max); len(r["sessions"].([]any)) != 1 || r["mine"] != false || len(r["may"].([]any)) != 3 {
+	if r := row(p.max); r["system"].(map[string]any)["console_user"] != "ann" || len(r["sessions"].([]any)) != 1 || r["mine"] != false || len(r["may"].([]any)) != 3 {
 		t.Errorf("someone allowed sees %v", r)
 	}
 	if r := row(p.ann); r["mine"] != true {
 		t.Errorf("its owner sees %v", r)
+	}
+	p.m.says(map[string]any{"system": "junk"})
+	if r := row(p.mo); r["system"] != nil || r["online"] != true {
+		t.Errorf("with no stats to read, a member sees %v", r)
 	}
 }
 
