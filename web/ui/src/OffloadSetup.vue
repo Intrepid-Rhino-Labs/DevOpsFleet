@@ -131,7 +131,7 @@ function saveForwarding() {
   forwardingError.value = '';
   act(() => offloadApi.forwarding(props.pair.id, allowOn.value, only));
 }
-// A pair that nobody set either way updates by itself.
+// One setting for the leader, whose offload all its links share. Not set either way is on.
 const autoUpdate = computed(() => props.pair.auto_update !== false);
 const portsError = ref('');
 function parsePorts(text) {
@@ -241,10 +241,10 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         <label class="mt-3 flex items-center gap-1.5 text-xs">
           <input type="checkbox" :checked="autoUpdate" :disabled="busy || !can('auto-update')" data-test="auto-update"
                  @change="act(() => offloadApi.autoUpdate(pair.id, $event.target.checked))">
-          Update offload automatically when a newer one comes with Fleet
+          Update {{ name(pair.leader) }}'s offload automatically when a newer one comes with Fleet
         </label>
         <p class="m-0 mt-1 text-xs text-(--color-muted)">
-          With it on, the relay starts the update and approves both plans itself, and only plans that change nothing
+          This is one setting for all of {{ name(pair.leader) }}'s links, because they share its offload. With it on, the relay starts the update and approves both plans itself, and only plans that change nothing
           but offload and its entry script. Anything more waits for you, and so does an offload Fleet didn't install.
         </p>
         <p class="m-0 mt-2 text-xs text-(--color-muted)">

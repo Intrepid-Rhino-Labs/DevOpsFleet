@@ -214,7 +214,8 @@ type AllowForwards struct {
 }
 
 // AutoUpdate: whether the relay updates this pair's offload by itself when a Mac in it has one from an earlier
-// Fleet. Tried is the two Macs' Fleet versions at its last try: it tries once for each, so a failure doesn't
+// Fleet. A leader has one offload for all its pairs, so this is one setting for the leader, kept on each of them:
+// see State.AutoOn. Tried is the two Macs' Fleet versions at its last try: it tries once for each, so a failure doesn't
 // repeat, and a person can still update the pair.
 type AutoUpdate struct {
 	On    bool   `json:"on"`
@@ -249,8 +250,41 @@ type Pair struct {
 	Shared bool `json:"shared,omitempty"`
 }
 
-// AutoOn: a pair nobody has set either way updates by itself.
-func (p *Pair) AutoOn() bool { return p.AutoUpdate == nil || p.AutoUpdate.On }
+// AutoOn says whether the relay may update offload by itself on the leader's pairs. Updating any of them changes
+// the leader's one offload, so it's off for all of them if it's off on one, as it can be from when each pair had
+// its own setting. Nobody having set it is on.
+func (s *State) AutoOn(leader string) bool { return s.autoOff(leader) == nil }
+
+// autoOff is the setting that turns the leader's updates off, or nil.
+func (s *State) autoOff(leader string) *AutoUpdate {
+	for _, p := range s.sorted() {
+		if p.Leader == leader && !p.removed() && !p.Gone && p.AutoUpdate != nil && !p.AutoUpdate.On {
+			return p.AutoUpdate
+		}
+	}
+	return nil
+}
+
+// setAuto keeps the leader's setting on each of its pairs, with what each has tried.
+func (s *State) setAuto(leader string, on bool, by string, at int64) {
+	for _, p := range s.sorted() {
+		if p.Leader != leader || p.removed() || p.Gone {
+			continue
+		}
+		tried := ""
+		if p.AutoUpdate != nil {
+			tried = p.AutoUpdate.Tried
+		}
+		p.AutoUpdate = &AutoUpdate{On: on, By: by, At: at, Tried: tried}
+	}
+}
+
+// keepAutoOff puts a leader's "off" on all its pairs, so it outlasts the one it was set on.
+func (s *State) keepAutoOff(leader string) {
+	if off := s.autoOff(leader); off != nil {
+		s.setAuto(leader, false, off.By, off.At)
+	}
+}
 
 func (p *Pair) forwards() []int {
 	if p.Forwards == nil {
@@ -648,6 +682,7 @@ func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, 
 		Tunnels: map[string]string{l: machines[l].TunnelKey, f: machines[f].TunnelKey}}
 	st.newRun(p, "setup", installClaude)
 	st.S.add(p)
+	st.S.keepAutoOff(l)
 	st.log("created", p, "by", user, "leader", l, "follower", f, "folders", names, "docker", d, "install_claude", p.Run.InstallClaude, "shared", p.Shared)
 	return p
 }
@@ -719,18 +754,14 @@ func (st *Setup) MakePrimary(machines map[string]Machine, pairID any, user strin
 	return p
 }
 
-// SetAutoUpdate sets whether the relay updates this pair's offload by itself.
+// SetAutoUpdate sets whether the relay updates offload by itself on the pair's leader, and so on all its pairs.
 func (st *Setup) SetAutoUpdate(pairID any, user string, on any) *Pair {
 	p := st.pair(pairID)
 	o, ok := on.(bool)
 	need(ok, 400, "say whether Fleet may update offload by itself")
 	need(!p.removed() && !p.Gone, 409, "that link has been removed")
-	tried := ""
-	if p.AutoUpdate != nil {
-		tried = p.AutoUpdate.Tried
-	}
-	p.AutoUpdate = &AutoUpdate{On: o, By: user, At: st.Now, Tried: tried}
-	st.log("auto-update-set", p, "by", user, "on", o)
+	st.S.setAuto(p.Leader, o, user, st.Now)
+	st.log("auto-update-set", p, "by", user, "on", o, "leader", p.Leader)
 	return p
 }
 
@@ -748,7 +779,7 @@ func (st *Setup) AutoCandidates() []*Pair {
 }
 
 func (st *Setup) autoReady(p *Pair) bool {
-	return p.AutoOn() && !p.removed() && !p.Gone && p.Access != nil && p.Run != nil && p.Run.Host != nil &&
+	return st.S.AutoOn(p.Leader) && !p.removed() && !p.Gone && p.Access != nil && p.Run != nil && p.Run.Host != nil &&
 		!isActive(p.Run.State) && !st.running(p.Leader, p) && !st.running(p.Follower, p)
 }
 
@@ -929,6 +960,7 @@ func (st *Setup) Remove(pairID any, user string) *Pair {
 		k := p.Access.Key // pairs approved before last_key was kept
 		p.LastKey = &k
 	}
+	st.S.keepAutoOff(p.Leader)
 	now := st.Now
 	p.Access, p.Removed = nil, &now
 	st.newRun(p, "remove", false)
@@ -978,6 +1010,7 @@ func (st *Setup) MachineGone(machine string) []string {
 			if isActive(p.Run.State) {
 				st.end(p, "failed", machine+" was removed from Fleet")
 			}
+			st.S.keepAutoOff(p.Leader)
 			if !p.removed() {
 				now := st.Now
 				p.Removed = &now
