@@ -56,7 +56,7 @@ describe('People', () => {
     expect(w.get('[data-test="invite-link"]').text()).toBe(`${window.location.origin}/invite#tok`);
   });
 
-  it('lists unused invites, and lets an admin change the role of one or cancel it', async () => {
+  it('lists unused invites, and lets an admin change the role of one or delete it', async () => {
     const none = mount(People);
     await flushPromises();
     expect(none.text()).not.toContain('Unused invites');
@@ -75,7 +75,7 @@ describe('People', () => {
     await w.get('[data-test="unused-invite"] .btn-danger').trigger('click');
     expect(auth.cancelInvite).not.toHaveBeenCalled();
     // Someone used it meanwhile: the page says so, and no longer lists it.
-    auth.cancelInvite.mockRejectedValueOnce(new Error('this invite has been used, cancelled or has expired'));
+    auth.cancelInvite.mockRejectedValueOnce(new Error('this invite has been used or deleted, or has expired'));
     unused = [];
     await w.get('[data-test="confirm-yes"]').trigger('click');
     await flushPromises();

@@ -321,7 +321,7 @@ func (s *People) changeInvite(id string, by *Person, change func(f *peopleFile, 
 	}
 	i := slices.IndexFunc(f.Invites, func(v invite) bool { return v.view().ID == id })
 	if i < 0 {
-		return fail(404, "this invite has been used, cancelled or has expired")
+		return fail(404, "this invite has been used or deleted, or has expired")
 	}
 	change(f, i)
 	return s.save(f)

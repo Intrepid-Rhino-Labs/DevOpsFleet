@@ -265,7 +265,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
           </tbody>
         </table>
         <div class="flex flex-wrap items-center gap-2">
-          <select v-model="inviteRole" class="field py-1 text-xs" data-test="invite-role">
+          <select v-model="inviteRole" class="field max-w-full py-1 text-xs" data-test="invite-role">
             <option value="member">Member: uses the Macs their owners allow</option>
             <option value="contributor">Contributor: also adds Macs of their own</option>
             <option value="admin">Admin: also manages people, and updates and removes any Mac</option>
@@ -279,7 +279,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
         </div>
         <template v-if="invites.length">
           <h3 class="mt-5 mb-1 text-sm font-semibold">Unused invites</h3>
-          <p class="mt-0 mb-2 text-xs text-(--color-muted)">Changing the role keeps the same link. Cancelling stops the link working.</p>
+          <p class="mt-0 mb-2 text-xs text-(--color-muted)">Changing the role keeps the same link. Deleting the invite stops its link working.</p>
           <ul class="m-0 list-none p-0 text-sm">
             <li v-for="i in invites" :key="i.id" class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-(--color-border) py-2" data-test="unused-invite">
               <select :value="i.role" class="field py-1 text-xs" :disabled="busy" :aria-label="`Role for the invite that expires ${day(i.expires)}`"
@@ -289,7 +289,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
                 <option value="member">Member</option>
               </select>
               <span class="flex-1 text-xs text-(--color-muted)">Made by {{ visible(i.by) }} · expires {{ day(i.expires) }}</span>
-              <ConfirmButton label="Cancel invite" confirm="Stop its link working?" :action="() => dropInvite(i.id)" />
+              <ConfirmButton label="Delete invite" confirm="Delete it? Its link stops working." :action="() => dropInvite(i.id)" />
             </li>
           </ul>
         </template>
