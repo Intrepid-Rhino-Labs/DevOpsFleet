@@ -67,6 +67,8 @@ type Checks struct {
 	RelayHost, RelayHostKey string // from this agent's own config
 	Exec                    Exec
 	JobLimit                time.Duration // for the test job
+	// A follower too busy for the test job is asked again every BusyPoll, until BusyWait has passed.
+	BusyWait, BusyPoll time.Duration
 }
 
 // RunExec runs programs for real, with a time limit.
@@ -414,11 +416,43 @@ func (c *Checks) testJob(ctx context.Context, offload string, t Task, p *problem
 	if limit == 0 {
 		limit = 3 * time.Minute
 	}
-	out, errOut, code := c.Exec(ctx, offload, "run", "--cwd", dir, "--timeout", fmt.Sprintf("%ds", int(limit.Seconds())),
-		"--on", t.Follower, "--", "cat", "check.txt")
+	wait, poll := c.BusyWait, c.BusyPoll
+	if wait == 0 {
+		wait, poll = 20*time.Minute, 10*time.Second
+	}
+	var out, errOut string
+	var code int
+	for began := time.Now(); ; {
+		out, errOut, code = c.Exec(ctx, offload, "run", "--cwd", dir, "--timeout", fmt.Sprintf("%ds", int(limit.Seconds())),
+			"--on", t.Follower, "--", "cat", "check.txt")
+		// Being busy says nothing about the setup: other jobs run on a follower during an update, and they end.
+		if !busyRefusal(errOut+"\n"+out) || time.Since(began) >= wait {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			p.add("the checks were stopped")
+			return
+		case <-time.After(poll):
+		}
+	}
 	if code != 0 || !strings.Contains(out, mark) || !strings.Contains(out, " state=passed exit=0") {
 		p.add("offload's test job didn't pass%s", jobWhy(errOut+"\n"+out))
 	}
+}
+
+// busyRefusal says whether the follower turned a job down because of other work on it, which ends by itself. Its words
+// are in refusals and take_slot in offload/worker.py.
+func busyRefusal(printed string) bool {
+	if !strings.Contains(printed, "state=refused exit=75") {
+		return false
+	}
+	for _, why := range []string{"it's already running ", "its load is ", "its free memory is "} {
+		if strings.Contains(printed, why) {
+			return true
+		}
+	}
+	return false
 }
 
 // jobWhy is what offload said about a job, from its own "offload: " lines: why it was refused, or how it ended.
