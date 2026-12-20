@@ -8,10 +8,10 @@ import { visible } from './visible.js';
 const props = defineProps({ text: { type: String, required: true }, reviewer: { type: String, default: '' } });
 
 const NAMES = {
-  install_offload: 'Install offload', install_entry: "Install offload's entry script", make_pair_key: 'Make the pair key',
+  install_offload: 'Install offload', install_entry: "Install offload's entry script", make_pair_key: "Make the link's key",
   request_relay_access: 'Open relay access', write_file: 'Write a settings file', offload: 'Run offload',
   set_primary: 'Set the primary leader',
-  allow_pair_key: "Allow the leader's key", update_entry: "Update offload's entry script", remove_pair_key: "Take out the leader's key", delete_pair_key: 'Delete the pair key',
+  allow_pair_key: "Allow the leader's key", update_entry: "Update offload's entry script", remove_pair_key: "Take out the leader's key", delete_pair_key: "Delete the link's key",
 };
 
 // Fleet's facts about a follower, as its agent sent them, in one line, and its tools.

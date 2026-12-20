@@ -217,10 +217,10 @@ describe('OffloadSetup', () => {
   });
 
   it('holds Change ports too while a Mac of the pair is busy in another run', async () => {
-    const w = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true, forwards: [] }), now: NOW, blocked: 'M5 is setting up a pair' } });
+    const w = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true, forwards: [] }), now: NOW, blocked: 'M5 is setting up a link' } });
     await w.find('[data-test="details"]').trigger('click');
     expect(w.find('[data-test="change-ports"]').attributes('disabled')).toBeDefined();
-    expect(w.find('[data-test="ports-blocked"]').text()).toBe('Waits: M5 is setting up a pair');
+    expect(w.find('[data-test="ports-blocked"]').text()).toBe('Waits: M5 is setting up a link');
     const free = mount(OffloadSetup, { props: { pair: pair('ready', { connected: true, forwards: [] }), now: NOW } });
     await free.find('[data-test="details"]').trigger('click');
     expect(free.find('[data-test="change-ports"]').attributes('disabled')).toBeUndefined();
@@ -429,7 +429,7 @@ describe('OffloadPairs', () => {
     const options = w.find('[data-test="leader"]').findAll('option').map(o => [o.text(), o.attributes('disabled') !== undefined]);
     expect(options).toContainEqual(['Off (offline)', true]);
     expect(options).toContainEqual(['Box (only runs containers)', true]);
-    expect(options).toContainEqual(['Busy (setting up a pair)', true]);
+    expect(options).toContainEqual(['Busy (setting up a link)', true]);
     expect(options).toContainEqual(['M5', false]);
     expect(w.find('[data-test="start"]').attributes('disabled')).toBeDefined();
     await w.find('[data-test="leader"]').setValue('lead');

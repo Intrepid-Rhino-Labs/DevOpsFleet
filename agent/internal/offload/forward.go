@@ -19,7 +19,7 @@ import (
 // CheckForwards says whether ports is a list the pair's key line can hold: each a port from 1024 to 65535, once.
 func CheckForwards(ports []int) error {
 	if len(ports) > 8 {
-		return errors.New("a pair may share at most 8 ports")
+		return errors.New("a link may share at most 8 ports")
 	}
 	seen := map[int]bool{}
 	for _, p := range ports {
@@ -177,11 +177,11 @@ func pairKeyLine(data []byte, key string) (string, error) {
 	}
 	switch len(found) {
 	case 0:
-		return "", errors.New("the pair's key isn't in ~/.ssh/authorized_keys")
+		return "", errors.New("the link's key isn't in ~/.ssh/authorized_keys")
 	case 1:
 		return found[0], nil
 	}
-	return "", errors.New("the pair's key is in ~/.ssh/authorized_keys more than once")
+	return "", errors.New("the link's key is in ~/.ssh/authorized_keys more than once")
 }
 
 // keyLineStep is the update's step that changes which ports the pair's key may listen on, or nil if the line
@@ -194,7 +194,7 @@ func keyLineStep(home string, t Task) (*Step, error) {
 		if len(t.Forwards) == 0 {
 			return nil, nil // no ports asked for, and no key to look for: what's there stays
 		}
-		return nil, errors.New("the relay gave no approved key for this pair")
+		return nil, errors.New("the relay gave no approved key for this link")
 	}
 	data, err := os.ReadFile(filepath.Join(home, ".ssh", "authorized_keys"))
 	line := ""
@@ -205,27 +205,27 @@ func keyLineStep(home string, t Task) (*Step, error) {
 		if len(t.Forwards) == 0 {
 			return nil, nil // Fleet's checks say what's wrong with the key; there are no ports to take away here
 		}
-		return nil, fmt.Errorf("the pair's ports can't be set: %v", err)
+		return nil, fmt.Errorf("the link's ports can't be set: %v", err)
 	}
 	now, ok := fleetPorts(home, t.PairKey, line)
 	if !ok && len(t.Forwards) == 0 {
 		return nil, nil
 	}
 	if !ok {
-		return nil, errors.New("the pair's key in ~/.ssh/authorized_keys isn't in the form Fleet wrote, so it won't be changed")
+		return nil, errors.New("the link's key in ~/.ssh/authorized_keys isn't in the form Fleet wrote, so it won't be changed")
 	}
 	broken := pastLine(home, t.PairKey, line)
 	if samePorts(now, t.Forwards) && !broken {
 		return nil, nil
 	}
-	why := "Lets the leader's pair key listen only on this Mac's 127.0.0.1 ports " + portsText(t.Forwards) +
+	why := "Lets the leader's link key listen only on this Mac's 127.0.0.1 ports " + portsText(t.Forwards) +
 		", so a job here can reach the same port on the leader while the leader follows it. While such a job runs, " +
 		"anything on this Mac can reach that port on the leader."
 	if len(t.Forwards) == 0 {
-		why = "Takes away the pair key's ports (" + portsText(now) + "): no job here can reach the leader's ports any more."
+		why = "Takes away the link key's ports (" + portsText(now) + "): no job here can reach the leader's ports any more."
 	}
 	if broken {
-		why = "Repairs the pair key's line, which this Mac's sshd ignores: an earlier Fleet wrote permitopen=\"none\", " +
+		why = "Repairs the link key's line, which this Mac's sshd ignores: an earlier Fleet wrote permitopen=\"none\", " +
 			"which sshd calls a bad option, so the leader can't connect. " + why
 	}
 	return &Step{Name: "update_pair_key", Asks: true, Input: map[string]string{"path": "~/.ssh/authorized_keys",
@@ -237,7 +237,7 @@ func keyLineStep(home string, t Task) (*Step, error) {
 // backup. If the key is there in a form Fleet didn't write, or more than once, nothing is changed.
 func ReplacePairKey(home, key string, ports []int, backupAt string) (string, error) {
 	if !ed25519Key.MatchString(key) {
-		return "", errors.New("the relay's key for this pair isn't a bare ed25519 key")
+		return "", errors.New("the relay's key for this link isn't a bare ed25519 key")
 	}
 	if err := CheckForwards(ports); err != nil {
 		return "", err
@@ -256,11 +256,11 @@ func ReplacePairKey(home, key string, ports []int, backupAt string) (string, err
 		return "", err
 	}
 	if _, ok := fleetPorts(home, key, line); !ok {
-		return "", errors.New("the pair's key in ~/.ssh/authorized_keys isn't in the form Fleet wrote, so nothing was changed")
+		return "", errors.New("the link's key in ~/.ssh/authorized_keys isn't in the form Fleet wrote, so nothing was changed")
 	}
 	want := AuthorizedLine(home, key, ports) + keyComment(home, key, line) // the comment stays
 	if line == want {
-		return "The pair's key already had these ports.", nil
+		return "The link's key already had these ports.", nil
 	}
 	backup := expand(home, backupAt)
 	if !strings.HasPrefix(backupAt, "~/.ssh/authorized_keys.before-fleet-") || filepath.Dir(backup) != ssh {
@@ -287,5 +287,5 @@ func ReplacePairKey(home, key string, ports []int, backupAt string) (string, err
 	if err := replaceFile(path, []byte(strings.Join(out, ""))); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("The pair's key may now listen on ports: %s (backup: %s).%s", portsText(ports), backupAt, note), nil
+	return fmt.Sprintf("The link's key may now listen on ports: %s (backup: %s).%s", portsText(ports), backupAt, note), nil
 }

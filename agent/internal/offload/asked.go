@@ -191,7 +191,7 @@ func allowForwardStep(home string, t Task) (*Step, error) {
 	}
 	return &Step{Name: "allow_forward", Input: map[string]string{
 		"path": "~/" + settingsDir + "/config.json", "adds": strings.Join(add, ",")},
-		Why: "Adds the pair's new ports to the ports this Mac shares with its jobs (forwards)."}, nil
+		Why: "Adds the link's new ports to the ports this Mac shares with its jobs (forwards)."}, nil
 }
 
 // sharedPorts is forwards in the leader's offload config.
@@ -228,7 +228,7 @@ func portsIn(cfg map[string]any) ([]int, error) {
 // the run's.
 func AllowForward(home string, t Task, adds string) (string, error) {
 	if (t.Kind != "forward" && t.Kind != "update") || t.Role != "leader" {
-		return "", errors.New("that's only for the pair's ports")
+		return "", errors.New("that's only for the link's ports")
 	}
 	var want []int
 	for _, s := range strings.Split(adds, ",") {

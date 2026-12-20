@@ -277,7 +277,7 @@ func TestLeaderFailures(t *testing.T) {
 		{"no follower key", "once each", true, func(t *testing.T, h string, f *fakeMac, tk *Task) {
 			put(t, known(h), "relay.example "+relayKey+"\n", 0o600)
 		}},
-		{"the pair's own machine list is the one read", "at its port and login", true, func(t *testing.T, h string, f *fakeMac, tk *Task) {
+		{"the link's own machine list is the one read", "at its port and login", true, func(t *testing.T, h string, f *fakeMac, tk *Task) {
 			data, _ := os.ReadFile(cfg(h))
 			put(t, cfg(h), strings.Replace(string(data), `"entry": true`, `"entry": true, "hosts": "~/.config/offload/hosts"`, 1), 0o600)
 			put(t, filepath.Join(h, ".config", "offload", "hosts"), "follow relay.example me 2299\n", 0o600)

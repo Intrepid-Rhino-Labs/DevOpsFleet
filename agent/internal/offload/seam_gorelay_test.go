@@ -127,7 +127,7 @@ func goReadyPair(t *testing.T, reg []*machines.Machine, key string) (*offloadrul
 		t.Fatal(err)
 	}
 	if pair.Run.State != "ready" {
-		t.Fatalf("the harness pair ended %s: %s", pair.Run.State, pair.Run.Why)
+		t.Fatalf("the harness link ended %s: %s", pair.Run.State, pair.Run.Why)
 	}
 	return state, pair.ID
 }

@@ -434,7 +434,7 @@ func TestAPairWhoseMacsHaveDifferentOwners(t *testing.T) {
 	}
 	view := func(b *browser) string { _, body := b.do("GET", "/api/offload", nil); return string(body) }
 	if strings.Contains(view(mo), p.ID) || !strings.Contains(view(admin), p.ID) || !strings.Contains(view(ann), p.ID) {
-		t.Fatal("a pair is shown to the owners of its Macs, and to admins")
+		t.Fatal("a link is shown to the owners of its Macs, and to admins")
 	}
 	act := func(b *browser, action string, want int) {
 		t.Helper()

@@ -111,7 +111,7 @@ func TestAnotherKeyIsKeptAndAKeyInAnotherFormChangesNothing(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	if _, err := os.Stat(PairKeyPath(h, "follow")); err != nil {
-		t.Fatal("a later pair's key was deleted")
+		t.Fatal("a later link's key was deleted")
 	}
 	keys := filepath.Join(h, ".ssh", "authorized_keys")
 	put(t, keys, pairKey+"\n", 0o600) // no limits: someone added it by hand
@@ -160,7 +160,7 @@ func TestRemovalStepsNeedARemovalAndTheRelaysKey(t *testing.T) {
 	r.keep(removalRun, text, digest)
 	tk = approve(tk, digest)
 	calls.admin.answer = "approved"
-	if err := r.SetUp(context.Background(), mac, tk); err == nil || !strings.Contains(err.Error(), "isn't this pair's") {
+	if err := r.SetUp(context.Background(), mac, tk); err == nil || !strings.Contains(err.Error(), "isn't this link's") {
 		t.Fatal(err)
 	}
 	tk.Kind = "setup" // the same step in a setup

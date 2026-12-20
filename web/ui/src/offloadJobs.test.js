@@ -50,7 +50,7 @@ describe('offloadRole', () => {
   it("says a Mac's place in offload", () => {
     expect(offloadRole('m5', pairs)).toBe('Leader: sends jobs to big, intel');
     expect(offloadRole('big', pairs)).toBe('Follower: runs jobs for m5');
-    expect(offloadRole('old', pairs)).toBe('Not in an offload pair');
+    expect(offloadRole('old', pairs)).toBe('Not linked for offloading');
     const second = { leader: 'mini', follower: 'big', removed: null, shared: true };
     expect(offloadRole('big', [second, ...pairs])).toBe('Follower: runs jobs for m5 (primary), mini (shared)');
     expect(offloadRole('big', [second])).toBe('Follower: runs jobs for mini (shared). No leader is primary');

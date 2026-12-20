@@ -62,7 +62,7 @@ stopping one service and starting the old ones.
      '( sport = :22 )'` lists one connection to the relay per Mac.
    - Sign in with GitHub; open a terminal and a screen.
    - Add your CLI key on the people page, then `fleet sync HOST`, `fleet terminal NAME` and `fleet screen NAME`.
-   - An offload pair: `offload check` from the leader names its follower.
+   - An offload link: `offload check` from the leader names its follower.
 
 ## Going back
 

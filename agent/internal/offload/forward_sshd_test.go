@@ -117,7 +117,7 @@ func TestARealSshdTakesTheKeyLineAndRefusesLocalForwards(t *testing.T) {
 				got, _ := io.ReadAll(c)
 				c.Close()
 				if strings.Contains(string(got), "REACHED") {
-					t.Fatalf("the pair key opened a connection from the follower: %q", tc.line)
+					t.Fatalf("the link key opened a connection from the follower: %q", tc.line)
 				}
 			}
 		})

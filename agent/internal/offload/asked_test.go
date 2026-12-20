@@ -82,9 +82,9 @@ func TestABusyAskIsSentAgainAndARefusalIsWritten(t *testing.T) {
 	}
 	// The relay out of reach: the ask isn't sent yet, and offload is told why.
 	p2 := askFile(t, h, "big-5432.json", `{"follower":"big","port":5432}`)
-	f.err = &Refused{503, "the saved offload pairs can't be read"}
+	f.err = &Refused{503, "the saved offload links can't be read"}
 	AnswerAsks(context.Background(), h, f, t.Logf)
-	if a := readBack(t, p2); a.Asked || a.State != "" || a.Trouble != "the relay refused (503): the saved offload pairs can't be read" {
+	if a := readBack(t, p2); a.Asked || a.State != "" || a.Trouble != "the relay refused (503): the saved offload links can't be read" {
 		t.Fatalf("%+v", a)
 	}
 	n := len(f.asked)

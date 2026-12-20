@@ -467,7 +467,7 @@ func AuthorizedLine(home, key string, ports []int) string {
 // form, nothing is changed.
 func AllowPairKey(home, key string, ports []int) (string, error) {
 	if !ed25519Key.MatchString(key) {
-		return "", errors.New("the relay's key for this pair isn't a bare ed25519 key")
+		return "", errors.New("the relay's key for this link isn't a bare ed25519 key")
 	}
 	if err := CheckForwards(ports); err != nil {
 		return "", err
@@ -494,9 +494,9 @@ func AllowPairKey(home, key string, ports []int) (string, error) {
 	body := strings.Fields(key)[1]
 	for _, l := range strings.Split(string(old), "\n") {
 		if l = strings.TrimSpace(l); l == line {
-			return "The pair's key was already in ~/.ssh/authorized_keys.", nil
+			return "The link's key was already in ~/.ssh/authorized_keys.", nil
 		} else if strings.Contains(l, body) {
-			return "", errors.New("the pair's key is already in ~/.ssh/authorized_keys in another form, so nothing was changed")
+			return "", errors.New("the link's key is already in ~/.ssh/authorized_keys in another form, so nothing was changed")
 		}
 	}
 	note, err := guardKeyLine(line, key)
@@ -518,5 +518,5 @@ func AllowPairKey(home, key string, ports []int) (string, error) {
 	if err := f.Close(); err != nil {
 		return "", err
 	}
-	return "Added the pair's key to ~/.ssh/authorized_keys, limited to offload's entry script." + note, nil
+	return "Added the link's key to ~/.ssh/authorized_keys, limited to offload's entry script." + note, nil
 }

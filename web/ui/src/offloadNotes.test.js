@@ -54,9 +54,9 @@ describe('whyNot', () => {
     expect(whyNot('follower', mac('x', { mine: false, may: ['terminal'] }), [])).toBe("its owner hasn't allowed it");
     expect(whyNot('follower', mac('x', { mine: false, may: ['offload'] }), [])).toBe('');
     expect(whyNot('follower', mac('x', { mode: 'container' }), [])).toBe('only runs containers');
-    expect(whyNot('leader', mac('lead'), [pair('checking', { run: { kind: 'setup', state: 'checking', requests: [] } })])).toBe('setting up a pair');
+    expect(whyNot('leader', mac('lead'), [pair('checking', { run: { kind: 'setup', state: 'checking', requests: [] } })])).toBe('setting up a link');
     expect(whyNot('leader', mac('lead'), [pair('planned', { run: { kind: 'update', state: 'planned', requests: [] } })])).toBe('updating offload');
-    expect(whyNot('leader', mac('lead'), [pair('waiting', { run: { kind: 'remove', state: 'waiting', requests: [] } })])).toBe('removing a pair');
+    expect(whyNot('leader', mac('lead'), [pair('waiting', { run: { kind: 'remove', state: 'waiting', requests: [] } })])).toBe('removing a link');
     expect(whyNot('leader', mac('lead'), [pair('ready', { removed: 5 })])).toBe('');
     expect(whyNot('leader', mac('fol'), [pair('ready', { removed: 5, run: { state: 'waiting', requests: [] } })])).toBe('follows lead');
   });

@@ -149,7 +149,7 @@ func TestMakePairKeyKeepsThePrivateKeyAndNeverReplacesOne(t *testing.T) {
 		t.Fatal(ssh.Mode())
 	}
 	if _, err := MakePairKey(context.Background(), h, "follow"); err == nil {
-		t.Fatal("replaced the pair's key")
+		t.Fatal("replaced the link's key")
 	}
 }
 

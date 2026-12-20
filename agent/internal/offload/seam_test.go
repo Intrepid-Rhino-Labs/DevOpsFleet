@@ -60,7 +60,7 @@ func (c checkedFiles) Check(ctx context.Context, machine string, t Task) error {
 	if t.Role == "follower" {
 		data, err := os.ReadFile(filepath.Join(c.Home, ".ssh", "authorized_keys"))
 		if err != nil || !strings.Contains(string(data), AuthorizedLine(c.Home, t.PairKey, t.Forwards)) {
-			c.t.Errorf("the follower's key line isn't the pair's, with ports %v:\n%s", t.Forwards, data)
+			c.t.Errorf("the follower's key line isn't the link's, with ports %v:\n%s", t.Forwards, data)
 		}
 		return err
 	}

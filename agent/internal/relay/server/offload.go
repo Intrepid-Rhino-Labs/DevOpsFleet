@@ -44,7 +44,7 @@ var (
 	auditFile  = regexp.MustCompile(`^offload-audit-\d{4}-\d{2}\.jsonl$`)
 	jobID      = regexp.MustCompile(`^[0-9a-f]{12}$`)
 	jobStates  = []string{"passed", "failed", "timed-out", "cancelled", "refused", "unknown"}
-	errOffload = &offloadrules.Problem{Code: 503, Text: "the saved offload pairs can't be read"}
+	errOffload = &offloadrules.Problem{Code: 503, Text: "the saved offload links can't be read"}
 )
 
 // Offload is offload.json and the audit log, changed under one lock.
@@ -328,7 +328,7 @@ func updateOffload[T any](s *Server, change func(st *offloadrules.Setup) T) (T, 
 	}
 	s.Offload.mu.Unlock()
 	if werr != nil {
-		s.logf("offload: saving the pairs: %v", werr)
+		s.logf("offload: saving the links: %v", werr)
 		return zero, &offloadrules.Problem{Code: 503, Text: "the change couldn't be saved, so it wasn't made"}
 	}
 	if changed {
@@ -341,7 +341,7 @@ func updateOffload[T any](s *Server, change func(st *offloadrules.Setup) T) (T, 
 // the offload login opens nothing for a Mac that isn't active, or from a file it can't read.
 func (s *Server) endOffload(id string) {
 	if _, err := updateOffload(s, func(st *offloadrules.Setup) []string { return st.MachineGone(id) }); err != nil {
-		s.logf("offload: ending the pair of %s: %v", id, err)
+		s.logf("offload: ending the link of %s: %v", id, err)
 	}
 }
 
@@ -592,7 +592,7 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 				follower, _ := get("follower").(string)
 				rights := s.pairRights(by, o, ms, leader, follower)
 				if machineIn(ms, leader) != nil && !rights.leads {
-					refuse(403, "only the leader's owner can set up a pair")
+					refuse(403, "only the leader's owner can set up a link")
 				}
 				if machineIn(ms, leader) != nil && machineIn(ms, follower) != nil && !rights.allowed {
 					refuse(403, "the follower's owner doesn't let you offload to it")
@@ -600,7 +600,7 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			} else if q := st.S.Pairs[id]; q != nil {
 				s.checkPair(s.pairRights(by, o, ms, q.Leader, q.Follower), q, act, get)
 			} else if !by.IsAdmin() {
-				refuse(404, "no such pair")
+				refuse(404, "no such link")
 			}
 			switch act {
 			case "create":
@@ -655,7 +655,7 @@ func (s *Server) checkPair(rights pairRights, p *offloadrules.Pair, act string, 
 	switch {
 	case ok:
 	case !rights.any() && !rights.admin:
-		refuse(404, "no such pair")
+		refuse(404, "no such link")
 	case act == "plan" || act == "decide":
 		refuse(403, "only the owner of the Mac it changes can decide that")
 	case !rights.allowed && rights.any():
@@ -672,7 +672,7 @@ func (s *Server) offloadAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if m.ModeOf() == machines.ModeContainer {
-		httpx.Error(w, httpx.Fail(403, "a Mac that only runs containers can't be in a pair"))
+		httpx.Error(w, httpx.Fail(403, "a Mac that only runs containers can't be linked for offloading"))
 		return
 	}
 	if s.Offload.limited(m.ID, time.Now()) {

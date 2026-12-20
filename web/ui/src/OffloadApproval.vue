@@ -44,9 +44,9 @@ const cut = t => {
 // Hidden characters count whether they're in the text itself or written as JSON escapes.
 const hidden = computed(() => hasHidden(props.request.text) || (fields.value || []).some(([k, v]) => hasHidden(k) || hasHidden(v)));
 const title = computed(() => {
-  if (props.request.kind === 'relay-access') return 'Open relay access for the pair key';
+  if (props.request.kind === 'relay-access') return 'Open relay access for the link\'s key';
   const tool = parsed.value?.tool || '';
-  return { 'fleet:make_pair_key': 'Make the pair key', 'fleet:allow_pair_key': "Allow the leader's key" }[tool] || visible(tool);
+  return { 'fleet:make_pair_key': "Make the link's key", 'fleet:allow_pair_key': "Allow the leader's key" }[tool] || visible(tool);
 });
 const clock = s => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 </script>

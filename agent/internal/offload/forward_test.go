@@ -81,14 +81,14 @@ func TestTheFollowerCheckWantsThePairsPorts(t *testing.T) {
 	tk := task()
 	tk.Forwards = []int{54329}
 	if err := (&Checks{Home: h}).Follower(tk); err == nil || !strings.Contains(err.Error(), "54329") {
-		t.Fatalf("a line without the pair's ports passed: %v", err)
+		t.Fatalf("a line without the link's ports passed: %v", err)
 	}
 	put(t, filepath.Join(h, ".ssh", "authorized_keys"), otherKey+" laptop\n"+AuthorizedLine(h, pairKey, []int{54329})+" lead\n", 0o600)
 	if err := (&Checks{Home: h}).Follower(tk); err != nil {
 		t.Fatal(err)
 	}
 	if err := (&Checks{Home: h}).Follower(task()); err == nil {
-		t.Fatal("a line with ports passed for a pair without them")
+		t.Fatal("a line with ports passed for a link without them")
 	}
 }
 
@@ -147,7 +147,7 @@ func TestAnUpdateWithPortsNeedsTheKeyLine(t *testing.T) {
 	h := followerHome(t)
 	put(t, filepath.Join(h, ".ssh", "authorized_keys"), otherKey+"\n", 0o600)
 	if _, err := keyLineStep(h, updateTask([]int{54329})); err == nil {
-		t.Fatal("ports were planned without the pair's key line")
+		t.Fatal("ports were planned without the link's key line")
 	}
 	p := UpdatePlan(h, updateTask([]int{54329}))
 	if len(p.Problems) == 0 {
