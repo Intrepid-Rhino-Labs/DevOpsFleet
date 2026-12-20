@@ -42,7 +42,8 @@ const (
 
 // Steps are the changes Fleet's own code can make. Claude only looks: these are the only steps a plan can have.
 var Steps = []string{"install_offload", "make_pair_key", "request_relay_access", "write_file", "offload", "install_entry",
-	"allow_pair_key", "remove_pair_key", "delete_pair_key", "update_entry", "update_pair_key", "allow_forward"}
+	"allow_pair_key", "remove_pair_key", "delete_pair_key", "update_entry", "update_pair_key", "allow_forward",
+	"set_primary"}
 
 // forwardSteps: a run the leader asked for to open one port (kind "forward") is approved by the relay itself, so
 // its plans may hold only these: the follower's key line with the new ports, and the leader's own list of ports
@@ -242,6 +243,10 @@ type Pair struct {
 	ForwardOrigins map[string]*Origin `json:"forward_origins,omitempty"`
 	AllowForwards  *AllowForwards     `json:"allow_forwards,omitempty"`
 	AutoUpdate     *AutoUpdate        `json:"auto_update,omitempty"` // nil is on
+	// Shared: the follower has another leader that is its primary one, whose instruction files are in the
+	// follower's ~/.claude. This leader's are kept in a folder of their own. A pair from before a follower could
+	// have several leaders is primary.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // AutoOn: a pair nobody has set either way updates by itself.
@@ -303,6 +308,8 @@ type Run struct {
 	By            *string             `json:"by,omitempty"`
 	Asked         *int                `json:"asked,omitempty"`
 	Auto          bool                `json:"auto,omitempty"` // an update the relay started and approves itself
+	// Primary: this update only makes the pair's leader the follower's primary one, once it's ready.
+	Primary bool `json:"primary,omitempty"`
 }
 
 // RequestIDs is the run's requests in the order they were sent.
@@ -519,10 +526,22 @@ func (st *Setup) live(otherThan *Pair) []*Pair {
 	return out
 }
 
-// following is the leader this Mac follows, or "". A follower serves one leader.
-func (st *Setup) following(machine string, otherThan *Pair) string {
+// following is the leaders this Mac follows. A follower may have any number.
+func (st *Setup) following(machine string, otherThan *Pair) []string {
+	var out []string
 	for _, p := range st.live(otherThan) {
 		if p.Follower == machine {
+			out = append(out, p.Leader)
+		}
+	}
+	return out
+}
+
+// primaryOf is the leader whose instruction files this follower keeps in ~/.claude, or "" if none is: the
+// primary pair was removed, and nobody has chosen another.
+func (st *Setup) primaryOf(follower string) string {
+	for _, p := range st.S.sorted() {
+		if p.Follower == follower && !p.Shared && !p.removed() && !p.Gone {
 			return p.Leader
 		}
 	}
@@ -550,16 +569,24 @@ func (st *Setup) running(machine string, otherThan *Pair) bool {
 	return false
 }
 
-// checkRoles: a follower serves one leader, and a Mac never both leads and follows: a leader holds every one
-// of its pairs' keys, so its own leader could reach them.
+// checkRoles: a Mac never both leads and follows: a leader holds every one of its pairs' keys, so its own leader
+// could reach them. The same two Macs are never in two pairs.
 func (st *Setup) checkRoles(leader, follower string, otherThan *Pair) {
-	boss := st.following(follower, otherThan)
-	need(boss == "", 409, fmt.Sprintf("%s already follows %s", follower, boss))
+	need(!slices.Contains(st.following(follower, otherThan), leader), 409, fmt.Sprintf("%s already follows %s", follower, leader))
 	need(len(st.leading(follower, otherThan)) == 0, 409, fmt.Sprintf("%s leads other Macs, so it can't follow one", follower))
-	boss = st.following(leader, otherThan)
-	need(boss == "", 409, fmt.Sprintf("%s follows %s, so it can't lead", leader, boss))
+	bosses := st.following(leader, otherThan)
+	need(len(bosses) == 0, 409, fmt.Sprintf("%s follows %s, so it can't lead", leader, strings.Join(bosses, " and ")))
 	for _, m := range []string{leader, follower} {
 		need(!st.running(m, otherThan), 409, fmt.Sprintf("a run for %s is still going", m))
+	}
+}
+
+// checkShares: every leader of a follower with several must say which Mac it is, and the follower must keep their
+// instructions apart. A Mac with an earlier Fleet or offload would still write to ~/.claude whoever leads.
+func checkShares(machines map[string]Machine, macs ...string) {
+	for _, m := range macs {
+		need(machines[m].Shares, 409, fmt.Sprintf(
+			"%s must be online with the latest Fleet and offload before a follower can have several leaders: update it first", m))
 	}
 }
 
@@ -599,6 +626,10 @@ func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, 
 	l, f := leader.(string), follower.(string)
 	need(l != f, 400, "the leader and follower must be different Macs")
 	st.checkRoles(l, f, nil)
+	others := st.following(f, nil)
+	if len(others) > 0 {
+		checkShares(machines, append([]string{l, f}, others...)...)
+	}
 	raw, ok := folders.([]any)
 	var names []string
 	ok = ok && len(raw) > 0 && len(raw) <= 10
@@ -613,11 +644,11 @@ func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, 
 	need(ok, 400, "choose which folders in the leader's home folder may be copied")
 	d, ok := docker.(bool)
 	need(ok, 400, "say whether jobs can use Docker")
-	p := &Pair{ID: newID(), Leader: l, Follower: f, Folders: names, Docker: d, By: user, Created: st.Now,
+	p := &Pair{ID: newID(), Leader: l, Follower: f, Folders: names, Docker: d, By: user, Created: st.Now, Shared: len(others) > 0,
 		Tunnels: map[string]string{l: machines[l].TunnelKey, f: machines[f].TunnelKey}}
 	st.newRun(p, "setup", installClaude)
 	st.S.add(p)
-	st.log("created", p, "by", user, "leader", l, "follower", f, "folders", names, "docker", d, "install_claude", p.Run.InstallClaude)
+	st.log("created", p, "by", user, "leader", l, "follower", f, "folders", names, "docker", d, "install_claude", p.Run.InstallClaude, "shared", p.Shared)
 	return p
 }
 
@@ -625,6 +656,7 @@ func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, 
 type Machine struct {
 	Mode      string
 	TunnelKey string // its tunnel key without a comment
+	Shares    bool   // its Fleet and offload can be in a follower's pairs with several leaders
 }
 
 func (st *Setup) Cancel(pairID any, user string) *Pair {
@@ -642,7 +674,9 @@ func (st *Setup) Retry(pairID any, user string, installClaude any) *Pair {
 	need(!p.removed() || p.Run.Kind == "remove", 409, "that pair has been removed")
 	need(!p.Gone, 409, "one of its Macs was removed from Fleet")
 	st.checkRoles(p.Leader, p.Follower, p)
+	primary := p.Run.Primary
 	st.newRun(p, p.Run.Kind, installClaude)
+	p.Run.Primary = primary
 	st.log("retried", p, "by", user, "install_claude", p.Run.InstallClaude)
 	return p
 }
@@ -669,6 +703,19 @@ func (st *Setup) Update(pairID any, user string, forwards any) *Pair {
 	slices.Sort(ports)
 	p.Run.Forwards, p.Run.By = &ports, &user
 	st.log("update-started", p, "by", user, "forwards", ports)
+	return p
+}
+
+// MakePrimary starts an update that only makes this pair's leader its follower's primary one: the follower's plan
+// changes whose instruction files go in its ~/.claude. The other leaders' pairs become shared once it's ready.
+func (st *Setup) MakePrimary(machines map[string]Machine, pairID any, user string) *Pair {
+	p := st.pair(pairID)
+	others := st.following(p.Follower, p)
+	need(len(others) > 0 || p.Shared, 409, fmt.Sprintf("%s is the only leader of %s", p.Leader, p.Follower))
+	checkShares(machines, append([]string{p.Leader, p.Follower}, others...)...)
+	st.Update(pairID, user, nil)
+	p.Run.Primary = true
+	st.log("primary-asked", p, "by", user, "leader", p.Leader, "follower", p.Follower)
 	return p
 }
 
@@ -982,6 +1029,13 @@ func (st *Setup) end(p *Pair, state, why string) {
 		f := slices.Clone(*run.Forwards) // both Macs' checks passed with them
 		p.ForwardOrigins, p.Forwards = origins, &f
 	}
+	if run.Kind == "update" && run.Primary && state == "ready" {
+		for _, o := range st.S.Pairs {
+			if o.Follower == p.Follower {
+				o.Shared = o != p
+			}
+		}
+	}
 	st.log(state, p, "why", why)
 }
 
@@ -1046,6 +1100,9 @@ type Task struct {
 	InstallClaude bool      `json:"install_claude"`
 	Plan          *TaskPlan `json:"plan"`
 	FollowerPlan  *string   `json:"follower_plan"`
+	// Primary is the leader whose instruction files the follower keeps in ~/.claude after this run, "" for none.
+	// nil: this run doesn't say.
+	Primary *string `json:"primary,omitempty"`
 }
 
 type TaskPlan struct {
@@ -1088,6 +1145,15 @@ func (st *Setup) Task(machine string, boot any) *Task {
 			t.Forwards = *run.Forwards
 		} else {
 			t.Forwards = p.forwards()
+		}
+		// Whose instruction files the follower keeps in ~/.claude once this run is done. Only a run that sets it
+		// says so: a setup, or an update that changes it.
+		if run.Kind == "setup" || run.Primary {
+			leader := st.primaryOf(p.Follower)
+			if run.Primary {
+				leader = p.Leader
+			}
+			t.Primary = &leader
 		}
 		// The leader's approved key, so both Macs' final checks can compare it with what was set up. A removal
 		// gets the last key approved, so each Mac can take out exactly that key.
@@ -1454,11 +1520,11 @@ type Open struct {
 }
 
 // Opens is the relay access that should be open now, checked again. tunnel gives an active Mac's tunnel key:
-// a pair opens nothing once either Mac is gone or was replaced. Two pairs for one follower's port, or a value
-// that doesn't fit, open nothing at all, as fleet-helper refused them.
+// a pair opens nothing once either Mac is gone or was replaced. A follower's port may be in several pairs, each with
+// its own leader's key. A key opens one pair only.
 func Opens(s *State, sshPort func(string) int, tunnel func(string) string) []Open {
 	var out []Open
-	keys, ports := map[string]bool{}, map[int]bool{}
+	keys := map[string]bool{}
 	for _, p := range s.sorted() {
 		a := p.Access
 		// An update, or a port the leader asked for, runs on a pair that's set up, so whatever state it's in,
@@ -1474,10 +1540,10 @@ func Opens(s *State, sshPort func(string) int, tunnel func(string) string) []Ope
 		if !Ed25519.MatchString(a.Key) || port == 0 || a.Port != port || keys[a.Key] {
 			continue
 		}
-		if ports[port] || !idRE.MatchString(p.ID) {
+		if !idRE.MatchString(p.ID) {
 			return nil
 		}
-		keys[a.Key], ports[port] = true, true
+		keys[a.Key] = true
 		out = append(out, Open{a.Key, port, p.ID})
 	}
 	return out

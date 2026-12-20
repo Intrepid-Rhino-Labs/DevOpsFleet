@@ -123,6 +123,11 @@ func (c *Checks) Follower(t Task) error {
 	} else if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != EntrySHA {
 		p.add("~/offload/entry.py isn't the one Fleet ships")
 	}
+	if t.Primary != nil {
+		if err := primaryIs(c.Home, *t.Primary); err != nil {
+			p.add("%v", err)
+		}
+	}
 	data, err := ownFile(keys, false)
 	if err != nil {
 		p.add("~/.ssh/authorized_keys: %v", err)

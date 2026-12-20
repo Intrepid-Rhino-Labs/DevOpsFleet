@@ -17,25 +17,46 @@ export function working(pair) {
   return !pair.removed && (pair.run.state === 'ready' || (['update', 'forward'].includes(pair.run.kind) && pair.connected));
 }
 
+// The leaders a Mac runs jobs for, its primary one first.
+export const leadersOf = (id, pairs) => pairs.filter(p => working(p) && p.follower === id)
+  .sort((a, b) => !!a.shared - !!b.shared).map(p => p.leader);
+
+// Which leader sent a job: the job says, or it's a follower's only leader. '' if that isn't known.
+export const jobLeader = (job, leaders) => job.leader || (leaders.length === 1 ? leaders[0] : '');
+
 // One short line per Mac in a pair, for the machine table: who it offloads to, or from. A leader may have
-// several followers. Removed pairs, and ones that stopped before they were set up, aren't mentioned.
+// several followers, and a follower several leaders. Removed pairs, and ones that stopped before they were set up, aren't mentioned.
 export function offloadNotes(pairs, machines) {
   const label = id => visible(machines.find(m => m.id === id)?.label || id);
-  const running = id => (machines.find(m => m.id === id)?.offload_jobs || []).length;
+  const jobs = id => machines.find(m => m.id === id)?.offload_jobs || [];
   const notes = {};
   const leads = {};
+  const follows = {};
   for (const p of pairs) {
     if (p.removed) continue;
     const { leader: l, follower: f } = p;
     if (working(p)) {
-      const n = running(f);
+      const leaders = leadersOf(f, pairs);
+      const n = jobs(f).filter(j => jobLeader(j, leaders) === l).length;
       (leads[l] ??= { ready: [], active: [] }).ready.push(n ? `${label(f)} (${n} running)` : label(f));
-      notes[f] = n ? { text: `Running ${jobCount(n)} for ${label(l)}`, state: 'busy' }
-        : { text: `Runs offloaded work for ${label(l)}`, state: 'ready' };
+      follows[f] ??= [];
     } else if (ACTIVE.includes(p.run.state)) {
       (leads[l] ??= { ready: [], active: [] }).active.push(label(f));
-      notes[f] = { text: `Setting up offloading from ${label(l)}`, state: 'active' };
+      (follows[f] ??= []).push(label(l));
     }
+  }
+  for (const [f, setting] of Object.entries(follows)) {
+    const leaders = leadersOf(f, pairs);
+    const n = jobs(f).length;
+    const parts = [];
+    if (leaders.length) {
+      // With jobs running, the leaders they're for, if every job says.
+      const from = [...new Set(jobs(f).map(j => jobLeader(j, leaders)))];
+      const names = (n && from.every(Boolean) ? from : leaders).map(label).join(', ');
+      parts.push(n ? `Running ${jobCount(n)} for ${names}` : `Runs offloaded work for ${names}`);
+    }
+    if (setting.length) parts.push(`${leaders.length ? 'setting' : 'Setting'} up offloading from ${setting.join(', ')}`);
+    notes[f] = { text: parts.join('; '), state: setting.length ? 'active' : n ? 'busy' : 'ready' };
   }
   for (const [l, { ready, active }] of Object.entries(leads)) {
     const parts = [];
@@ -46,11 +67,23 @@ export function offloadNotes(pairs, machines) {
   return notes;
 }
 
+// How a pair stands among its follower's leaders. rank: '' while its leader is the only one, and primary. make:
+// "Make primary" is offered: on a shared pair, and on the primary one after making another primary stopped partway,
+// since the follower may already have changed. none: the follower has no primary leader.
+export function standing(pair, pairs) {
+  if (pair.removed) return { rank: '', make: false, none: false };
+  const others = pairs.filter(q => q.id !== pair.id && !q.removed && q.follower === pair.follower);
+  const stopped = others.some(q => q.run.primary && ['failed', 'cancelled'].includes(q.run.state));
+  return {
+    rank: pair.shared ? 'Shared' : others.length ? 'Primary' : '',
+    make: !!pair.shared || stopped,
+    none: !!pair.shared && others.every(q => q.shared),
+  };
+}
+
 // Pairs that still count: not removed, or removed and still being cleaned up.
 const live = p => !p.removed || ACTIVE.includes(p.run.state);
 
-// Why a Mac can't take a role in a new pair, or '' if it can. The relay's rules: a Mac may lead any number
-// of followers, follows at most one leader, never both leads and follows, and is in one run at a time.
 // What a Mac is busy with in another pair, or '': a Mac is in one run at a time, so while one runs, it can't
 // join a new pair, and no other pair it's in can be updated. except is the pair being asked about.
 const DOING = { setup: 'setting up a pair', update: 'updating offload', remove: 'removing a pair' };
@@ -60,14 +93,20 @@ export function busyWith(id, pairs, except = null) {
   return p ? DOING[p.run.kind] || 'in another run' : '';
 }
 
-export function whyNot(role, m, pairs, labelOf = id => id) {
+// Why a Mac can't take a role in a new pair, or '' if it can. The relay's rules: a Mac may lead any number of
+// followers or follow any number of leaders, never both, two Macs are in one pair at most, and a Mac is in one
+// run at a time. other is the Mac chosen for the other role, if one is.
+export function whyNot(role, m, pairs, labelOf = id => id, other = '') {
   if (m.mode === 'container') return 'only runs containers';
   if (!m.online) return 'offline';
-  const boss = pairs.find(p => live(p) && p.follower === m.id);
-  if (boss) return `follows ${labelOf(boss.leader)}`;
-  if (role === 'follower') {
-    const n = pairs.filter(p => live(p) && p.leader === m.id).length;
-    if (n) return `leads ${n} Mac${n === 1 ? '' : 's'}`;
+  const bosses = pairs.filter(p => live(p) && p.follower === m.id).map(p => p.leader);
+  const followers = pairs.filter(p => live(p) && p.leader === m.id).map(p => p.follower);
+  if (role === 'leader') {
+    if (bosses.length) return `follows ${bosses.map(labelOf).join(', ')}`;
+    if (followers.includes(other)) return `already leads ${labelOf(other)}`;
+  } else {
+    if (followers.length) return `leads ${followers.length} Mac${followers.length === 1 ? '' : 's'}`;
+    if (bosses.includes(other)) return `already follows ${labelOf(other)}`;
   }
   return busyWith(m.id, pairs);
 }

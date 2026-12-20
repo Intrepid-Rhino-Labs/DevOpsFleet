@@ -34,7 +34,7 @@ var (
 func testMachines() map[string]Machine {
 	out := map[string]Machine{}
 	for m := range testPorts {
-		out[m] = Machine{Mode: "native", TunnelKey: testTunnels[m]}
+		out[m] = Machine{Mode: "native", TunnelKey: testTunnels[m], Shares: true}
 	}
 	out["boxes"] = Machine{Mode: "container"}
 	return out
@@ -463,7 +463,7 @@ func TestWhoCanBePaired(t *testing.T) {
 	contains(t, f.refused(409, createFn("lead", "other", v, false, "a", false)), "still going")
 	f.cancel(first)
 	for _, c := range [][3]string{{"other", "lead", "can't follow"}, {"follow", "other", "can't lead"},
-		{"other", "follow", "already follows lead"}} {
+		{"lead", "follow", "already follows lead"}} {
 		contains(t, f.refused(409, createFn(c[0], c[1], v, false, "a", false)), c[2])
 	}
 	f.create("other", "third")
@@ -1113,13 +1113,129 @@ func TestOneKeyCannotOpenTwoFollowers(t *testing.T) {
 	f.refused(409, func(s *Setup) any { return s.Request("lead", run, tBoot["lead"], tRID, "relay-access", text, d) })
 }
 
-func TestAFollowerServesOneLeaderAndALeaderNeverFollows(t *testing.T) {
+// readyWith is ready with a key of the pair's own, for a follower with several leaders.
+func (f *fx) readyWith(leader, follower, key string) string {
+	f.t.Helper()
+	pid := f.create(leader, follower)
+	f.join(pid)
+	for _, m := range []string{leader, follower} {
+		f.plan(pid, m, nil)
+	}
+	f.decidePlans(pid, leader, follower)
+	rid := strings.Repeat("e", 16)
+	d := f.ask(pid, leader, rid, "relay-access", map[string]any{"key": key, "port": testPorts[follower]})
+	f.decide(pid, d, true, rid)
+	f.take(pid, d, leader, rid)
+	f.reportAll(pid, leader, follower)
+	eq(f.t, f.runOf(pid).State, "ready")
+	return pid
+}
+
+func primaryFn(pid string, machines map[string]Machine) func(*Setup) any {
+	return func(s *Setup) any { return s.MakePrimary(machines, pid, "admin") }
+}
+
+func TestAMacNeverBothLeadsAndFollowsNorIsPairedTwice(t *testing.T) {
 	f := newFx(t)
 	f.ready("lead", "follow")
 	v := []any{"projects"}
-	contains(t, f.refused(409, createFn("other", "follow", v, false, "a", false)), "already follows lead")
+	contains(t, f.refused(409, createFn("lead", "follow", v, false, "a", false)), "already follows lead")
 	contains(t, f.refused(409, createFn("other", "lead", v, false, "a", false)), "can't follow")
 	contains(t, f.refused(409, createFn("follow", "other", v, false, "a", false)), "can't lead")
+}
+
+func TestAFollowerServesSeveralLeadersEachWithItsOwnKey(t *testing.T) {
+	f := newFx(t)
+	a := f.readyWith("lead", "follow", tKey)
+	b := f.readyWith("other", "follow", tKey2)
+	eq(t, f.pair(a).Shared, false)
+	eq(t, f.pair(b).Shared, true)
+	both := []Open{{tKey, 2224, a}, {tKey2, 2224, b}}
+	eqOpens(t, f.access(), both)
+	// One leader's update leaves the other's access open, and the follower is in one run at a time.
+	f.do(updateFn(a, nil))
+	eqOpens(t, f.access(), both)
+	contains(t, f.refused(409, updateFn(b, nil)), "still going")
+	f.cancel(a)
+	f.do(removeFn(a))
+	eqOpens(t, f.access(), both[1:])
+	eq(t, f.pair(b).Shared, true) // nobody is promoted by itself
+}
+
+func TestRemovingASharedLeaderLeavesThePrimaryOpen(t *testing.T) {
+	f := newFx(t)
+	a := f.readyWith("lead", "follow", tKey)
+	b := f.readyWith("other", "follow", tKey2)
+	f.do(removeFn(b))
+	eqOpens(t, f.access(), []Open{{tKey, 2224, a}})
+}
+
+func TestSharingAFollowerNeedsEveryMacUpToDate(t *testing.T) {
+	for _, old := range []string{"lead", "other", "follow"} {
+		f := newFx(t)
+		f.readyWith("lead", "follow", tKey)
+		ms := testMachines()
+		ms[old] = Machine{Mode: "native", TunnelKey: testTunnels[old]}
+		create := func(s *Setup) any { return s.Create(ms, "other", "follow", []any{"projects"}, false, "a", false) }
+		contains(t, f.refused(409, create), old+" must be online with the latest Fleet")
+		f2 := newFx(t)
+		f2.readyWith("lead", "follow", tKey)
+		b := f2.readyWith("other", "follow", tKey2)
+		contains(t, f2.refused(409, primaryFn(b, ms)), old+" must be online")
+	}
+	// A first leader needs none of that.
+	f := newFx(t)
+	ms := map[string]Machine{"lead": {Mode: "native"}, "follow": {Mode: "native"}}
+	f.do(func(s *Setup) any { return s.Create(ms, "lead", "follow", []any{"projects"}, false, "a", false) })
+}
+
+func TestASetupTellsBothMacsWhoIsPrimary(t *testing.T) {
+	f := newFx(t)
+	a := f.create("lead", "follow")
+	eq(t, val(f.mustTask("follow", tBoot["follow"]).Primary), "lead")
+	f.cancel(a)
+	f.create("other", "follow")
+	eq(t, val(f.mustTask("follow", tBoot["follow"]).Primary), "lead")
+
+	f = newFx(t) // the primary is gone: nobody is
+	a = f.readyWith("lead", "follow", tKey)
+	b := f.readyWith("other", "follow", tKey2)
+	f.do(removeFn(a))
+	f.cancel(a)
+	f.create("third", "follow")
+	eq(t, val(f.mustTask("follow", tBoot["follow"]).Primary), "")
+	eq(t, f.pair(b).Shared, true)
+}
+
+func TestMakePrimaryChangesOnlyOnceItIsReady(t *testing.T) {
+	f := newFx(t)
+	a := f.readyWith("lead", "follow", tKey)
+	contains(t, f.refused(409, primaryFn(a, testMachines())), "only leader")
+	b := f.readyWith("other", "follow", tKey2)
+	f.do(updateFn(a, nil))
+	if f.mustTask("follow", tBoot["follow"]).Primary != nil {
+		t.Fatal("an ordinary update says who is primary")
+	}
+	f.cancel(a)
+
+	f.do(primaryFn(b, testMachines()))
+	eq(t, val(f.mustTask("follow", tBoot["follow"]).Primary), "other")
+	f.report(b, "follow", "failed", "no")
+	eq(t, []bool{f.pair(a).Shared, f.pair(b).Shared}, []bool{false, true})
+	f.do(retryFn(b, false)) // still the same change
+	f.join(b)
+	for _, m := range []string{"other", "follow"} {
+		eq(t, val(f.mustTask(m, tBoot[m]).Primary), "other")
+		f.plan(b, m, []any{map[string]any{"step": "set_primary", "input": map[string]any{"primary": "other"}, "why": "w"}})
+	}
+	eq(t, f.runOf(b).State, "planned") // a person approves it, never the relay
+	f.decidePlans(b, "other", "follow")
+	eq(t, []bool{f.pair(a).Shared, f.pair(b).Shared}, []bool{false, true})
+	f.reportAll(b, "other", "follow")
+	eq(t, []bool{f.pair(a).Shared, f.pair(b).Shared}, []bool{true, false})
+	eqOpens(t, f.access(), []Open{{tKey, 2224, a}, {tKey2, 2224, b}})
+	f.do(updateFn(b, nil)) // an update after it changes nobody
+	eq(t, f.runOf(b).Primary, false)
 }
 
 func TestRemovingOneFollowerLeavesTheOtherOpen(t *testing.T) {

@@ -227,6 +227,15 @@ class Jobs(unittest.TestCase):
         self.assertEqual(r["state"], "passed")
         self.assertFalse(alive(int(self.log(r["job"]))))
 
+    def test_only_the_leader_that_started_a_job_can_cancel_it(self):
+        job = self.start("sleep 60", leader="m5")["job"]
+        self.until(lambda: w.status(job, self.root).get("leader") == "m5")
+        with self.assertRaisesRegex(w.Refused, "m5's"):
+            w.cancel(job, self.root, "intel")
+        self.assertEqual(w.status(job, self.root)["state"], "running")
+        w.cancel(job, self.root, "m5")
+        self.assertEqual(self.wait(job)["state"], "cancelled")
+
     def test_cancel_stops_the_whole_group_even_if_it_ignores_term_and_nothing_else(self):
         other = self.start("sleep 60 & echo $!; wait", key="b" * 16)["job"]
         unrelated = subprocess.Popen(["/bin/sleep", "60"])

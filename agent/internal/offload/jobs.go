@@ -12,7 +12,7 @@ import (
 	"unicode/utf8"
 )
 
-// Job is an offload job this Mac is running for its leader, as the dashboard shows it.
+// Job is an offload job this Mac is running for a leader, as the dashboard shows it.
 type Job struct {
 	ID      string  `json:"id"`
 	Repo    string  `json:"repo"`
@@ -20,6 +20,7 @@ type Job struct {
 	Agent   bool    `json:"agent"`
 	Started float64 `json:"started"`
 	Timeout int     `json:"timeout"`
+	Leader  string  `json:"leader,omitempty"` // which of this Mac's leaders sent it, by its Fleet name
 	// Once it has ended: how, its exit code, when, and offload's note about it.
 	State string  `json:"state,omitempty"`
 	Exit  *int    `json:"exit,omitempty"`
@@ -131,12 +132,16 @@ func readJob(path, id string) (Job, bool) {
 		Started float64         `json:"started"`
 		Timeout int             `json:"timeout"`
 		Agent   json.RawMessage `json:"agent"`
+		Leader  *string         `json:"leader"`
 	}
 	if json.Unmarshal(data, &raw) != nil {
 		return Job{}, false
 	}
 	j := Job{ID: id, Repo: cut(raw.Rel, 200), Started: raw.Started, Timeout: raw.Timeout,
 		Agent: len(raw.Agent) > 0 && string(raw.Agent) != "null"}
+	if raw.Leader != nil {
+		j.Leader = cut(*raw.Leader, 64)
+	}
 	if !j.Agent {
 		j.Command = cut(strings.Join(raw.Argv, " "), maxCommandText)
 	}

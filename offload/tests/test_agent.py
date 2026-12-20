@@ -324,7 +324,7 @@ class Agents(unittest.TestCase):
         os.symlink(os.path.join(home, ".claude", "CLAUDE.md"), os.path.join(home, ".claude", "rules", "link.md"))
         with open(os.path.join(home, ".claude", "rules", "big.md"), "w") as f:
             f.write("x" * (w.MAX_INSTRUCTIONS + 1))
-        text = w.agent_instructions(home, self.src, "sub")
+        text = w.agent_instructions(os.path.join(home, ".claude"), self.src, "sub")
         order = [text.index(t) for t in ("global", "rule a", "rule b", "\nrules", "sub rules")]
         self.assertEqual(order, sorted(order))
         for left_out in ("not markdown", "below the folder", "x" * 100, "link.md"):

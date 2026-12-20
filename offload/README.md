@@ -1,8 +1,9 @@
 # offload
 
 Runs heavy background commands on this Mac's followers, the fleet Macs paired with it on Fleet's dashboard, when this
-Mac is busy or in a quiet period. A leader may have any number of followers; each follower serves one leader. Claude
-sessions use it through the skill in `skill/`. Projects aren't changed: no files, remotes, refs or hooks are added.
+Mac is busy or in a quiet period. A leader may have any number of followers, and a follower any number of leaders,
+one of them primary. No Mac does both. Claude sessions use it through the skill in `skill/`. Projects aren't changed:
+no files, remotes, refs or hooks are added.
 
 ```
 offload check                  where a heavy job should run now: here, a follower's name or wait
@@ -115,7 +116,20 @@ Xcode and macOS versions when a job needs Xcode, and `--needs xcode-27` takes on
 | `tools.json` | Pinned tools, with their publishers' SHA-256 hashes |
 
 Everything uses `/usr/bin/python3` (3.9) and only its standard library. On the other Mac, everything is in `~/offload`,
-except the instruction files synced to `~/.claude`.
+except the primary leader's instruction files, synced to `~/.claude`.
+
+**Several leaders.** A follower's first leader is its primary one, and any others are shared. Fleet writes the primary's
+name in `~/offload/primary`, and every request says which leader it's from.
+
+- The primary leader's instruction files go in the follower's `~/.claude`. Each shared leader's go in
+  `~/offload/leaders/NAME/claude`, where its remote agents read them. They stay there after its pair is removed.
+- Each leader has its own workspaces, even for a repo at the same path.
+- They share the follower's 2 job slots, its one Docker job and its one agent, first come first served.
+- Only the leader that started a job can cancel it.
+- "Make primary" on the dashboard changes who is primary, once you approve it. If the primary leader's pair is removed,
+  nobody takes its place until you choose.
+
+This keeps leaders apart. It doesn't protect them from each other: any leader can run anything as the follower's user.
 
 **Jobs.** Each job id runs at most once. A supervisor that outlives the connection starts a holder in a process group
 of its own. The holder starts the command only when the supervisor says go, so a job can be stopped safely before that.
@@ -128,7 +142,7 @@ what the job uses. It's removed after the result is saved, and if the supervisor
 workspace and Docker until that's safe. The time limit includes time asleep. A job without a valid result is `unknown`, never `passed`. Jobs don't resume after a
 restart.
 
-**Instruction files.** Synced `~/.claude` files that were edited on the other Mac stop the sync before anything
+**Instruction files.** Synced files that were edited on the other Mac stop the sync before anything
 changes. All copied files are checked again before each job starts.
 
 ## Remote agents
@@ -154,7 +168,7 @@ was made, not that the patch is right.
   requests). So before Claude starts, the worker runs `go mod download` for each `go.mod` in the copy (up to 20),
   from the Go proxy and checksum database only, and Go runs with `GOPROXY=off`. An agent can't add a new module; its
   report says so. `agent.json` lists what was downloaded.
-- **Instructions:** with no settings files, Claude loads no CLAUDE.md by itself, so the worker adds the other Mac's
+- **Instructions:** with no settings files, Claude loads no CLAUDE.md by itself, so the worker adds its leader's
   `~/.claude/CLAUDE.md` and `~/.claude/rules/*.md`, then the copy's CLAUDE.md files from its top down to `--cwd`.
 - **Stopping:** Claude runs each Bash command in a process group of its own, so killing the job's group would miss
   them. Claude gets a session of its own, and when a run is stopped (time limit, a failed startup check, cancel), the

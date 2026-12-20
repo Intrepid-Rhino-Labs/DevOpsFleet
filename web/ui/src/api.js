@@ -128,6 +128,8 @@ export const offloadApi = {
   remove: id => adminPost(pairPath(id, 'remove')),
   // forwards: the follower's ports the pair's key may listen on from now on; left out, the pair keeps its own.
   update: (id, forwards) => adminPost(pairPath(id, 'update'), forwards === undefined ? undefined : { forwards }),
+  // Makes this pair's leader the follower's primary one, with an update both Macs' plans are approved for.
+  primary: id => adminPost(pairPath(id, 'primary')),
   // Whether the leader may open a port itself, with no one approving it; only: the ports it may (empty: any).
   forwarding: (id, on, only) => adminPost(pairPath(id, 'forwarding'), { on, only }),
   // Whether Fleet updates this pair's offload by itself when a Mac in it has one from an earlier Fleet.

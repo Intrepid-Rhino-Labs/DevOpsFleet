@@ -267,5 +267,89 @@ class Receive(unittest.TestCase):
         self.assertEqual(sorted(only_here(compare())), sorted(extra))
 
 
+class SeveralLeaders(unittest.TestCase):
+    setUp, write = Receive.setUp, Receive.write
+
+    def primary(self, name):
+        self.write(os.path.join(self.root, "primary"), name + "\n")
+
+    def sync(self, leader, files, check=False):
+        req = w.for_leader({"leader": leader}, self.root)
+        return w.sync_user({p: base64.b64encode(d.encode()).decode() for p, d in files.items()}, check, self.root,
+                           self.home, req["shared"])
+
+    def text(self, leader, path="CLAUDE.md"):
+        with open(os.path.join(w.claude_home(w.shared_leader(leader, self.root), self.root, self.home), path)) as f:
+            return f.read()
+
+    def test_without_the_file_whoever_asks_is_the_only_leader(self):
+        self.assertEqual([w.shared_leader(n, self.root) for n in (None, "m5", "intel")], ["", "", ""])
+        req = {"key": "a" * 16, "leader": "m5"}
+        self.assertEqual(w.for_leader(req, self.root), dict(req, shared=""))
+
+    def test_the_primary_keeps_its_place_and_the_others_get_their_own(self):
+        self.primary("m5")
+        self.assertEqual([w.shared_leader(n, self.root) for n in (None, "m5", "intel")], ["", "", "intel"])
+        keys = [w.for_leader({"key": "a" * 16, "leader": n}, self.root)["key"] for n in ("m5", "intel", "mini")]
+        self.assertEqual((keys[0], len(set(keys))), ("a" * 16, 3))
+        self.assertRegex(keys[1], r"\A[0-9a-f]{16}\Z")
+        self.primary("")  # nobody is
+        self.assertEqual(w.shared_leader("m5", self.root), "m5")
+
+    def test_bad_names_and_keys_are_refused(self):
+        self.primary("m5")
+        for name in ("", "..", ".x", "a/b", "a b", "a\n", 1, ["m5"], "x" * 65):
+            with self.assertRaises(w.Refused, msg=name):
+                w.for_leader({"leader": name}, self.root)
+        for key in ("../x", 1, None, "A" * 16):
+            with self.assertRaises(w.Refused, msg=key):
+                w.for_leader({"leader": "intel", "key": key}, self.root)
+        os.unlink(os.path.join(self.root, "primary"))
+        os.mkdir(os.path.join(self.root, "primary"))
+        with self.assertRaisesRegex(w.Refused, "primary leader can't be read"):
+            w.shared_leader("m5", self.root)
+
+    def test_leaders_never_change_each_others_instructions(self):
+        self.primary("m5")
+        self.sync("m5", {"CLAUDE.md": "m5's", "rules/a.md": "a"})
+        self.sync("intel", {"CLAUDE.md": "intel's"})
+        self.sync("mini", {"CLAUDE.md": "mini's"})
+        self.assertEqual([self.text(n) for n in ("m5", "intel", "mini")], ["m5's", "intel's", "mini's"])
+        self.assertEqual(self.text("m5", "rules/a.md"), "a")
+        for n in ("m5", "intel"):
+            files = {"CLAUDE.md": n + "'s", **({"rules/a.md": "a"} if n == "m5" else {})}
+            self.assertEqual(self.sync(n, files, check=True), {"write": [], "remove": []})
+        self.write(os.path.join(self.root, "leaders/intel/claude/CLAUDE.md"), "edited")
+        with self.assertRaisesRegex(w.Refused, "~/offload/leaders/intel/claude/CLAUDE.md"):
+            self.sync("intel", {"CLAUDE.md": "2"})
+
+    def test_a_new_primary_takes_over_the_home_folder(self):
+        self.primary("m5")
+        self.sync("m5", {"CLAUDE.md": "m5's", "rules/a.md": "a"})
+        self.sync("intel", {"CLAUDE.md": "intel's"})
+        self.primary("intel")
+        self.sync("intel", {"CLAUDE.md": "intel's"})
+        self.assertEqual((self.text("intel"), os.listdir(os.path.join(self.claude, "rules"))), ("intel's", []))
+        self.sync("m5", {"CLAUDE.md": "m5's"})
+        self.assertEqual((self.text("m5"), self.text("intel")), ("m5's", "intel's"))
+
+    def test_an_agent_reads_its_own_leaders_instructions(self):
+        self.primary("m5")
+        self.sync("m5", {"CLAUDE.md": "m5's words"})
+        self.sync("intel", {"CLAUDE.md": "intel's words", "rules/r.md": "intel's rule"})
+        src = os.path.join(self.home, "copy")
+        os.makedirs(src)
+        req = {"agent": {"prompt": "p"}, "sub": "", "shared": "intel"}
+        for shared, has, lacks in (("intel", ("intel's words", "intel's rule"), "m5's"), ("", ("m5's words",), "intel's")):
+            d = tempfile.mkdtemp(dir=self.home)
+            with mock.patch.object(w, "agent_settings", lambda *a: {}):
+                w.prepare_agent(d, dict(req, shared=shared), src, self.root, self.home)
+            with open(os.path.join(d, "agent", "rules.md")) as f:
+                text = f.read()
+            for words in has:
+                self.assertIn(words, text)
+            self.assertNotIn(lacks, text)
+
+
 if __name__ == "__main__":
     unittest.main()

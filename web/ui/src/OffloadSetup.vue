@@ -13,6 +13,7 @@ const props = defineProps({
   labels: { type: Object, default: () => ({}) }, // machine id → its name on the dashboard
   stale: { type: Boolean, default: false }, // a Mac in it has an offload from an earlier Fleet
   blocked: { type: String, default: '' }, // why it can't be updated now: a Mac of it is busy in another run
+  standing: { type: Object, default: () => ({ rank: '', make: false, none: false }) }, // among its follower's leaders
   other: { type: String, default: '' }, // the name of a Mac in it whose offload isn't one Fleet installed
 });
 const emit = defineEmits(['changed']);
@@ -32,6 +33,12 @@ const UPDATE = {
   planned: 'Updating offload: waiting for you to approve both plans', 'setting-up': 'Updating offload',
   checking: "Updating offload: Fleet's final checks", failed: 'Offload update failed', cancelled: 'Offload update cancelled',
 };
+// Making this leader the follower's primary one is an update that does only that.
+const PRIMARY = {
+  waiting: 'Making it primary: waiting for both Macs', looking: 'Making it primary: Fleet is working out what to change',
+  planned: 'Making it primary: waiting for you to approve both plans', 'setting-up': 'Making it primary',
+  checking: "Making it primary: Fleet's final checks", failed: "Couldn't make it primary", cancelled: 'Making it primary was cancelled',
+};
 // A port the leader asked for: Fleet opens it with the relay approving, so nothing waits for you.
 const FORWARD = {
   waiting: 'waiting for both Macs', looking: 'Fleet is working out what to change', planned: 'approved by the relay',
@@ -43,6 +50,7 @@ const run = computed(() => props.pair.run);
 const active = computed(() => ACTIVE.includes(run.value.state));
 const removing = computed(() => run.value.kind === 'remove');
 const updating = computed(() => run.value.kind === 'update');
+const promoting = computed(() => updating.value && !!run.value.primary);
 const asking = computed(() => run.value.kind === 'forward');
 const askText = computed(() => `Opening port ${run.value.asked} (asked for by ${name(props.pair.leader)})`);
 const stateText = computed(() => {
@@ -51,7 +59,7 @@ const stateText = computed(() => {
   // An update Fleet started by itself: the relay approves its plans, so nothing waits for you.
   if (updating.value && r.auto && r.state === 'planned') return 'Updating offload: approved by the relay';
   return (removing.value && r.state !== 'ready' ? 'Removing: ' : '')
-    + ((removing.value && REMOVAL[r.state]) || (updating.value && UPDATE[r.state]) || STATES[r.state] || visible(r.state));
+    + ((removing.value && REMOVAL[r.state]) || (promoting.value && PRIMARY[r.state]) || (updating.value && UPDATE[r.state]) || STATES[r.state] || visible(r.state));
 });
 // The last port the leader asked for that wasn't opened, and why.
 const askFailed = computed(() => (asking.value && ['failed', 'cancelled'].includes(run.value.state)
@@ -150,6 +158,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
     <header class="flex flex-wrap items-center justify-between gap-2">
       <h3 class="m-0 text-base font-semibold">
         {{ name(pair.leader) }} <span class="font-normal text-(--color-muted)">sends jobs to</span> {{ name(pair.follower) }}
+        <span v-if="standing.rank" class="ml-1.5 rounded bg-(--color-panel-2) px-1.5 py-0.5 text-xs font-normal text-(--color-muted)" data-test="rank">{{ standing.rank }}</span>
       </h3>
       <span class="flex items-center gap-3">
         <span class="text-sm" data-test="state"
@@ -163,12 +172,18 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         <button v-else-if="isSettled && other && pair.connected" type="button" class="btn" :disabled="busy || !!blocked" data-test="replace-offload"
                 :title="blocked ? `Update waits: ${blocked}` : `${other} runs an offload Fleet didn't install, which may be newer than Fleet's. Each Mac's plan is shown for you to approve first.`"
                 @click="act(() => offloadApi.update(pair.id))">Replace with Fleet's offload</button>
+        <button v-if="isSettled && standing.make && pair.connected" type="button" class="btn" :disabled="busy || !!blocked" data-test="make-primary"
+                :title="blocked ? `It waits: ${blocked}` : `Puts ${name(pair.leader)}'s Claude instructions in ${name(pair.follower)}'s ~/.claude, in place of the primary leader's. Each Mac's plan is shown for you to approve first.`"
+                @click="act(() => offloadApi.primary(pair.id))">Make primary</button>
         <button v-if="isSettled" type="button" class="btn" data-test="details" :aria-expanded="open" @click="open = !open">
           {{ open ? 'Hide details' : 'Details' }}
         </button>
       </span>
     </header>
 
+    <p v-if="standing.none" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="no-primary">
+      {{ name(pair.follower) }} has no primary leader, so its ~/.claude no longer follows any leader's instructions. Jobs still run.
+    </p>
     <template v-if="isSettled">
       <p v-if="askFailed" class="m-0 mt-1 text-xs text-(--color-warn)" data-test="ask-failed">{{ askFailed }}</p>
       <p v-if="other && pair.connected" class="m-0 mt-1 text-xs text-(--color-muted)" data-test="other-offload">
@@ -178,6 +193,10 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         <dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1 text-sm">
           <dt class="text-(--color-muted)">Set up</dt><dd class="m-0">{{ day(run.started) }} by {{ visible(pair.by) }}</dd>
           <dt class="text-(--color-muted)">Folders</dt><dd class="m-0 font-mono text-xs leading-5">{{ pair.folders.map(visible).join(', ') }}</dd>
+          <template v-if="standing.rank">
+            <dt class="text-(--color-muted)">Claude instructions</dt>
+            <dd class="m-0">{{ pair.shared ? 'In a folder of their own on the follower' : "In the follower's ~/.claude" }}</dd>
+          </template>
           <dt class="text-(--color-muted)">Docker</dt><dd class="m-0">{{ pair.docker ? 'Jobs may use it' : 'Not used' }}</dd>
           <dt class="text-(--color-muted)">Relay access</dt><dd class="m-0">{{ pair.connected ? "Open, to the follower's SSH port only" : 'Closed' }}</dd>
           <dt class="text-(--color-muted)">Leader's ports</dt><dd class="m-0 text-xs leading-5" data-test="ports">
@@ -247,7 +266,12 @@ const portsChanging = computed(() => updating.value && run.value.forwards
       <template v-if="pair.connected"> · relay access open</template>
     </p>
     <pre v-if="run.why" class="m-0 mt-2 font-sans text-sm whitespace-pre-wrap text-(--color-danger)" data-test="why">{{ visible(run.why) }}</pre>
-    <p v-if="updating" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="update-note">
+    <p v-if="promoting" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="primary-note">
+      Puts {{ name(pair.leader) }}'s Claude instructions in {{ name(pair.follower) }}'s ~/.claude, in place of the last primary
+      leader's. The other leaders' go in folders of their own. Every pair keeps working.
+      <template v-if="!active">It may have stopped partway: try again, or make another leader primary.</template>
+    </p>
+    <p v-else-if="updating" class="m-0 mt-2 text-xs text-(--color-muted)" data-test="update-note">
       Installs the offload that comes with this Fleet: on {{ name(pair.leader) }}, offload itself, then its setup of
       {{ name(pair.follower) }} for any new tools; on {{ name(pair.follower) }}, its entry script if an earlier Fleet put it
       there. The pair keeps working with the offload it has{{ active ? ' until this finishes' : '' }}.
@@ -294,7 +318,7 @@ const portsChanging = computed(() => updating.value && run.value.forwards
         <label v-if="!updating" class="flex items-center gap-1.5 text-xs text-(--color-muted)">
           <input v-model="installClaude" type="checkbox" data-test="retry-install"> Fleet may download Claude Code
         </label>
-        <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating))">{{ updating ? 'Try the update again' : 'Start again' }}</button>
+        <button type="button" class="btn" :disabled="busy" data-test="retry" @click="act(() => offloadApi.retry(pair.id, installClaude && !updating))">{{ promoting ? 'Try again' : updating ? 'Try the update again' : 'Start again' }}</button>
       </template>
       <ConfirmButton v-if="!pair.removed" label="Remove pair" confirm="Remove it? Its relay access ends now."
                      :action="() => act(() => offloadApi.remove(pair.id))" />

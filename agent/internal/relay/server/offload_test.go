@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -193,7 +194,7 @@ func TestOffloadAdminRoutesNeedSignInAdminAndTheHeader(t *testing.T) {
 	member := w.rl.member(w.owner)
 	body := map[string]any{"leader": "lead", "follower": "other", "folders": []string{"x"}, "docker": false}
 	paths := []string{"/api/offload/pairs"}
-	for _, a := range []string{"cancel", "retry", "remove", "plan", "decide", "update", "forwarding"} {
+	for _, a := range []string{"cancel", "retry", "remove", "plan", "decide", "update", "forwarding", "primary"} {
 		paths = append(paths, "/api/offload/pairs/"+w.pid+"/"+a)
 	}
 	for _, p := range paths {
@@ -675,6 +676,52 @@ func TestTheRelayUpdatesByItselfOnlyWhenBothMacsSayWhatTheirOffloadIs(t *testing
 	} {
 		if got := autoVersions(c.leader, c.follower); got != c.want {
 			t.Fatalf("%s: %q, want %q", c.what, got, c.want)
+		}
+	}
+}
+
+func TestASecondLeaderNeedsEveryMacToSayItCanShare(t *testing.T) {
+	w := newOffWorld(t, true)
+	old := map[string]bool{"follow": true}
+	w.rl.s.StatusOf = func(_ context.Context, m *machines.Machine) map[string]any {
+		if m.ID == "lead" {
+			return nil // offline
+		}
+		return map[string]any{"offload_shared": !old[m.ID]}
+	}
+	if w.create()["shared"] != false { // a first leader needs nothing
+		t.Fatal("the first leader isn't primary")
+	}
+	w.admin("cancel", nil, 200)
+	second := map[string]any{"leader": "other", "follower": "follow", "folders": []string{"projects"}, "docker": false}
+	if e := w.admin("", second, 409)["error"]; !strings.Contains(fmt.Sprint(e), "follow must be online") {
+		t.Fatal(e)
+	}
+	old["follow"] = false
+	if e := w.admin("", second, 409)["error"]; !strings.Contains(fmt.Sprint(e), "lead must be online") {
+		t.Fatal(e)
+	}
+	w.rl.s.StatusOf = func(context.Context, *machines.Machine) map[string]any { return map[string]any{"offload_shared": true} }
+	r := w.admin("", second, 200)
+	if r["shared"] != true {
+		t.Fatal(r)
+	}
+	w.pid = r["id"].(string)
+	w.admin("cancel", nil, 200)
+	if e := w.admin("primary", nil, 409)["error"]; !strings.Contains(fmt.Sprint(e), "set up") {
+		t.Fatal(e)
+	}
+}
+
+func TestAJobSaysWhichLeaderSentIt(t *testing.T) {
+	job := func(leader any) map[string]any { return map[string]any{"id": "0123456789ab", "leader": leader} }
+	got := offloadJobs(map[string]any{"j": []any{job("lead"), job("a b"), job(1), job(nil)}}, "j", 9)
+	if got[0]["leader"] != "lead" || len(got) != 4 {
+		t.Fatal(got)
+	}
+	for _, j := range got[1:] {
+		if _, there := j["leader"]; there {
+			t.Fatal(j)
 		}
 	}
 }
