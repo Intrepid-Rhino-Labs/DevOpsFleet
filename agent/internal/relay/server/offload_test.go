@@ -197,7 +197,7 @@ func TestOffloadAdminRoutesNeedSignInAdminAndTheHeader(t *testing.T) {
 	member := w.rl.member(w.owner)
 	body := map[string]any{"leader": "lead", "follower": "other", "folders": []string{"x"}, "docker": false}
 	paths := []string{"/api/offload/pairs"}
-	for _, a := range []string{"cancel", "retry", "remove", "plan", "decide", "update", "forwarding", "primary", "auto-update"} {
+	for _, a := range []string{"cancel", "retry", "remove", "plan", "decide", "update", "forwarding", "primary", "auto-update", "delete"} {
 		paths = append(paths, "/api/offload/pairs/"+w.pid+"/"+a)
 	}
 	for _, p := range paths {

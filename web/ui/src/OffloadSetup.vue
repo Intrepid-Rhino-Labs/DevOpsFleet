@@ -50,6 +50,8 @@ const run = computed(() => props.pair.run);
 // What the person may do with it, as the relay says: it depends on which of its Macs is theirs.
 const can = action => !props.pair.can || props.pair.can.includes(action);
 const active = computed(() => ACTIVE.includes(run.value.state));
+const deleteAsk = computed(() => (run.value.state === 'ready' ? 'Delete it from this list?'
+  : "Delete it from this list? Its cleanup didn't finish, so its key may still be on the Macs. The relay no longer lets that key in."))
 const removing = computed(() => run.value.kind === 'remove');
 const updating = computed(() => run.value.kind === 'update');
 const promoting = computed(() => updating.value && !!run.value.primary);
@@ -332,6 +334,8 @@ const portsChanging = computed(() => updating.value && run.value.forwards
       </template>
       <ConfirmButton v-if="!pair.removed && can('remove')" label="Remove link" confirm="Remove it? Its relay access ends now."
                      :action="() => act(() => offloadApi.remove(pair.id))" />
+      <ConfirmButton v-if="pair.removed && !active && pair.can?.includes('delete')" label="Delete" data-test="delete" :confirm="deleteAsk"
+                     :action="() => act(() => offloadApi.delete(pair.id))" />
     </footer>
     </template>
   </article>

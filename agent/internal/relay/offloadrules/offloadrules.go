@@ -945,6 +945,17 @@ func (st *Setup) Remove(pairID any, user string) *Pair {
 	return p
 }
 
+// Delete forgets a removed pair, so it's no longer listed. Its access ended when it was removed. Whatever a cleanup
+// that didn't finish left on the Macs stays there. The audit log keeps its history.
+func (st *Setup) Delete(pairID any, user string) *Pair {
+	p := st.pair(pairID)
+	need(p.removed(), 409, "remove the link before deleting it")
+	need(!isActive(p.Run.State), 409, "its cleanup is still going; cancel it or let it finish first")
+	st.S.drop(p.ID)
+	st.log("deleted", p, "by", user)
+	return p
+}
+
 // Reconcile ends the pairs whose Macs left Fleet or were replaced, in case that wasn't seen when it happened.
 // tunnel gives an active Mac's tunnel key, or "".
 func (st *Setup) Reconcile(tunnel func(string) string) []string {

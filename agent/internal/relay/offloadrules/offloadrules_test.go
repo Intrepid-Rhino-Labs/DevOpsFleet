@@ -974,6 +974,28 @@ func TestRemovingAPairClosesItAtOnceAndCleanupCannotOpenIt(t *testing.T) {
 	eqOpens(t, f.access(), nil)
 }
 
+func TestOnlyARemovedPairThatHasStoppedIsDeleted(t *testing.T) {
+	f := newFx(t)
+	deleteFn := func(pid string) func(*Setup) any {
+		return func(st *Setup) any { return st.Delete(pid, "admin") }
+	}
+	pid := f.toReady()
+	f.refused(409, deleteFn(pid))
+	eq(t, len(f.access()), 1)
+	f.do(removeFn(pid))
+	f.refused(409, deleteFn(pid)) // its cleanup is going
+	f.cancel(pid)
+	f.do(deleteFn(pid))
+	if f.state.Pairs[pid] != nil {
+		t.Fatal("it's still listed")
+	}
+	f.refused(404, deleteFn(pid))
+	if f.task("lead", tBoot["lead"]) != nil {
+		t.Fatal("its leader still has work from it")
+	}
+	f.create("lead", "follow") // the two can be linked again
+}
+
 func TestARemovalIsToldTheKeyItMustTakeOut(t *testing.T) {
 	f := newFx(t)
 	pid := f.toReady()
