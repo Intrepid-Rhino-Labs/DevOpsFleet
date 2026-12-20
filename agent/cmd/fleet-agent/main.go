@@ -254,6 +254,11 @@ func run(dir string) error {
 		srv.OffloadNoReview = true
 		srv.OffloadJobs = cachedJobs(home, 5*time.Second)
 		srv.Jobs = func() any { return jobHistory(home) }
+		if me, err := user.Current(); err == nil {
+			accounts := &offload.Accounts{Home: home, User: me.Username,
+				Find: func(ctx context.Context) (offload.Claude, error) { return offload.FindClaude(ctx, home) }}
+			srv.ClaudeAccounts = func() any { return accounts.List(context.Background()) }
+		}
 	}
 	var updateWaiting, updateInstalled atomic.Value // why a newer installed Fleet hasn't started yet; its version
 	updateWaiting.Store("")

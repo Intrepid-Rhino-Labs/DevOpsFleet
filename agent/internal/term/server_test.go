@@ -264,3 +264,22 @@ func TestJobsAnswersOnlyWhenSet(t *testing.T) {
 		t.Fatal(rec.Body.String())
 	}
 }
+
+func TestClaudeAccountsAreAnsweredApartFromTheStatus(t *testing.T) {
+	s := NewServer()
+	get := func(what string) string {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest("GET", "/m/"+what, nil))
+		return strings.TrimSpace(rec.Body.String())
+	}
+	if got := get("claude-accounts"); got != "ok" {
+		t.Fatal(got)
+	}
+	s.ClaudeAccounts = func() any { return []map[string]string{{"email": "me@example.com"}} }
+	if got := get("claude-accounts"); got != `{"accounts":[{"email":"me@example.com"}]}` {
+		t.Fatal(got)
+	}
+	if got := get("status"); strings.Contains(got, "example.com") {
+		t.Fatal(got)
+	}
+}

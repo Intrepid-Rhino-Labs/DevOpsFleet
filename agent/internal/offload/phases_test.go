@@ -616,7 +616,7 @@ func TestWithoutAReviewTheLeadersStepsAreSentAndClaudeIsNeverStarted(t *testing.
 	if err := strict([]byte(calls.text), &sent); err != nil || sent.ClaudeSays != "" || len(sent.Steps) == 0 || len(sent.Steps) != len(want.Steps) {
 		t.Fatal(calls.text, err)
 	}
-	calls.text, task.Review = "", "0123456789abcdef"
+	calls.text, task.Review = "", "some-later-choice"
 	if err := r.Look(context.Background(), mac, task); err == nil || !strings.Contains(err.Error(), "update Fleet") || calls.text != "" {
 		t.Fatal(err, calls.text)
 	}

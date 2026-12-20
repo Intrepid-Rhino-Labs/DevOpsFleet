@@ -131,7 +131,12 @@ func (r *Runner) Look(ctx context.Context, machine string, t Task) error {
 		}
 		return r.sendPlan(ctx, machine, t, sentPlan{Steps: plan.Steps})
 	default:
-		return errors.New("Fleet doesn't know this choice of review: update Fleet on this Mac first")
+		if !accountName.MatchString(t.Review) {
+			return errors.New("Fleet doesn't know this choice of review: update Fleet on this Mac first")
+		}
+		if _, err := accountFolder(r.Home, t.Review); err != nil {
+			return err // before waiting for the follower
+		}
 	}
 	t, err := r.withFollowerPlan(ctx, t)
 	if err != nil {
@@ -309,6 +314,13 @@ func (r *Runner) claude(ctx context.Context, machine string, t Task, plan Plan, 
 	if err := checkTask(machine, t); err != nil {
 		return fail(err)
 	}
+	config := ""
+	if t.Review != "" {
+		var err error
+		if config, err = accountFolder(r.Home, t.Review); err != nil {
+			return fail(err)
+		}
+	}
 	found, err := r.findClaude(ctx, t)
 	if err != nil {
 		return fail(err)
@@ -368,7 +380,7 @@ func (r *Runner) claude(ctx context.Context, machine string, t Task, plan Plan, 
 	defer listener.Close()
 	go Serve(serveCtx, listener, h.Handle)
 
-	out, err := Launch{Claude: found.Path, Agent: agent, Socket: socket, Home: r.Home, Cwd: cwd, Phase: Looking,
+	out, err := Launch{Claude: found.Path, Agent: agent, Socket: socket, Home: r.Home, Cwd: cwd, Config: config, Phase: Looking,
 		Model: r.Model, Rules: rules + own, Prompt: prompt, Budget: Shares[Looking].Budget,
 		Limit: Shares[Looking].Limit, Wait: r.Wait, Leftover: r.Leftover}.Start(ctx, r.User, g, ready)
 	return g, out, err
@@ -488,10 +500,10 @@ func ownRules(home string) (string, error) {
 // being signed in on this Mac is the usual one on a Mac new to offload, so it says what to do.
 func stoppedEarly(out Outcome) error {
 	if out.Said == "" {
-		return fmt.Errorf("Claude stopped early (%s). You can start again without Claude's review", out.Why)
+		return fmt.Errorf("Claude stopped early (%s). You can start again with another Claude account, or without Claude's review", out.Why)
 	}
 	if l := strings.ToLower(out.Said); strings.Contains(l, "not logged in") || strings.Contains(l, "/login") {
-		return fmt.Errorf("Claude Code isn't signed in on this Mac (%s). Run claude there, sign in with /login, then start again, or start again without Claude's review", out.Said)
+		return fmt.Errorf("Claude Code isn't signed in on this Mac (%s). Run claude there, sign in with /login, then start again, or start again with another account or without Claude's review", out.Said)
 	}
-	return fmt.Errorf("Claude stopped early: %s. You can start again without Claude's review", strings.TrimRight(out.Said, "."))
+	return fmt.Errorf("Claude stopped early: %s. You can start again with another Claude account, or without Claude's review", strings.TrimRight(out.Said, "."))
 }

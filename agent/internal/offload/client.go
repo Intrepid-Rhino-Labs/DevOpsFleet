@@ -39,7 +39,8 @@ type Task struct {
 	} `json:"follower_host"` // what the follower's agent gave the relay
 	PairKey       string `json:"pair_key"`       // the leader's key, once an admin has approved its relay access
 	InstallClaude bool   `json:"install_claude"` // an admin allowed Fleet to download its pinned Claude Code
-	// Review is noReview when a person chose to set up without Claude's review of the plans.
+	// Review is noReview when a person chose to set up without Claude's review of the plans, or the id of the Account
+	// they chose for it.
 	Review string `json:"review"`
 	// Primary is the leader whose instruction files the follower keeps in ~/.claude after this run, "" for none.
 	// nil: this run doesn't change it. An update that has it does only that.

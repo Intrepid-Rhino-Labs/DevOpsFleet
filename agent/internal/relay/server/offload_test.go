@@ -776,3 +776,59 @@ func TestOnlyTheOwnersSeeWhatAFollowerNeeds(t *testing.T) {
 		}
 	}
 }
+
+func TestOnlyItsOwnerSeesAndChoosesALeadersClaudeAccounts(t *testing.T) {
+	w := newOffWorld(t, true)
+	const work = "0123456789abcdef"
+	var asked []string
+	reply := map[string]any{"accounts": []any{
+		map[string]any{"id": "", "email": "me@example.com", "plan": "max", "secret": "x"}, map[string]any{"id": work, "email": "work@example.com"},
+		map[string]any{"id": "../x", "email": "bad@example.com"}, map[string]any{"email": "bad@example.com"}, "junk", map[string]any{"id": work, "email": ""}}}
+	w.rl.s.AccountsOf = func(m *machines.Machine) map[string]any { asked = append(asked, m.ID); return reply }
+	w.rl.s.StatusOf = func(context.Context, *machines.Machine) map[string]any { return nil }
+	see := func(want string) {
+		t.Helper()
+		if res, raw := w.owner.do("GET", "/api/machines/lead/claude-accounts", nil); res.StatusCode != 200 || strings.TrimSpace(string(raw)) != want {
+			t.Fatalf("%d %s", res.StatusCode, raw)
+		}
+	}
+	see(`{"accounts":[{"id":"","email":"me@example.com","plan":"max"},{"id":"0123456789abcdef","email":"work@example.com","plan":""}],"available":true}`)
+	member := w.rl.invited(w.owner, "admin", "Ada")
+	if res, raw := member.do("GET", "/api/machines/lead/claude-accounts", nil); res.StatusCode != 403 || strings.Contains(string(raw), "example.com") {
+		t.Fatalf("an admin who doesn't own it: %d %s", res.StatusCode, raw)
+	}
+
+	link := map[string]any{"leader": "lead", "follower": "follow", "folders": []string{"projects"}, "docker": false, "review": "ffffffffffffffff"}
+	if e := w.admin("", link, 409)["error"]; !strings.Contains(fmt.Sprint(e), "doesn't have that Claude account") {
+		t.Fatal(e)
+	}
+	link["review"], asked = work, nil
+	r := w.admin("", link, 200)
+	if r["run"].(map[string]any)["review"] != work || strings.Join(asked, " ") != "lead" {
+		t.Fatal(r, asked)
+	}
+	w.pid, w.run = r["id"].(string), r["run"].(map[string]any)["id"].(string)
+	w.admin("cancel", nil, 200)
+	asked = nil
+	if r = w.admin("retry", map[string]any{"review": work}, 200); r["run"].(map[string]any)["review"] != work || strings.Join(asked, " ") != "lead" {
+		t.Fatal(r, asked)
+	}
+	w.admin("cancel", nil, 200)
+	reply = nil // it's offline, or its Fleet is too old to say
+	see(`{"accounts":[],"available":false}`)
+	w.admin("retry", map[string]any{"review": work}, 409)
+	// The follower's owner may start it again, and doesn't get to name or learn of the leader's accounts.
+	ann := w.rl.invited(w.owner, "contributor", "Ann")
+	if res, raw := w.owner.do("POST", "/api/machines/lead/owner", map[string]string{"to": ann.id()}); res.StatusCode != 200 {
+		t.Fatalf("%d %s", res.StatusCode, raw)
+	}
+	asked = nil
+	if e := w.admin("retry", map[string]any{"review": work}, 403)["error"]; !strings.Contains(fmt.Sprint(e), "only the leader's owner") || asked != nil {
+		t.Fatal(e, asked)
+	}
+	for _, e := range w.rl.s.Offload.readAudit() {
+		if b, _ := json.Marshal(e); strings.Contains(string(b), "example.com") {
+			t.Fatalf("an email is in the audit log: %s", b)
+		}
+	}
+}

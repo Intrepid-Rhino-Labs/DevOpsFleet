@@ -1869,12 +1869,13 @@ func TestASetupCanGoWithoutClaudesReview(t *testing.T) {
 	choose := func(review any, can bool) func(*Setup) any {
 		return func(s *Setup) any { s.ChooseReview(s.S.Pairs[pid], review, can); return nil }
 	}
-	for _, bad := range []any{nil, 1, "all"} {
+	for _, bad := range []any{nil, 1, "all", "../x", "0123456789abcdeF"} {
 		f.refused(400, choose(bad, true))
 	}
+	f.refused(409, choose("0123456789abcdef", false)) // an account its leader doesn't have
+	f.do(choose("0123456789abcdef", true))
+	eq(t, f.mustTask("lead", tBoot["lead"]).Review, "0123456789abcdef")
 	f.refused(409, choose(NoReview, false)) // an earlier Fleet would start Claude anyway
-	f.do(choose("", false))
-	eq(t, f.mustTask("lead", tBoot["lead"]).Review, "")
 	f.do(choose(NoReview, true))
 	eq(t, f.mustTask("lead", tBoot["lead"]).Review, NoReview)
 	f.cancel(pid)

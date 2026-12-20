@@ -4,6 +4,7 @@ import OffloadApproval from './OffloadApproval.vue';
 import OffloadPairs from './OffloadPairs.vue';
 import OffloadPlan from './OffloadPlan.vue';
 import OffloadSetup from './OffloadSetup.vue';
+import ReviewChoice from './ReviewChoice.vue';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI' + 'A'.repeat(43);
 const PLAN = JSON.stringify({
@@ -456,6 +457,53 @@ describe('OffloadSetup', () => {
     expect(asked.mock.calls[0][0]).toBe('/api/offload/pairs/0123456789abcdef/delete');
     expect(done.emitted('changed')).toHaveLength(1);
     vi.unstubAllGlobals();
+  });
+});
+
+describe('ReviewChoice', () => {
+  const WORK = '0123456789abcdef';
+  const answer = { lead: [{ id: '', email: 'me@example.com', plan: 'max' }, { id: WORK, email: 'work@example.com', plan: '' }] };
+  let calls;
+  beforeEach(() => {
+    calls = [];
+    vi.stubGlobal('fetch', vi.fn(async url => {
+      calls.push(url);
+      const id = url.split('/')[3];
+      return answer[id] ? { ok: true, json: async () => ({ accounts: answer[id], available: true }) } : { ok: false, status: 502, json: async () => ({}) };
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+  const options = w => w.findAll('option').map(o => o.text());
+
+  it("offers the leader's own accounts to its owner, and forgets the choice with another leader", async () => {
+    const w = mount(ReviewChoice, { props: { leader: 'lead', owned: true, canSkip: true, 'onUpdate:modelValue': v => w.setProps({ modelValue: v }) } });
+    expect(options(w)).toEqual(['Claude on the leader', 'Looking for other accounts…', 'No review']);
+    await flushPromises();
+    expect(options(w)).toEqual(['Claude as me@example.com (Max)', 'Claude as work@example.com', 'No review']);
+    await w.setValue(WORK);
+    expect(w.props('modelValue')).toBe(WORK);
+    await w.setProps({ leader: 'old' });
+    await flushPromises();
+    expect(w.props('modelValue')).toBe('');
+    expect(options(w)).toEqual(['Claude on the leader', 'No review']); // it didn't answer: the rest can still be chosen
+  });
+
+  it("doesn't ask about a Mac that isn't theirs", async () => {
+    const w = mount(ReviewChoice, { props: { leader: 'lead', canSkip: true } });
+    await flushPromises();
+    expect([calls, options(w)]).toEqual([[], ['Claude on the leader', 'No review']]);
+  });
+
+  it('starts a failed setup again with another account, which may still need Claude downloaded', async () => {
+    const w = mount(OffloadSetup, { props: { pair: pair('failed', {}), now: NOW, ownsLeader: true } });
+    await flushPromises();
+    await w.find('[data-test="retry-install"]').setValue(true);
+    await w.find('[data-test="retry-review"]').setValue(WORK);
+    const sent = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
+    vi.stubGlobal('fetch', sent);
+    await w.find('[data-test="retry"]').trigger('click');
+    await flushPromises();
+    expect(JSON.parse(sent.mock.calls[0][1].body)).toEqual({ install_claude: true, review: WORK });
   });
 });
 

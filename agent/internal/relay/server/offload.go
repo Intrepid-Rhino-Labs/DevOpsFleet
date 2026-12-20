@@ -94,6 +94,16 @@ func isInt(m json.RawMessage) bool {
 	return err == nil
 }
 
+// leaderOf is a pair's leader, or "" if there's no such pair.
+func (o *Offload) leaderOf(pair string) string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if st, err := o.load(); err == nil && st.Pairs[pair] != nil {
+		return st.Pairs[pair].Leader
+	}
+	return ""
+}
+
 // writeAudit adds to this month's file, which is never rewritten. Files whose newest entry is too old are
 // deleted.
 func (o *Offload) writeAudit(events []map[string]any, now time.Time) error {
@@ -592,6 +602,29 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			known = s.offloadMachines(r.Context(), ms)
 		}
 		o, all := s.owners(), s.allLimits()
+		// An account is asked for only of a leader the person owns, and before the pairs are locked too.
+		account, _ := review.(string)
+		byAccount, hasAccount := offloadrules.AccountID.MatchString(account), map[string]bool{}
+		if byAccount && (act == "create" || act == "retry") {
+			leader, _ := get("leader").(string)
+			if act == "retry" {
+				leader = s.Offload.leaderOf(id)
+			}
+			if m := machineIn(ms, leader); m != nil && o.Owns(by.ID, m) {
+				list, _ := s.claudeAccounts(r.Context(), m)
+				hasAccount[m.ID] = slices.ContainsFunc(list, func(a ClaudeAccount) bool { return a.ID == account })
+			}
+		}
+		chooseReview := func(st *offloadrules.Setup, p *offloadrules.Pair) {
+			can := known[p.Leader].Unreviewed
+			if byAccount {
+				if !o.Owns(by.ID, machineIn(ms, p.Leader)) {
+					refuse(403, "only the leader's owner can choose its Claude account")
+				}
+				can = hasAccount[p.Leader]
+			}
+			st.ChooseReview(p, review, can)
+		}
 		out, err := updateOffload(s, func(st *offloadrules.Setup) map[string]any {
 			var p *offloadrules.Pair
 			if act == "create" {
@@ -612,10 +645,10 @@ func (s *Server) offloadAdmin(action string) http.HandlerFunc {
 			switch act {
 			case "create":
 				p = st.Create(known, get("leader"), get("follower"), get("folders"), get("docker"), user, installClaude)
-				st.ChooseReview(p, review, known[p.Leader].Unreviewed)
+				chooseReview(st, p)
 			case "retry":
 				p = st.Retry(id, user, installClaude)
-				st.ChooseReview(p, review, known[p.Leader].Unreviewed)
+				chooseReview(st, p)
 			case "update":
 				p = st.Update(id, user, get("forwards"))
 			case "primary":
@@ -835,7 +868,7 @@ func (s *Server) machineJobs(w http.ResponseWriter, r *http.Request) {
 	if s.JobsOf != nil {
 		got = s.JobsOf(m)
 	} else if s.Gateway.Online(m.Ports().Web) {
-		got = s.agentGetMax(r.Context(), m, "jobs", jobsMaxBytes)
+		got = s.agentGetMax(r.Context(), m, "jobs", jobsMaxBytes, statusTimeout)
 	}
 	_, ok1 := got["running"].([]any)
 	_, ok2 := got["recent"].([]any)
@@ -845,6 +878,52 @@ func (s *Server) machineJobs(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.Reply(w, 200, map[string]any{"running": offloadJobs(got, "running", offloadJobsMax),
 		"recent": offloadJobs(got, "recent", recentJobsMax), "available": true})
+}
+
+// ClaudeAccount is one a Mac's agent found signed in there.
+type ClaudeAccount struct {
+	ID    string `json:"id"` // "" is the one its plain claude uses
+	Email string `json:"email"`
+	Plan  string `json:"plan"`
+}
+
+const (
+	accountsMax  = 8
+	accountsWait = 8 * time.Second // its agent starts Claude Code once for each
+)
+
+// claudeAccounts asks a Mac's agent which Claude accounts are signed in there. known is false when it doesn't say: it's
+// offline, or its Fleet is from before this. Only for the Mac's owner, and never logged.
+func (s *Server) claudeAccounts(ctx context.Context, m *machines.Machine) (list []ClaudeAccount, known bool) {
+	var got map[string]any
+	if s.AccountsOf != nil {
+		got = s.AccountsOf(m)
+	} else if s.Gateway.Online(m.Ports().Web) {
+		got = s.agentGetMax(ctx, m, "claude-accounts", 16<<10, accountsWait)
+	}
+	all, ok := got["accounts"].([]any)
+	list = []ClaudeAccount{}
+	for _, v := range all {
+		a, _ := v.(map[string]any)
+		id, isID := a["id"].(string)
+		email, _ := a["email"].(string)
+		plan, _ := a["plan"].(string)
+		if !isID || id != "" && !offloadrules.AccountID.MatchString(id) || email == "" || len(email) > 200 || len(plan) > 40 || len(list) == accountsMax {
+			continue
+		}
+		list = append(list, ClaudeAccount{id, email, plan})
+	}
+	return list, ok
+}
+
+// machineAccounts tells a Mac's owner the Claude accounts signed in on it, for choosing one to review a setup.
+func (s *Server) machineAccounts(w http.ResponseWriter, r *http.Request) {
+	m, _ := s.ownMachine(w, r)
+	if m == nil {
+		return
+	}
+	list, known := s.claudeAccounts(r.Context(), m)
+	httpx.Reply(w, 200, map[string]any{"accounts": list, "available": known})
 }
 
 // offloadBody is a request's JSON object, its numbers read as offloadrules.Decode reads them.
