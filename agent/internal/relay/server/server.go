@@ -18,6 +18,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/adminaccess"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/auth"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/httpx"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/machines"
@@ -49,6 +50,8 @@ type Server struct {
 	Vaults      *Vaults
 	Slots       *Slots
 	Offload     *Offload
+	// AdminAccess is who may reach the host's own SSH; nil when the host has no /etc/fleet-relay/firewall.json.
+	AdminAccess *adminaccess.Store
 	// JobsOf, when set, stands in for reading a Mac's /jobs through its tunnel (tests).
 	JobsOf func(m *machines.Machine) map[string]any
 	// StatusOf, when set, stands in for reading a Mac's /status through its tunnel (tests).
@@ -116,6 +119,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/compute/hosts", s.computeHosts)
 	mux.HandleFunc("GET /api/compute/key", s.getComputeKey)
 	mux.HandleFunc("POST /api/compute/key", s.setComputeKey)
+	mux.HandleFunc("GET /api/admin-access", s.adminAccessList)
+	mux.HandleFunc("POST /api/admin-access/begin", s.adminAccessBegin)
+	mux.HandleFunc("POST /api/admin-access/finish", s.adminAccessFinish)
+	mux.HandleFunc("DELETE /api/admin-access/{ip}", s.adminAccessRemove)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { httpx.Error(w, httpx.Fail(404, "not found")) })
 	mux.HandleFunc("/", s.rest)
 	return s.headers(s.gate(mux))

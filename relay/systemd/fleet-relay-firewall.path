@@ -1,0 +1,9 @@
+[Unit]
+Description=Fleet relay: apply admin SSH addresses when the web app changes them
+
+[Path]
+PathChanged=/var/lib/fleet-relay/admin-access.json
+Unit=fleet-relay-firewall.service
+
+[Install]
+WantedBy=multi-user.target

@@ -4,6 +4,7 @@ import {
   addKey, addPasskey, authState, cancelInvite, invite, listInvites, listKeys, listPeople, removeEmail, removeKey, removePassword,
   removePerson, setEmail, setInviteRole, setPassword, setRole, signOut, unlink,
 } from './auth.js';
+import AdminAccess from './AdminAccess.vue';
 import ConfirmButton from './ConfirmButton.vue';
 import VersionFooter from './VersionFooter.vue';
 import { navigate } from './nav.js';
@@ -242,6 +243,8 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
           </div>
         </form>
       </section>
+
+      <AdminAccess v-if="isAdmin(me)" />
 
       <section v-if="isAdmin(me)" class="rounded-xl border border-(--color-border) bg-(--color-panel) p-5" data-test="people">
         <h2 class="m-0 mb-1 text-base font-semibold">People in this fleet</h2>

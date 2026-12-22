@@ -61,6 +61,7 @@ type ceremony struct {
 	data     webauthn.SessionData
 	link     bool   // github, google: link to the signed-in person rather than sign in
 	verifier string // google: the PKCE verifier
+	detail   string // confirm: what the person is confirming, as begin was asked
 	expires  time.Time
 }
 

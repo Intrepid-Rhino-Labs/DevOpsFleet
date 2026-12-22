@@ -25,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/adminaccess"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/auth"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/machines"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/server"
@@ -74,7 +75,7 @@ func main() {
 	log.SetFlags(0)
 	data := flag.String("data", "/var/lib/fleet-relay", "the relay's state folder")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: fleet-relay [-data DIR] serve | check | setup-code | import-tunnelkit | version")
+		fmt.Fprintln(os.Stderr, "usage: fleet-relay [-data DIR] serve | check | setup-code | import-tunnelkit | firewall apply|show | version")
 	}
 	flag.Parse()
 	dir := store.Dir(*data)
@@ -100,6 +101,10 @@ func main() {
 			log.Fatalf("fleet-relay: import: %v", err)
 		}
 		fmt.Printf("fleet-relay: imported the TunnelKit relay into %s\n", dir)
+	case "firewall":
+		if err := firewall(dir, adminaccess.HostConfig, flag.Arg(1)); err != nil {
+			log.Fatalf("fleet-relay: firewall: %v", err)
+		}
 	case "version":
 		fmt.Println(version)
 	default:
@@ -221,6 +226,19 @@ func serve(dir store.Dir) error {
 		AdminKeys: &server.AdminKeys{Dir: dir}, Updates: &server.Updates{Dir: dir}, Vaults: &server.Vaults{Dir: dir}, Slots: &server.Slots{Dir: dir}, Offload: &server.Offload{Dir: dir}, Static: static, Plain: !public,
 		BehindProxy: set.BehindTLS && !set.HTTPS}
 	s.Registry = &machines.Registry{Dir: dir, AgentsKeySet: func() bool { return compute(dir) != "" }}
+	// Who may reach this host's own SSH, when root has handed the relay that list.
+	if host, found, err := adminaccess.LoadHost(adminaccess.HostConfig); err != nil {
+		log.Printf("fleet-relay: admin access off: %v", err)
+	} else if found {
+		s.AdminAccess = &adminaccess.Store{Dir: dir, Host: host}
+		go func() {
+			for range time.Tick(10 * time.Minute) {
+				if err := s.AdminAccess.Prune(); err != nil {
+					log.Printf("fleet-relay: admin access: %v", err)
+				}
+			}
+		}()
+	}
 	s.Gateway = &sshgw.Gateway{HostKey: key, Authorize: s.Authorize, Allowed: s.StreamAllowed, Logf: log.Printf}
 	if err := s.AssignOwners(); err != nil {
 		log.Printf("fleet-relay: giving Macs their owners: %v", err)

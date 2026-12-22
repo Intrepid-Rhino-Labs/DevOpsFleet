@@ -3,6 +3,7 @@
 #
 #   install.sh --host fleet.example.com [--ssh-port N] [--email you@example.com] [--listen ADDR]
 #   install.sh --from-tunnelkit
+#   add to either: --admin-ssh-port N --admin-allow IP [--admin-allow IP ...]
 #
 #   --host       the relay's DNS name, already pointing at this host (Let's Encrypt checks it)
 #   --ssh-port   where Macs tunnel to: 22 when nothing else listens there, else 2022
@@ -14,6 +15,12 @@
 #                allowlist come over, so no Mac joins again. Move the host's own sshd off port 22 first,
 #                and check you can log in there. The old units are stopped and disabled, never removed,
 #                and their files are only read: if the relay doesn't start, they are started again.
+#   --admin-ssh-port  this host's own SSH (where you log in to run this), to be reached only from allowed
+#                addresses: those given here, always, and those admins allow in the web app, with a passkey,
+#                for a time or always. The relay never touches the firewall: a root unit
+#                (fleet-relay-firewall) applies the lists to its own nftables table. Needs nft.
+#   --admin-allow  an address always allowed to reach it, such as where you run this from. At least one,
+#                so no one is shut out. Given again later, these replace the earlier ones.
 #
 # GitHub sign-in, optional: FLEET_GITHUB_CLIENT_ID and FLEET_GITHUB_CLIENT_SECRET in the environment (an
 # OAuth app whose callback is https://HOST/auth/github/callback). The secret never goes on a command line.
@@ -27,7 +34,7 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 data=/var/lib/fleet-relay
-host="" ssh_port="" email="" listen="" from_tunnelkit=""
+host="" ssh_port="" email="" listen="" from_tunnelkit="" admin_port="" admin_allow=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --host) host="$2"; shift 2 ;;
@@ -35,6 +42,8 @@ while [ $# -gt 0 ]; do
     --email) email="$2"; shift 2 ;;
     --listen) listen="$2"; shift 2 ;;
     --from-tunnelkit) from_tunnelkit=1; shift ;;
+    --admin-ssh-port) admin_port="$2"; shift 2 ;;
+    --admin-allow) admin_allow="$admin_allow $2"; shift 2 ;;
     *) echo "install.sh: unknown option $1" >&2; exit 2 ;;
   esac
 done
@@ -137,7 +146,33 @@ elif [ -n "$host$ssh_port$email$listen" ]; then
   echo "install.sh: keeping the settings in $data/relay.json; edit it to change them" >&2
 fi
 
+# Who may reach this host's own SSH (see --admin-ssh-port). Before the relay starts, so it reads the port.
+fw=/etc/fleet-relay/firewall.json
+if [ -n "$admin_port$admin_allow" ]; then
+  case "$admin_port" in '' | *[!0-9]*) echo "install.sh: --admin-allow needs --admin-ssh-port N" >&2; exit 2 ;; esac
+  [ -n "$admin_allow" ] || { echo "install.sh: --admin-ssh-port needs at least one --admin-allow, so no one is shut out" >&2; exit 2; }
+  command -v nft >/dev/null || { echo "install.sh: --admin-ssh-port needs nft (apt install nftables)" >&2; exit 1; }
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)" entries="" sep=""
+  for ip in $admin_allow; do
+    case "$ip" in *[!0-9a-fA-F.:]* | '') echo "install.sh: --admin-allow $ip: an IP address, without a /range" >&2; exit 2 ;; esac
+    entries="$entries$sep{\"ip\": \"$ip\", \"label\": \"set at install\", \"by\": \"install\", \"at\": \"$now\"}"
+    sep=", "
+  done
+  install -d -m 0755 /etc/fleet-relay
+  printf '{"port": %s, "entries": [%s]}\n' "$admin_port" "$entries" > "$fw.new"
+  chmod 0644 "$fw.new"
+  mv "$fw.new" "$fw"
+fi
+if [ -s "$fw" ]; then
+  # The same check the unit runs, here first: a bad address or an empty list stops the install.
+  /usr/local/bin/fleet-relay -data "$data" firewall show >/dev/null \
+    || { echo "install.sh: $fw: see above; nothing applied" >&2; exit 1; }
+fi
 install -m 0644 "$here/systemd/fleet-relay.service" /etc/systemd/system/fleet-relay.service
+if [ -s "$fw" ]; then
+  install -m 0644 "$here/systemd/fleet-relay-firewall.service" /etc/systemd/system/fleet-relay-firewall.service
+  install -m 0644 "$here/systemd/fleet-relay-firewall.path" /etc/systemd/system/fleet-relay-firewall.path
+fi
 systemctl daemon-reload
 systemctl enable fleet-relay.service >/dev/null
 systemctl restart fleet-relay.service
@@ -152,6 +187,12 @@ while [ "$i" -lt 10 ]; do
   pid="$now" i=$((i + 1))
 done
 
+if [ -s "$fw" ]; then
+  systemctl enable fleet-relay-firewall.service fleet-relay-firewall.path >/dev/null
+  systemctl restart fleet-relay-firewall.path
+  systemctl start fleet-relay-firewall.service || { echo "install.sh: fleet-relay-firewall didn't apply; see journalctl -u fleet-relay-firewall" >&2; exit 1; }
+  echo "This host's SSH (port $(sed -n 's/.*"port": *\([0-9]*\).*/\1/p' "$fw")) is open only to allowed addresses: nft list table inet fleet_admin"
+fi
 h="$(sed -n 's/^ *"host": *"\(.*\)",*$/\1/p' "$data/relay.json")"
 p="$(sed -n 's/^ *"ssh_addr": *":\([0-9]*\)",*$/\1/p' "$data/relay.json")"
 echo "The Fleet relay is running: https://$h/ (Macs tunnel to SSH port $p; open it and 80, 443 in the firewall)."

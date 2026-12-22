@@ -1,0 +1,13 @@
+[Unit]
+Description=Fleet relay: who may reach this host's own SSH
+Documentation=https://github.com/Intrepid-Rhino-Labs/DevOpsFleet
+# Root's: reads /etc/fleet-relay/firewall.json and the list admins keep in the web app, checks every entry,
+# and replaces its own nftables table (inet fleet_admin). It touches no other rule.
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/fleet-relay -data /var/lib/fleet-relay firewall apply
+
+[Install]
+WantedBy=multi-user.target
