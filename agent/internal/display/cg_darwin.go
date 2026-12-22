@@ -24,6 +24,12 @@ static int fleet_apply(CGDirectDisplayID d, CGDisplayModeRef m) {
 	if (CGConfigureDisplayWithDisplayMode(cfg, d, m, NULL) != kCGErrorSuccess) { CGCancelDisplayConfiguration(cfg); return -2; }
 	return CGCompleteDisplayConfiguration(cfg, kCGConfigureForAppOnly) == kCGErrorSuccess ? 0 : -3;
 }
+
+static uint32_t fleet_active(CGDirectDisplayID *ids, uint32_t max) {
+	uint32_t n = 0;
+	if (CGGetActiveDisplayList(max, ids, &n) != kCGErrorSuccess) return 0;
+	return n;
+}
 */
 import "C"
 
@@ -80,4 +86,24 @@ func (g *coreGraphics) Apply(m Mode) error {
 		return errors.New("display configuration failed")
 	}
 	return nil
+}
+
+func (g *coreGraphics) Displays() ([]Screen, error) {
+	var ids [16]C.CGDirectDisplayID
+	n := int(C.fleet_active(&ids[0], C.uint32_t(len(ids))))
+	if n == 0 {
+		return nil, errors.New("no active displays")
+	}
+	main := C.CGMainDisplayID()
+	out := make([]Screen, 0, n)
+	for _, id := range ids[:n] {
+		b := C.CGDisplayBounds(id)
+		s := Screen{ID: uint32(id), X: int(b.origin.x), Y: int(b.origin.y), Width: int(b.size.width), Height: int(b.size.height), Main: id == main}
+		if m := C.CGDisplayCopyDisplayMode(id); m != 0 {
+			s.PixelWidth, s.PixelHeight = int(C.CGDisplayModeGetPixelWidth(m)), int(C.CGDisplayModeGetPixelHeight(m))
+			C.CGDisplayModeRelease(m)
+		}
+		out = append(out, s)
+	}
+	return out, nil
 }
