@@ -3,7 +3,8 @@ import { ago } from './format.js';
 import { killSession } from './api.js';
 import ConfirmButton from './ConfirmButton.vue';
 
-const props = defineProps({ machine: String, sessions: Array, cols: Number });
+// stacked: as a list inside a phone's machine card, instead of table rows.
+const props = defineProps({ machine: String, sessions: Array, cols: Number, stacked: Boolean });
 const emit = defineEmits(['changed']);
 
 async function terminate(id) {
@@ -13,6 +14,17 @@ async function terminate(id) {
 </script>
 
 <template>
+  <ul v-if="stacked" class="m-0 list-none divide-y divide-(--color-border) rounded-lg border border-(--color-border) bg-(--color-bg-term) p-0">
+    <li v-if="!sessions.length" class="px-3 py-2.5 text-sm text-(--color-muted)">No open sessions.</li>
+    <li v-for="s in sessions" :key="s.id" class="flex items-center gap-2 py-1 pr-2 pl-3" data-test="session-row">
+      <a class="min-w-0 flex-1 py-2 no-underline" :href="`/${machine}/#s=${encodeURIComponent(s.id)}`">
+        <span class="block truncate font-mono text-sm"><span class="mr-2 text-(--color-accent)">❯</span>{{ s.title || 'shell' }}</span>
+        <span class="block text-xs text-(--color-muted)">started {{ ago(s.started) }}<template v-if="s.viewers"> · {{ s.viewers }} viewing</template></span>
+      </a>
+      <ConfirmButton label="End" confirm="End it?" :action="() => terminate(s.id)" />
+    </li>
+  </ul>
+  <template v-else>
   <tr v-if="!sessions.length" class="border-b border-(--color-border) bg-(--color-bg-term)">
     <td :colspan="cols" class="py-2.5 pl-12 text-sm text-(--color-muted)">No open sessions.</td>
   </tr>
@@ -31,4 +43,5 @@ async function terminate(id) {
       </div>
     </td>
   </tr>
+</template>
 </template>

@@ -69,6 +69,8 @@ const toName = computed(() => people.value.find(p => p.id === to.value)?.name ||
     </p>
     <template v-if="rows">
       <form @submit.prevent="save">
+        <!-- Scrolls sideways by itself on a phone, instead of widening the page. -->
+        <div class="max-w-full overflow-x-auto" tabindex="0" role="region" :aria-labelledby="`access-${machine.id}`">
         <table class="border-collapse text-left text-xs" :aria-labelledby="`access-${machine.id}`">
           <thead>
             <tr class="text-(--color-faint)">
@@ -91,6 +93,7 @@ const toName = computed(() => people.value.find(p => p.id === to.value)?.name ||
             </tr>
           </tbody>
         </table>
+        </div>
         <p v-if="!people.length" class="m-0 mt-1 text-xs text-(--color-faint)">Nobody else is in this fleet yet.</p>
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <button type="submit" class="btn btn-primary" :disabled="busy || !changed" data-test="save-access">Save</button>
