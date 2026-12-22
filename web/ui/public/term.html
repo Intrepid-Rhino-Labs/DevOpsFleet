@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <title>fleet</title>
   <link rel="stylesheet" href="/static/vendor/xterm.css">
@@ -10,6 +10,7 @@
   <script src="/static/vendor/xterm.js" defer></script>
   <script src="/static/vendor/addon-fit.js" defer></script>
   <script src="/static/vendor/addon-web-links.js" defer></script>
+  <script type="module" src="/static/term-mobile.js"></script>
   <script src="/static/term.js" defer></script>
   <script type="module" src="/static/term-version.js"></script>
   <script type="module" src="/static/term-clipboard.js"></script>
@@ -19,12 +20,14 @@
     <a class="back" href="/" title="Back to the menu. Sessions keep running.">← Menu</a>
     <span class="machine" id="machine"></span>
     <span class="title" id="title"></span>
-    <span class="hint"><span><kbd>⌘</kbd><kbd>D</kbd> split right</span><span><kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> split down</span></span>
-    <span class="bar-actions" role="group" aria-label="Split">
+    <span class="hint"><span><kbd>⌘</kbd><kbd>D</kbd> split right</span><span><kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> split down</span><span><kbd>⌃</kbd><kbd>⇧</kbd><kbd>T</kbd> new tab</span></span>
+    <span class="bar-actions" role="group" aria-label="Tabs and splits">
+      <button type="button" class="bar-btn" id="new-tab" title="New tab (⌃⇧T)" aria-label="New tab">+ Tab</button>
       <button type="button" class="bar-btn" id="split-right" title="Split right (⌘D)" aria-label="Split right">⇥ Split</button>
       <button type="button" class="bar-btn" id="split-down" title="Split down (⇧⌘D)" aria-label="Split down">⤓ Split</button>
     </span>
   </header>
+  <nav id="tabs" class="tabs" aria-label="Open tabs" hidden></nav>
   <main id="workspace"></main>
 </body>
 </html>
