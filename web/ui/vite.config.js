@@ -32,6 +32,7 @@ export default defineConfig({
         join: resolve(import.meta.dirname, 'join.html'),
         'term-version': resolve(import.meta.dirname, 'src/term-version.js'),
         'term-clipboard': resolve(import.meta.dirname, 'src/term-clipboard.js'),
+        'term-mobile': resolve(import.meta.dirname, 'src/term-mobile.js'),
       },
       output: {
         // term.html is a static page, so its modules need fixed names.

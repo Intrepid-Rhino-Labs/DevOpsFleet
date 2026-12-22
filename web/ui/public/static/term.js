@@ -2,7 +2,8 @@
 
 const machine = location.pathname.split('/')[1];
 const wsBase = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/${machine}/ws`;
-const ID_RE = /^[a-z0-9]{1,16}$/;
+const T = window.fleetTerm; // src/term-mobile.js: layout helpers and the phone's key bar
+const { ID_RE, leaves, replaceNode, removeFromTree, tabOf } = T;
 const enc = new TextEncoder();
 
 const workspace = document.getElementById('workspace');
@@ -19,8 +20,42 @@ function showMachineName(label) {
 }
 
 const panes = new Map();
-let tree = null; // {pane: id} | {split: 'row'|'col', ratio, a, b}
+const tabs = []; // one tree each: {pane: id} | {split: 'row'|'col', ratio, a, b}
+let active = 0; // the open tab
 let focusedId = null;
+const tabsEl = document.getElementById('tabs');
+
+// A phone shows one pane at a time, and lists every pane as a tab. It never splits.
+const phoneQuery = matchMedia('(pointer: coarse) and (max-width: 820px)');
+let phone = phoneQuery.matches;
+document.body.classList.toggle('phone', phone);
+phoneQuery.addEventListener('change', e => {
+  phone = e.matches;
+  document.body.classList.toggle('phone', phone);
+  render();
+  if (focusedId) focusPane(focusedId, false);
+});
+
+// The keys an iPhone keyboard lacks, shown above it while a terminal has focus.
+const ctrl = new T.StickyCtrl(state => keyBar.showCtrl(state));
+const keyBar = T.createKeyBar(document, {
+  ctrl,
+  send: name => {
+    const p = panes.get(focusedId);
+    if (p) p.sendRaw(enc.encode(T.keyData(name, p.term.modes.applicationCursorKeysMode)));
+  },
+  paste: async () => {
+    const p = panes.get(focusedId);
+    if (!p) return;
+    try {
+      p.term.paste(await navigator.clipboard.readText());
+    } catch {
+      p.showNote('Paste needs clipboard access: allow it, or long-press in the terminal');
+    }
+  },
+});
+document.body.append(keyBar.bar);
+T.followKeyboard(document.documentElement);
 
 const THEME = {
   background: '#0d1117', foreground: '#dbe2ec', cursor: '#5eead4', cursorAccent: '#0d1117',
@@ -82,10 +117,13 @@ class Pane {
       });
       return true;
     });
-    this.term.onData(d => this.sendRaw(enc.encode(d)));
+    this.term.onData(d => this.sendRaw(enc.encode(ctrl.apply(d))));
     this.term.onBinary(d => this.sendRaw(Uint8Array.from(d, c => c.charCodeAt(0) & 255)));
     this.term.onResize(({ cols, rows }) => this.sendRaw(JSON.stringify({ type: 'resize', cols, rows })));
-    this.term.textarea.addEventListener('focus', () => focusPane(this.id, false));
+    // No capital letters or corrections from iOS in commands.
+    for (const [k, v] of [['autocapitalize', 'off'], ['autocorrect', 'off'], ['spellcheck', 'false']]) this.term.textarea.setAttribute(k, v);
+    this.term.textarea.addEventListener('focus', () => { focusPane(this.id, false); showKeys(); });
+    this.term.textarea.addEventListener('blur', () => setTimeout(showKeys));
 
     new ResizeObserver(() => this.refit()).observe(this.body);
     this.renderTitle();
@@ -106,6 +144,12 @@ class Pane {
     this.titleEl.after(btn);
     this.copyBtn = btn;
     setTimeout(() => { if (this.copyBtn === btn) btn.remove(); }, 30000);
+  }
+
+  // A short message over the pane, such as a paste that wasn't allowed.
+  showNote(text) {
+    this.showStatus(text);
+    setTimeout(() => { if (this.status.textContent === text) this.showStatus(''); }, 3000);
   }
 
   refit() {
@@ -161,7 +205,11 @@ class Pane {
     this.liveTitle = raw;
     const clean = cleanTitle(raw);
     this.renderTitle();
-    if (clean !== this.title) { this.title = clean; save(); }
+    if (clean !== this.title) {
+      this.title = clean;
+      if (!tabsEl.hidden) renderTabs();
+      save();
+    }
   }
 
   renderTitle() {
@@ -178,54 +226,39 @@ class Pane {
   }
 }
 
-function isAppShortcut(e) {
-  if (e.type !== 'keydown' || !e.metaKey) return false;
+// The page's own shortcuts. Browsers keep ⌘T and ⌘W for themselves, so a new tab is ⌃⇧T and tabs are ⌘1 to ⌘9.
+function shortcut(e) {
+  if (e.type !== 'keydown') return null;
+  if (e.ctrlKey && e.shiftKey && !e.metaKey && e.code === 'KeyT') return { tab: 'new' };
+  if (!e.metaKey || e.ctrlKey) return null;
   const k = e.key.toLowerCase();
-  return k === 'd' || k === '[' || k === ']';
+  if (k === 'd') return { split: e.shiftKey ? 'col' : 'row' };
+  if (k === '[' || k === ']') return { cycle: k === ']' ? 1 : -1 };
+  if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey && !e.altKey) return { tab: Number(e.code.slice(5)) - 1 };
+  return null;
 }
+const isAppShortcut = e => shortcut(e) !== null;
 
 window.addEventListener('keydown', e => {
-  if (!isAppShortcut(e)) return;
+  const s = shortcut(e);
+  if (!s) return;
   e.preventDefault();
   e.stopPropagation();
-  const k = e.key.toLowerCase();
-  if (k === 'd') splitFocused(e.shiftKey ? 'col' : 'row');
-  else cycleFocus(k === ']' ? 1 : -1);
+  if (s.split) splitFocused(s.split);
+  else if (s.cycle) cycleFocus(s.cycle);
+  else if (s.tab === 'new') newTab();
+  else if (s.tab < tabs.length) openTab(s.tab);
 }, true);
 
-// The same splits for touch screens, which have no ⌘.
+// The same for touch screens, which have no ⌘.
 document.getElementById('split-right').addEventListener('click', () => splitFocused('row'));
 document.getElementById('split-down').addEventListener('click', () => splitFocused('col'));
+document.getElementById('new-tab').addEventListener('click', () => newTab());
 
-// ---------- layout tree ----------
-
-function leaves(node, out = []) {
-  if (!node) return out;
-  if (node.pane) out.push(node.pane);
-  else { leaves(node.a, out); leaves(node.b, out); }
-  return out;
-}
-
-function replaceNode(node, id, fn) {
-  if (!node) return node;
-  if (node.pane) return node.pane === id ? fn(node) : node;
-  return { ...node, a: replaceNode(node.a, id, fn), b: replaceNode(node.b, id, fn) };
-}
-
-function removeFromTree(node, id) {
-  if (!node || (node.pane && node.pane === id)) return null;
-  if (node.pane) return node;
-  const a = removeFromTree(node.a, id), b = removeFromTree(node.b, id);
-  if (!a) return b;
-  if (!b) return a;
-  return { ...node, a, b };
-}
-
-function validTree(node, depth = 0) {
-  if (!node || typeof node !== 'object' || depth > 16) return false;
-  if ('pane' in node) return typeof node.pane === 'string' && ID_RE.test(node.pane);
-  return (node.split === 'row' || node.split === 'col') && typeof node.ratio === 'number'
-    && validTree(node.a, depth + 1) && validTree(node.b, depth + 1);
+// The key bar shows on a phone while one of its terminals has focus.
+function showKeys() {
+  const ta = document.activeElement;
+  keyBar.bar.hidden = !(phone && ta && [...panes.values()].some(p => p.term.textarea === ta));
 }
 
 // ---------- rendering ----------
@@ -263,6 +296,8 @@ function build(node) {
 }
 
 function render() {
+  const tree = tabs[active];
+  renderTabs();
   if (!tree) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
@@ -277,10 +312,60 @@ function render() {
     updateHeader();
     return;
   }
-  const root = build(tree);
+  const shown = phone ? panes.get(focusedId) || panes.get(leaves(tree)[0]) : null;
+  const root = shown ? shown.el : build(tree);
   root.style.flex = '1 1 0';
   workspace.replaceChildren(root);
   requestAnimationFrame(() => panes.forEach(p => p.refit()));
+}
+
+// The tab strip: on a Mac, the tabs, once there are two; on a phone, every pane.
+function renderTabs() {
+  const items = phone
+    ? tabs.flatMap(tree => leaves(tree)).map(id => ({ label: paneLabel(id), selected: id === focusedId, open: () => focusPane(id) }))
+    : tabs.map((tree, i) => ({ label: tabLabel(tree), selected: i === active, open: () => openTab(i) }));
+  const list = document.createElement('div');
+  list.className = 'tab-list';
+  list.setAttribute('role', 'tablist');
+  list.setAttribute('aria-label', phone ? 'Sessions' : 'Tabs');
+  items.forEach((t, i) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'tab';
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', String(t.selected));
+    b.tabIndex = t.selected ? 0 : -1;
+    b.textContent = t.label;
+    b.title = phone ? t.label : `${t.label} (⌘${i + 1})`;
+    b.addEventListener('click', t.open);
+    list.append(b);
+  });
+  list.addEventListener('keydown', e => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const bs = [...list.children];
+    const next = bs[(bs.indexOf(document.activeElement) + step + bs.length) % bs.length];
+    next?.focus();
+    next?.click();
+  });
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'tab-close';
+  close.textContent = '×';
+  close.title = phone ? 'End this session' : 'Close this tab and end its sessions';
+  close.setAttribute('aria-label', close.title);
+  close.addEventListener('click', () => (phone ? killPane(focusedId) : closeTab(active)));
+  tabsEl.replaceChildren(list, ...(items.length ? [close] : []));
+  tabsEl.hidden = !phone && tabs.length < 2;
+  list.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+
+const paneLabel = id => cleanTitle(panes.get(id)?.liveTitle || panes.get(id)?.title || '') || 'shell';
+function tabLabel(tree) {
+  const ids = leaves(tree);
+  const id = ids.includes(focusedId) ? focusedId : ids[0];
+  return paneLabel(id) + (ids.length > 1 ? ` +${ids.length - 1}` : '');
 }
 
 function updateHeader() {
@@ -292,17 +377,31 @@ function updateHeader() {
 
 function focusPane(id, moveFocus = true) {
   if (!panes.has(id)) return;
-  if (focusedId !== id) {
+  const tab = tabOf(tabs, id);
+  const moved = tab !== active;
+  if (focusedId !== id || moved) {
     focusedId = id;
+    active = tab;
+    lastFocus[tab] = id;
     panes.forEach(p => p.el.classList.toggle('focused', p.id === id));
+    if (moved || phone) render();
+    else renderTabs();
     updateHeader();
     save();
   }
   if (moveFocus) panes.get(id).term.focus();
 }
 
+// Opens a tab, at the pane last used in it.
+function openTab(i) {
+  const ids = leaves(tabs[i]);
+  if (!ids.length) return;
+  focusPane(ids.includes(lastFocus[i]) ? lastFocus[i] : ids[0]);
+}
+const lastFocus = [];
+
 function cycleFocus(step) {
-  const ids = leaves(tree);
+  const ids = leaves(tabs[active]);
   if (ids.length < 2) return;
   const i = ids.indexOf(focusedId);
   focusPane(ids[(i + step + ids.length) % ids.length]);
@@ -310,24 +409,26 @@ function cycleFocus(step) {
 
 // ---------- actions ----------
 
-// Without an id, starts a new session; with one, opens that existing session.
-function addFirstPane(id) {
+// A new tab. Without an id, it starts a new session; with one, it opens that existing session.
+function newTab(id) {
   const create = !id;
   id = id || newId();
   panes.set(id, new Pane(id, '', create));
-  tree = { pane: id };
-  render();
+  tabs.push({ pane: id });
   focusPane(id);
+  render();
   save();
 }
+const addFirstPane = newTab;
 
+// Splits the focused pane. A phone opens a new tab instead.
 function splitFocused(dir, id) {
-  if (!tree) return addFirstPane(id);
-  const target = focusedId || leaves(tree)[0];
+  if (!tabs.length || phone) return newTab(id);
+  const target = focusedId || leaves(tabs[active])[0];
   const create = !id;
   id = id || newId();
   panes.set(id, new Pane(id, '', create));
-  tree = replaceNode(tree, target, node => ({ split: dir, ratio: 0.5, a: node, b: { pane: id } }));
+  tabs[active] = replaceNode(tabs[active], target, node => ({ split: dir, ratio: 0.5, a: node, b: { pane: id } }));
   render();
   focusPane(id);
   save();
@@ -335,19 +436,38 @@ function splitFocused(dir, id) {
 
 function removePane(id) {
   const p = panes.get(id);
-  if (!p) return;
-  const order = leaves(tree);
+  const t = tabOf(tabs, id);
+  if (!p || t < 0) return;
+  const order = tabs.flatMap(tree => leaves(tree));
   p.dispose();
   panes.delete(id);
-  tree = removeFromTree(tree, id);
-  render();
+  tabs[t] = removeFromTree(tabs[t], id);
+  if (!tabs[t]) {
+    tabs.splice(t, 1);
+    lastFocus.splice(t, 1);
+    if (active > t || active >= tabs.length) active = Math.max(0, active - 1);
+  }
   if (focusedId === id) {
     focusedId = null;
-    const rest = leaves(tree);
-    if (rest.length) focusPane(rest[Math.max(0, order.indexOf(id) - 1)] ?? rest[0]);
-    else updateHeader();
+    const near = leaves(tabs[active]);
+    const prev = order.slice(0, order.indexOf(id)).reverse().find(x => near.includes(x));
+    if (near.length) focusPane(prev ?? near[0]);
   }
+  render();
+  updateHeader();
   save();
+}
+
+// Closes a tab, ending each of its sessions, after asking.
+function closeTab(i) {
+  const ids = leaves(tabs[i]);
+  if (!ids.length) return;
+  const what = ids.length === 1 ? `"${paneLabel(ids[0])}"` : `this tab's ${ids.length} sessions`;
+  if (!confirm(`End ${what}? Anything running in ${ids.length === 1 ? 'it' : 'them'} will be stopped.`)) return;
+  for (const id of ids) {
+    new WebSocket(`${wsBase}?session=${id}&action=kill`);
+    removePane(id);
+  }
 }
 
 function killPane(id) {
@@ -363,12 +483,12 @@ let saveTimer;
 function save() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(async () => {
-    const sessions = leaves(tree).map(id => ({ id, title: panes.get(id)?.title || '' }));
+    const body = T.layoutToSave(tabs, active, focusedId, id => panes.get(id)?.title || '');
     await fetch(`/api/layout/${machine}`, {
       method: 'PUT',
       // The relay refuses a write without it: a page on another site can't send it.
       headers: { 'Content-Type': 'application/json', 'X-Fleet-Request': '1' },
-      body: JSON.stringify({ tree, focus: focusedId, sessions, updated: Date.now() }),
+      body: JSON.stringify(body),
     }).catch(() => {});
   }, 400);
 }
@@ -403,25 +523,24 @@ async function init() {
     liveSessionIds(),
   ]);
 
-  // A pane whose session has ended (terminated from the dashboard, or fleet-web restarted)
-  // would start a new shell under the old id on reconnect, so drop it from the layout.
-  let restored = validTree(layout.tree) ? layout.tree : null;
-  if (restored && live) {
-    for (const id of leaves(restored)) if (!live.has(id)) restored = removeFromTree(restored, id);
-  }
-
-  if (restored) {
-    tree = restored;
+  // A pane whose session has ended (terminated from the dashboard, or fleet-web restarted) would start a new
+  // shell under the old id on reconnect, so it's left out.
+  const restored = T.readTabs(layout, live);
+  if (restored.length) {
     const titles = Object.fromEntries((layout.sessions || []).map(s => [s.id, s.title]));
-    for (const id of leaves(tree)) panes.set(id, new Pane(id, titles[id] || ''));
+    for (const tree of restored) {
+      tabs.push(tree);
+      for (const id of leaves(tree)) panes.set(id, new Pane(id, titles[id] || ''));
+    }
+    active = Math.min(Number.isInteger(layout.active) ? layout.active : 0, tabs.length - 1);
     render();
-    focusPane(panes.has(layout.focus) ? layout.focus : leaves(tree)[0]);
+    focusPane(panes.has(layout.focus) ? layout.focus : leaves(tabs[active])[0]);
     if (fresh) splitFocused('row');
     else if (wanted && !panes.has(wanted)) splitFocused('row', wanted);
     else if (wanted) focusPane(wanted);
-    if (restored !== layout.tree) save();
+    save();
   } else if (fresh || wanted || !live || live.size === 0) {
-    addFirstPane(fresh || !wanted ? undefined : wanted);
+    newTab(fresh || !wanted ? undefined : wanted);
   } else {
     // Sessions are running but none had a pane: show them rather than starting another.
     for (const id of live) splitFocused('row', id);
