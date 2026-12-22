@@ -7,7 +7,7 @@
 export const TAP_MOVE = 10; // px a finger may move and still tap
 export const HOLD_MS = 450; // how long a press must last to start a drag
 export const TWO_TAP_MS = 400; // the longest a two-finger tap lasts
-export const MAX_ZOOM = 4;
+export const MAX_ZOOM = 8; // enough to fill a phone with the narrowest of three displays side by side
 
 export const clampZoom = z => Math.min(MAX_ZOOM, Math.max(1, z));
 

@@ -7,7 +7,9 @@ import { navigate } from './nav.js';
 import ResolutionPicker from './ResolutionPicker.vue';
 import SignInPanel from './SignInPanel.vue';
 import { saveSignIn, saveState } from './signins.js';
-import { attachTouch, clampZoom, keepPoint, zoomBox } from './screenTouch.js';
+import { MAX_ZOOM, attachTouch, clampZoom, keepPoint, zoomBox } from './screenTouch.js';
+import { focusOn, layoutDisplays } from './screenDisplays.js';
+import { getDisplay } from './api.js';
 import { followKeyboard } from './termKeys.js';
 import ScreenKeyboard from './ScreenKeyboard.vue';
 
@@ -41,6 +43,12 @@ const keyboard = ref(null);
 const typing = ref(false);
 const zoom = ref(1);
 const more = ref(false); // a phone's header keeps desktops, resolution and Disconnect behind More
+// The Mac's displays in the picture it sends, when that can be worked out (screenDisplays.js), and the one
+// zoomed to, by number.
+const displays = ref(null);
+const focused = ref(null);
+let watchCanvas = null;
+let relayout = null;
 let detachTouch = () => {};
 let stopFollowing = () => {};
 
@@ -50,6 +58,7 @@ function setZoom(next, px, py) {
   const box = scroller.value;
   if (!box || !screen.value) return;
   const z = clampZoom(next);
+  focused.value = null;
   if (z === zoom.value) return;
   const c = screen.value.querySelector('canvas');
   const size = zoomBox(z, box.clientWidth, box.clientHeight, c?.width, c?.height);
@@ -62,6 +71,42 @@ function setZoom(next, px, py) {
   screen.value.style.height = size ? `${h1}px` : '100%';
   box.scrollLeft = left;
   box.scrollTop = top;
+}
+
+// Asks the Mac where its displays are and matches that to the picture's size. Runs on connect and whenever the
+// picture changes size (a resolution change moves the displays too).
+async function loadDisplays() {
+  const c = screen.value?.querySelector('canvas');
+  let list = null;
+  try { list = (await getDisplay(props.machine)).displays; } catch {}
+  displays.value = c ? layoutDisplays(list, c.width, c.height) : null;
+}
+
+function watchPicture() {
+  watchCanvas?.disconnect();
+  const c = screen.value?.querySelector('canvas');
+  if (!c) return;
+  watchCanvas = new MutationObserver(() => {
+    clearTimeout(relayout);
+    relayout = setTimeout(loadDisplays, 400);
+  });
+  watchCanvas.observe(c, { attributes: true, attributeFilter: ['width', 'height'] });
+}
+
+// Fills the view with display d, or shows them all when d is null.
+function showDisplay(d) {
+  if (!d) { setZoom(1, 0, 0); return; }
+  const box = scroller.value;
+  const c = screen.value?.querySelector('canvas');
+  if (!box || !c || !box.clientWidth || !box.clientHeight) return;
+  const f = focusOn(d, box.clientWidth, box.clientHeight, c.width, c.height, MAX_ZOOM);
+  const size = zoomBox(f.zoom, box.clientWidth, box.clientHeight, c.width, c.height);
+  zoom.value = f.zoom;
+  screen.value.style.width = size ? `${size[0]}px` : '100%';
+  screen.value.style.height = size ? `${size[1]}px` : '100%';
+  box.scrollLeft = f.scrollLeft;
+  box.scrollTop = f.scrollTop;
+  focused.value = d.n;
 }
 
 function attachGestures(r) {
@@ -105,6 +150,8 @@ function connect() {
   r.addEventListener('connect', () => {
     state.value = 'connected';
     if (pendingSave) offerSave();
+    watchPicture();
+    loadDisplays();
   });
   r.addEventListener('credentialsrequired', () => { state.value = 'credentials'; });
   r.addEventListener('securityfailure', e => {
@@ -115,6 +162,8 @@ function connect() {
     pendingSave = null;
     dropOffer();
     state.value = 'disconnected';
+    watchCanvas?.disconnect();
+    displays.value = null;
     if (!message.value) message.value = e.detail?.clean ? 'Disconnected.' : 'The connection dropped.';
     rfb.value = null;
   });
@@ -207,11 +256,13 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   detachTouch();
   stopFollowing();
+  watchCanvas?.disconnect();
+  clearTimeout(relayout);
   rfb.value?.disconnect();
   clearInterval(debugTimer);
   debug?.detach();
 });
-defineExpose({ state, signIn, sendCtrl, setZoom, zoom });
+defineExpose({ state, signIn, sendCtrl, setZoom, zoom, displays, showDisplay });
 </script>
 
 <template>
@@ -220,7 +271,7 @@ defineExpose({ state, signIn, sendCtrl, setZoom, zoom });
     <header class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-(--color-border) px-4 py-2 text-sm max-sm:px-3">
       <a href="/" class="text-(--color-muted) hover:text-(--color-text)">← Menu</a>
       <span class="font-semibold">{{ label }}</span>
-      <span class="font-mono text-xs text-(--color-muted)" data-test="state">{{ state }}</span>
+      <span class="font-mono text-xs text-(--color-muted)" :class="{ 'max-sm:sr-only': state === 'connected' }" data-test="state">{{ state }}</span>
       <span v-if="consoleUser" class="font-mono text-xs text-(--color-faint) max-sm:hidden">showing {{ consoleUser }}'s screen</span>
       <span v-if="saveNote" class="text-xs text-(--color-muted)" role="status" data-test="save-note">{{ saveNote }}</span>
       <span v-if="saveStage" class="flex items-center gap-1.5 text-xs" data-test="save-offer">
@@ -233,7 +284,7 @@ defineExpose({ state, signIn, sendCtrl, setZoom, zoom });
       <span class="ml-auto"></span>
       <button v-if="touch && state === 'connected'" type="button" class="btn min-h-9" :aria-pressed="String(typing)" data-test="keyboard"
               @click="keyboard?.toggle()">Keyboard</button>
-      <button v-if="zoom > 1" type="button" class="btn min-h-9" title="Show the whole screen" data-test="fit" @click="setZoom(1, 0, 0)">Fit</button>
+      <button v-if="zoom > 1 && !(displays?.length > 1)" type="button" class="btn min-h-9" title="Show the whole screen" data-test="fit" @click="setZoom(1, 0, 0)">Fit</button>
       <button v-if="state === 'connected'" type="button" class="btn min-h-9 sm:hidden" :aria-expanded="String(more)" aria-controls="screen-more"
               data-test="more" @click="more = !more">More</button>
       <span v-if="state === 'connected'" id="screen-more" :class="['flex flex-wrap items-center gap-x-3 gap-y-2 max-sm:w-full', { 'max-sm:hidden': !more }]">
@@ -247,6 +298,17 @@ defineExpose({ state, signIn, sendCtrl, setZoom, zoom });
       </span>
       <button v-if="state === 'disconnected'" type="button" class="btn btn-primary" @click="connect">Reconnect</button>
     </header>
+
+    <nav v-if="state === 'connected' && displays?.length > 1" aria-label="Displays" data-test="display-bar"
+         class="flex items-center gap-1.5 border-b border-(--color-border) px-4 py-1.5 text-sm max-sm:px-3">
+      <span class="mr-1 text-xs text-(--color-muted)">Displays</span>
+      <button type="button" class="btn min-h-9 min-w-11 justify-center aria-pressed:border-transparent aria-pressed:bg-(--color-accent) aria-pressed:text-(--color-accent-ink)"
+              :aria-pressed="String(focused === null && zoom === 1)" title="Show every display" data-test="display-all" @click="showDisplay(null)">All</button>
+      <button v-for="d in displays" :key="d.n" type="button" :data-test="`display-${d.n}`"
+              class="btn min-h-9 min-w-11 justify-center aria-pressed:border-transparent aria-pressed:bg-(--color-accent) aria-pressed:text-(--color-accent-ink)"
+              :aria-pressed="String(focused === d.n)" :aria-label="`Display ${d.n}${d.main ? ', main' : ''}`"
+              :title="`Display ${d.n}${d.main ? ' (main)' : ''}, counting from the left`" @click="showDisplay(d)">{{ d.n }}</button>
+    </nav>
 
     <div class="relative min-h-0 flex-1">
       <div ref="scroller" class="absolute inset-0 overflow-auto [scrollbar-width:none]" :class="{ 'touch-none': touch }" data-test="scroller">
