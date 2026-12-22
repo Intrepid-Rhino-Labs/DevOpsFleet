@@ -15,7 +15,8 @@ const props = defineProps({
   machine: { type: Object, required: true }, pairs: { type: Array, default: () => [] },
   labels: { type: Object, default: () => ({}) },
   sender: { type: Function, default: () => '' }, // who sent a job, as text
-  cols: { type: Number, required: true },
+  cols: { type: Number, default: 2 },
+  stacked: Boolean, // inside a phone's machine card, instead of a table row
 });
 
 const emit = defineEmits(['changed']);
@@ -76,10 +77,11 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
 </script>
 
 <template>
-  <tr class="border-b border-(--color-border) bg-(--color-bg-term)" data-test="machine-details">
-    <td></td>
-    <td :colspan="cols - 1" class="px-3 py-3 pr-4">
-      <div class="grid gap-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+  <component :is="stacked ? 'div' : 'tr'" :class="stacked ? 'rounded-lg border border-(--color-border) bg-(--color-bg-term)' : 'border-b border-(--color-border) bg-(--color-bg-term)'"
+             data-test="machine-details">
+    <td v-if="!stacked"></td>
+    <component :is="stacked ? 'div' : 'td'" :colspan="stacked ? undefined : cols - 1" class="px-3 py-3 pr-4">
+      <div class="grid grid-cols-[minmax(0,1fr)] gap-4 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
         <section>
           <h4 class="m-0 mb-1.5 text-xs font-semibold text-(--color-muted) uppercase">This Mac</h4>
           <dl class="m-0 grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs" data-test="facts">
@@ -149,6 +151,6 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
         <MachineAccess v-if="machine.mine" :machine="machine" @changed="emit('changed')" />
         <OffloadLimits v-if="machine.mine && machine.mode !== 'container'" :machine="machine" @changed="emit('changed')" />
       </div>
-    </td>
-  </tr>
+    </component>
+  </component>
 </template>

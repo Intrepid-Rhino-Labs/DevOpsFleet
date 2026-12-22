@@ -5,6 +5,7 @@ import { authState } from './auth.js';
 import { visible } from './visible.js';
 import { addsMacs, manages } from './rights.js';
 import MachineTable from './MachineTable.vue';
+import MachineCards from './MachineCards.vue';
 import OffloadPairs from './OffloadPairs.vue';
 import UpdateAll from './UpdateAll.vue';
 import PendingMachines from './PendingMachines.vue';
@@ -23,6 +24,10 @@ provide('isAdmin', isAdmin);
 const mayAdd = computed(() => addsMacs(me.value?.role));
 const managed = computed(() => (machines.value || []).filter(m => manages(m, isAdmin.value)));
 const pairs = ref([]);
+// A phone gets the machines as cards: the table needs about 1,000 px.
+const narrowQuery = window.matchMedia?.('(max-width: 639px)');
+const narrow = ref(!!narrowQuery?.matches);
+const onNarrow = e => { narrow.value = e.matches; };
 let timer;
 const baseTitle = document.title;
 // Waiting approvals show in the tab's title too, so they're seen from other tabs.
@@ -63,11 +68,13 @@ onMounted(async () => {
   refresh();
   timer = setInterval(refresh, POLL_MS);
   document.addEventListener('visibilitychange', onVisible);
+  narrowQuery?.addEventListener('change', onNarrow);
   me.value = await whoAmI();
 });
 onBeforeUnmount(() => {
   clearInterval(timer);
   document.removeEventListener('visibilitychange', onVisible);
+  narrowQuery?.removeEventListener('change', onNarrow);
 });
 
 const summary = computed(() => {
@@ -91,7 +98,7 @@ const summary = computed(() => {
       </a>
       <nav class="flex items-center gap-4" aria-label="Fleet">
         <!-- The same page as Add a Mac, by the name people look for: it shows the command to run. -->
-        <a v-if="mayAdd" href="/join" target="_blank" rel="noopener" class="text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="install">Install Fleet</a>
+        <a v-if="mayAdd" href="/join" target="_blank" rel="noopener" class="hidden text-sm text-(--color-muted) no-underline hover:text-(--color-text) sm:inline" data-test="install">Install Fleet</a>
         <span v-if="me && oldRelay" class="flex items-center gap-2.5 text-sm text-(--color-muted)" data-test="me">
           <img v-if="me.github_login" :src="`https://github.com/${encodeURIComponent(me.github_login)}.png?size=64`" alt=""
                class="size-6.5 rounded-full border border-(--color-border-strong)">
@@ -100,7 +107,7 @@ const summary = computed(() => {
         <a v-else-if="me" href="/people" class="flex items-center gap-2.5 text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="me">
           <img v-if="me.github_login" :src="`https://github.com/${encodeURIComponent(me.github_login)}.png?size=64`" alt=""
                class="size-6.5 rounded-full border border-(--color-border-strong)">
-          <span>{{ visible(me.name) }}</span>
+          <span class="max-sm:sr-only">{{ visible(me.name) }}</span>
           <span class="text-xs text-(--color-faint)">{{ isAdmin ? 'People' : 'Account' }}</span>
         </a>
       </nav>
@@ -122,7 +129,10 @@ const summary = computed(() => {
          class="mb-4 rounded-lg border border-(--color-danger)/40 px-3 py-2 text-sm text-(--color-danger)">{{ error }}</p>
 
       <PendingMachines v-if="enrollments.length && mayAdd" :enrollments="enrollments" :machines="machines || []" @changed="refresh" />
-      <MachineTable v-if="machines" :machines="machines" :pairs="pairs" @changed="refresh" />
+      <template v-if="machines">
+        <MachineCards v-if="narrow" :machines="machines" :pairs="pairs" @changed="refresh" />
+        <MachineTable v-else :machines="machines" :pairs="pairs" @changed="refresh" />
+      </template>
       <div class="mt-8">
         <OffloadPairs :machines="machines || []" @waiting="setWaiting" @pairs="p => (pairs = p)" />
       </div>
