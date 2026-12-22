@@ -28,6 +28,7 @@ const auth = {
   unlink: vi.fn(async () => ({})),
 };
 vi.mock('./auth.js', () => auth);
+vi.mock('./adminAccess.js', () => ({ getAdminAccess: vi.fn(async () => ({ enabled: false })), allowAddress: vi.fn(), removeAddress: vi.fn(), DURATIONS: [] }));
 vi.mock('./nav.js', () => ({ navigate: vi.fn() }));
 
 const { default: People } = await import('./People.vue');

@@ -77,7 +77,9 @@ var routeRules = map[string]string{
 	"POST /api/offload/pairs": owns, "POST /api/offload/pairs/{id}/{action}": signedIn, // tested apart
 	"POST /api/agent/offload": open, "GET /api/machines/{id}/jobs": uses, "GET /api/machines/{id}/claude-accounts": owns,
 	"GET /api/compute/hosts": admins, "GET /api/compute/key": signedIn, "POST /api/compute/key": admins,
-	"/api/": signedIn, "/": signedIn,
+	"GET /api/admin-access": admins, "POST /api/admin-access/begin": admins, "POST /api/admin-access/finish": admins,
+	"DELETE /api/admin-access/{ip}": admins,
+	"/api/":                         signedIn, "/": signedIn,
 
 	// auth/http.go
 	"GET /api/auth/state": open, "POST /api/auth/setup": open, "POST /api/auth/invite": open, "POST /api/auth/logout": open,
@@ -138,7 +140,7 @@ func TestEveryRouteLetsInOnlyWhoItShould(t *testing.T) {
 			continue
 		}
 		method, path, _ := strings.Cut(r[1], " ")
-		path = strings.NewReplacer("{id}", "studio", "{n}", "1", "{request}", strings.Repeat("x", 22), "{action}", "approve", "{name}", "ci").Replace(path)
+		path = strings.NewReplacer("{id}", "studio", "{n}", "1", "{request}", strings.Repeat("x", 22), "{action}", "approve", "{name}", "ci", "{ip}", "203.0.113.7").Replace(path)
 		for who, b := range all {
 			check(who, method, path, rule, b)
 		}

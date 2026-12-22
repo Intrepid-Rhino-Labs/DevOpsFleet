@@ -31,6 +31,7 @@ type authenticator struct {
 	id     []byte
 	handle []byte
 	count  uint32
+	noUV   bool // answer without user verification: presence only
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -85,7 +86,11 @@ func (a *authenticator) get(t *testing.T, opts map[string]any) []byte {
 	t.Helper()
 	pk := opts["publicKey"].(map[string]any)
 	a.count++
-	ad := authData(pk["rpId"].(string), 0x01|0x04|0x08, a.count, nil)
+	flags := byte(0x01 | 0x04 | 0x08)
+	if a.noUV {
+		flags &^= 0x04
+	}
+	ad := authData(pk["rpId"].(string), flags, a.count, nil)
 	cd := clientData("webauthn.get", pk["challenge"].(string))
 	h := sha256.Sum256(cd)
 	digest := sha256.Sum256(append(append([]byte{}, ad...), h[:]...))

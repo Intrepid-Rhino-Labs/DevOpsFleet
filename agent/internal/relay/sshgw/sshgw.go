@@ -607,6 +607,17 @@ func (g *Gateway) Recheck() {
 	}
 }
 
+// From is where each connected holder's newest connection comes from, by Who.
+func (g *Gateway) From() map[string]string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	out := map[string]string{}
+	for c := range g.conns {
+		out[c.grant.Who] = c.from
+	}
+	return out
+}
+
 // Connected lists who is connected, with the ports they hold.
 func (g *Gateway) Connected() map[string][]int {
 	g.mu.Lock()

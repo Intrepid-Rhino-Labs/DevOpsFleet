@@ -25,7 +25,7 @@ for arch in amd64 arm64; do
   (cd "$root/agent" && CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
     -ldflags "-s -w -X main.version=$version" -o "$stage/$name/fleet-relay" ./cmd/fleet-relay)
   cp "$root/relay/install.sh" "$stage/$name/"
-  cp "$root/relay/systemd/fleet-relay.service" "$stage/$name/systemd/"
+  cp "$root/relay/systemd/"fleet-relay*.service "$root/relay/systemd/"fleet-relay*.path "$stage/$name/systemd/"
   for f in LICENSE NOTICE; do [ ! -f "$root/$f" ] || cp "$root/$f" "$stage/$name/"; done
   cp "$notices" "$stage/$name/ThirdPartyNotices.txt"
   COPYFILE_DISABLE=1 tar -C "$stage" -czf "$out/$name.tar.gz" "$name" # no macOS file attributes
