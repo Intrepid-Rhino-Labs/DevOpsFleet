@@ -31,6 +31,25 @@ type Backend interface {
 	Apply(Mode) error
 }
 
+// Lister is a Backend that can also say where each active display is. The screen share uses it to zoom
+// to one display of several.
+type Lister interface {
+	Displays() ([]Screen, error)
+}
+
+// Screen is one active display: its place and size in points, in the coordinates macOS lays all displays
+// out in (the main display's top left is 0,0), and its size in pixels.
+type Screen struct {
+	ID          uint32 `json:"id"`
+	X           int    `json:"x"`
+	Y           int    `json:"y"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	PixelWidth  int    `json:"pixel_width"`
+	PixelHeight int    `json:"pixel_height"`
+	Main        bool   `json:"main"`
+}
+
 type ModeInfo struct {
 	ID          string `json:"id"`
 	Width       int    `json:"width"`
@@ -45,6 +64,7 @@ type State struct {
 	Original string     `json:"original"`
 	Changed  bool       `json:"changed"`
 	Modes    []ModeInfo `json:"modes"`
+	Displays []Screen   `json:"displays,omitempty"` // left out when the backend can't list them
 }
 
 var ErrNoSuchMode = errors.New("no such mode")
@@ -118,6 +138,11 @@ func (c *Control) state() (*State, error) {
 	for _, m := range ms {
 		d := m.Desc
 		st.Modes = append(st.Modes, ModeInfo{ID: d.ID(), Width: d.W, Height: d.H, PixelWidth: d.PW, PixelHeight: d.PH, Retina: d.PW > d.W})
+	}
+	if l, ok := b.(Lister); ok {
+		if ds, err := l.Displays(); err == nil {
+			st.Displays = ds
+		}
 	}
 	return st, nil
 }

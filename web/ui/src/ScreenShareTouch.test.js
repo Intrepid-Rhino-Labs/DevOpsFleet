@@ -56,7 +56,7 @@ describe('ScreenShare on a touch screen', () => {
     expect(seen).toEqual([['down', 40, 50]]);
   });
 
-  it('zooms by pinching, up to 4×, and Fit goes back to the whole screen', async () => {
+  it('zooms by pinching, up to 8×, and Fit goes back to the whole screen', async () => {
     const { w, rfb } = await connected();
     expect(w.find('[data-test="fit"]').exists()).toBe(false);
     touch(rfb.canvas, 'touchstart', [[1, 100, 100], [2, 200, 100]]);
@@ -66,11 +66,60 @@ describe('ScreenShare on a touch screen', () => {
     expect(w.vm.zoom).toBeCloseTo(2, 1);
     expect(w.find('.vnc-screen').element.style.width).not.toBe('100%');
     w.vm.setZoom(50);
-    expect(w.vm.zoom).toBe(4);
+    expect(w.vm.zoom).toBe(8);
     await flushPromises();
     await w.find('[data-test="fit"]').trigger('click');
     expect(w.vm.zoom).toBe(1);
     expect(w.find('.vnc-screen').element.style.width).toBe('100%');
+  });
+
+  it('shows a bar of displays when the picture matches them, and zooms to each', async () => {
+    const three = [
+      { id: 1, x: 0, y: 0, width: 1512, height: 982, main: true },
+      { id: 2, x: -2560, y: -247, width: 2560, height: 1440 },
+      { id: 3, x: 1512, y: -259, width: 2560, height: 1440 },
+    ];
+    vi.stubGlobal('fetch', vi.fn(async url => ({
+      ok: true,
+      json: async () => (String(url).endsWith('/display') ? { modes: [], displays: three } : [{ id: 'mbp', label: 'MacBook Pro' }]),
+    })));
+    const w = mount(ScreenShare, { props: { machine: 'mbp' }, attachTo: document.body });
+    await flushPromises();
+    const rfb = instances.at(-1);
+    Object.assign(rfb.canvas, { width: 6632, height: 1452 });
+    rfb.fire('connect');
+    await flushPromises();
+    const view = w.find('[data-test="scroller"]').element;
+    Object.defineProperties(view, { clientWidth: { value: 390 }, clientHeight: { value: 600 } });
+    const bar = w.find('[data-test="display-bar"]');
+    expect(bar.exists()).toBe(true);
+    expect(bar.findAll('button').map(b => b.text())).toEqual(['All', '1', '2', '3']);
+    expect(w.find('[data-test="display-2"]').attributes('aria-label')).toBe('Display 2, main');
+
+    await w.find('[data-test="display-2"]').trigger('click');
+    expect(w.vm.zoom).toBeCloseTo(6632 / 1512, 5); // the laptop's width fills the phone's
+    expect(view.scrollLeft).toBeCloseTo(2560 * (390 / 1512), 0);
+    expect(w.find('[data-test="display-2"]').attributes('aria-pressed')).toBe('true');
+    expect(w.find('[data-test="fit"]').exists()).toBe(false); // All does that here
+
+    await w.find('[data-test="display-all"]').trigger('click');
+    expect(w.vm.zoom).toBe(1);
+    expect(w.find('[data-test="display-all"]').attributes('aria-pressed')).toBe('true');
+  });
+
+  it("shows no bar when the picture doesn't match the displays", async () => {
+    vi.stubGlobal('fetch', vi.fn(async url => ({
+      ok: true,
+      json: async () => (String(url).endsWith('/display')
+        ? { displays: [{ id: 1, x: 0, y: 0, width: 100, height: 100 }, { id: 2, x: 100, y: 0, width: 100, height: 100 }] }
+        : [{ id: 'mbp' }]),
+    })));
+    const w = mount(ScreenShare, { props: { machine: 'mbp' }, attachTo: document.body });
+    await flushPromises();
+    Object.assign(instances.at(-1).canvas, { width: 300, height: 100 });
+    instances.at(-1).fire('connect');
+    await flushPromises();
+    expect(w.find('[data-test="display-bar"]').exists()).toBe(false);
   });
 
   it('keeps desktops, resolution and Disconnect behind More', async () => {

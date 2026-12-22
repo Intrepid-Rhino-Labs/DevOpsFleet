@@ -2,6 +2,7 @@ package display
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -118,5 +119,41 @@ func TestShareActive(t *testing.T) {
 	idle := "tcp46 0 0 *.5900 *.* LISTEN\ntcp4 0 0 127.0.0.1.50123 127.0.0.1.5900 TIME_WAIT\ntcp4 0 0 10.0.0.5.22 1.2.3.4.5900 ESTABLISHED\n"
 	if !ParseShareActive(active) || ParseShareActive(idle) {
 		t.Fatal("netstat parsing")
+	}
+}
+
+type lister struct {
+	fake
+	screens []Screen
+	err     error
+}
+
+func (l *lister) Displays() ([]Screen, error) { return l.screens, l.err }
+
+func TestStateListsDisplaysWhenTheBackendCan(t *testing.T) {
+	two := []Screen{
+		{ID: 1, Width: 1512, Height: 982, PixelWidth: 3024, PixelHeight: 1964, Main: true},
+		{ID: 2, X: 1512, Y: -200, Width: 2560, Height: 1440, PixelWidth: 2560, PixelHeight: 1440},
+	}
+	l := &lister{fake: fake{cur: retina}, screens: two}
+	st, err := NewControl(func() (Backend, error) { return l, nil }).State()
+	if err != nil || len(st.Displays) != 2 || st.Displays[1].X != 1512 || !st.Displays[0].Main {
+		t.Fatalf("%+v %v", st, err)
+	}
+	b, _ := json.Marshal(st)
+	if !strings.Contains(string(b), `"displays":[{"id":1,"x":0,"y":0,"width":1512,"height":982,"pixel_width":3024,"pixel_height":1964,"main":true}`) {
+		t.Fatal(string(b))
+	}
+
+	// A backend that can't list them, or fails to, still answers, without the field.
+	l.err = errors.New("no")
+	st, err = NewControl(func() (Backend, error) { return l, nil }).State()
+	if err != nil || st.Displays != nil {
+		t.Fatalf("%+v %v", st, err)
+	}
+	c, _ := newFake()
+	st, _ = c.State()
+	if b, _ := json.Marshal(st); strings.Contains(string(b), "displays") {
+		t.Fatal(string(b))
 	}
 }
