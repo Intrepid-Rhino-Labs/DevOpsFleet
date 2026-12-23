@@ -1199,7 +1199,7 @@ def readings(root=None):
             "load": round(os.getloadavg()[0] / os.cpu_count(), 2),
             "cpu_busy": cpu_busy(),
             "memory_free": int(free) if free else None,
-            "disk_free_gb": shutil.disk_usage(os.path.expanduser("~")).free // 10**9,
+            "disk_free_gb": free_gb(),
             "jobs": sum(slot_busy(root, n) for n in range(SLOTS))}
 
 
@@ -1613,6 +1613,10 @@ QUIET = 60  # when status says there's been no progress
 SETTLE = 20
 KEEP_JOBS = 7 * 86400
 KEEP_WORKSPACES = 14 * 86400
+# When free space is below what a job asks for, workspaces go sooner, the least recently used first, until there is
+# this much more than it asks: but never one used in the last day, which the next job most likely wants again.
+ROOM_SPARE_GB = 5
+ROOM_KEEP = 86400
 TICK = 0.25
 FORWARD_WAIT = 120  # how long a job waits for the leader to share its port
 FOLLOW_EVERY = 15
@@ -1693,6 +1697,7 @@ def start(req, root=None):
             if not listing_works():
                 raise Refused("it can't reliably see which of a job's processes are left")
             clean_up(root)
+            make_room(root, req["limits"].get("disk_free_gb"))
             agent = req.get("agent")
             if agent is not None:
                 check_agent(req, root)
@@ -2355,15 +2360,50 @@ def clean_up(root):
     if not all(m for _, m in found):
         return  # there's no telling what it covers
     keep = {job for job, _ in found} | {m["key"] for _, m in found}
-    jobs, work = os.path.join(root, "jobs"), os.path.join(root, "work")
+    jobs = os.path.join(root, "jobs")
     for name in os.listdir(jobs) if os.path.isdir(jobs) else []:
         d = os.path.join(jobs, name)
         if re.match(r"[0-9a-f]{12}\Z", name) and name not in keep and not os.path.islink(d):
             remove_unused(d, "alive", "alive", now - KEEP_JOBS)
-    for name in os.listdir(work) if os.path.isdir(work) else []:
-        d = os.path.join(work, name)
-        if re.match(r"[0-9a-f]{16}\Z", name) and name not in keep and not os.path.islink(d):
-            remove_unused(d, "lock", MARKER, now - KEEP_WORKSPACES)
+    for d in workspaces(root, keep):
+        remove_unused(d, "lock", MARKER, now - KEEP_WORKSPACES)
+
+
+def workspaces(root, keep):
+    """The workspaces cleaning up may remove: real folders, named as ours, that no marker covers."""
+    work = os.path.join(root, "work")
+    return [os.path.join(work, name) for name in (os.listdir(work) if os.path.isdir(work) else [])
+            if re.match(r"[0-9a-f]{16}\Z", name) and name not in keep and not os.path.islink(os.path.join(work, name))]
+
+
+def free_gb():
+    return shutil.disk_usage(os.path.expanduser("~")).free // 10**9
+
+
+def make_room(root, need_gb, free=free_gb):
+    """With less free space than a job asks for, removes unused workspaces, the least recently used first, until
+    there is ROOM_SPARE_GB more than it asks. Without this a Mac that filled up refuses every job, so nothing would
+    ever start to clean up after. A copy that goes is only made again, in full, by the next job that needs it."""
+    if not isinstance(need_gb, (int, float)) or isinstance(need_gb, bool) or free() >= need_gb:
+        return
+    try:
+        found = markers(root)
+    except OSError:
+        return
+    if not all(m for _, m in found):
+        return  # there's no telling what it covers
+    keep = {job for job, _ in found} | {m["key"] for _, m in found}
+    used = []
+    for d in workspaces(root, keep):
+        try:
+            used.append((os.stat(os.path.join(d, "lock")).st_mtime, d))
+        except OSError:
+            pass
+    before = time.time() - ROOM_KEEP
+    for _, d in sorted(used):
+        if free() >= need_gb + ROOM_SPARE_GB:
+            return
+        remove_unused(d, "lock", MARKER, before)
 
 
 def remove_unused(d, lock_name, marker, before):
@@ -3051,6 +3091,8 @@ def main(argv, stdin, stdout):
         elif command == "fetch":
             return fetch(req["job"], stdout)
         elif command == "machine":
+            # Asking is what a Mac that filled up hears, as it refuses every job: room is made here too.
+            make_room(ROOT, req["limits"].get("disk_free_gb"))
             now = readings()
             why = refusals(now, req["needs"], req["limits"])
             if req.get("fleet_check") is not True:
