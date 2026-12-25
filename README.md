@@ -41,6 +41,10 @@ from the Mac's details on the dashboard: terminal, screen and offload, for every
 setting wins over everyone's, and taking a permission away ends what that person has open. Admins and the fleet's
 owner need the Mac owner's permission too.
 
+Fleet Terminal, a separate Mac app, can show its terminals here too, once its user allows that in the app. Only the
+Mac's owner can open them, whatever they let others do. Its page isn't part of Fleet: a relay serves the copy its
+operator puts in the data folder's `release/fterm/`, and the Mac only answers it with data.
+
 Its owner can also limit when the Mac starts offload jobs, with separate limits for other people's jobs and for jobs
 from their own Macs: only while they're away, during set hours, on AC power, below a share of its CPU or memory, or one
 job at a time. A job that has started isn't stopped by them. Another person's link stays closed until both Macs run a

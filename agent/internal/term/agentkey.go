@@ -30,7 +30,7 @@ func RequireAgentKey(key string, next http.Handler) http.Handler {
 // terminals and no display control, whatever reaches its web port.
 func StatusOnly(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/status") || websocket.IsWebSocketUpgrade(r) {
+		if r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/status") || strings.Contains(r.URL.Path, "/ft/") || websocket.IsWebSocketUpgrade(r) {
 			http.NotFound(w, r)
 			return
 		}

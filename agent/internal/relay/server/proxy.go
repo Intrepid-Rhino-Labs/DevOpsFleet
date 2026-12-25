@@ -1,9 +1,12 @@
 package server
 
 import (
+	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/httpx"
@@ -16,6 +19,7 @@ import (
 // must never be able to serve a page there: its web port is reached only by real WebSocket upgrades and by
 // /display, whose replies are forced to JSON, sandboxed and cookie-free. Requests to the Mac carry its agent
 // key, replacing any the browser sent, and never the browser's cookies. Each needs the Mac owner's permission.
+// Fleet Terminal, under ft/, is the owner's alone.
 func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machines.Machine, tail string, bare bool) {
 	if m.ModeOf() == machines.ModeContainer {
 		http.NotFound(w, r) // a container-only Mac serves the dashboard nothing; the relay reads its /status
@@ -23,6 +27,10 @@ func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machine
 	}
 	if bare {
 		http.Redirect(w, r, "/"+m.ID+"/", http.StatusMovedPermanently)
+		return
+	}
+	if tail == "ft" || strings.HasPrefix(tail, "ft/") {
+		s.fterm(w, r, m, strings.TrimPrefix(tail, "ft/"))
 		return
 	}
 	use := machines.Screen
@@ -49,6 +57,42 @@ func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machine
 	}
 }
 
+// fterm serves Fleet Terminal, a Mac app whose terminals its owner can use from a browser too. The page is the relay's
+// own copy, which its operator publishes into release/fterm; the Mac answers only with JSON and over sockets.
+func (s *Server) fterm(w http.ResponseWriter, r *http.Request, m *machines.Machine, tail string) {
+	p := s.person(r)
+	if !s.owners().Owns(p.ID, m) {
+		httpx.Error(w, httpx.Fail(403, "only this Mac's owner can use its Fleet Terminal"))
+		return
+	}
+	meta := sshgw.Meta{Kind: "web", From: s.clientIP(r), Person: p.ID, Use: ownerOnly}
+	socket := tail == "ws" || tail == "events"
+	switch {
+	case tail == "ft" && r.Method == http.MethodGet: // the page's own addresses are under ft/
+		http.Redirect(w, r, "/"+m.ID+"/ft/", http.StatusMovedPermanently)
+	case socket && websocket.IsWebSocketUpgrade(r):
+		s.proxy(w, r, m, meta, false)
+	case !socket && strings.HasPrefix(tail, "api/") && !websocket.IsWebSocketUpgrade(r):
+		s.proxy(w, r, m, meta, true)
+	case r.Method == http.MethodGet && (tail == "" || strings.HasPrefix(tail, "assets/")):
+		page, err := fs.Sub(s.releases(), "fterm")
+		if tail == "" {
+			tail = "index.html"
+			if _, missing := fs.Stat(page, tail); missing != nil {
+				httpx.Error(w, httpx.Fail(404, "this relay has no copy of Fleet Terminal's page: its operator publishes one"))
+				return
+			}
+		}
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.serveFrom(w, r, page, tail)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
 func (s *Server) proxy(w http.ResponseWriter, r *http.Request, m *machines.Machine, meta sshgw.Meta, display bool) {
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
@@ -62,6 +106,14 @@ func (s *Server) proxy(w http.ResponseWriter, r *http.Request, m *machines.Machi
 		ModifyResponse: func(res *http.Response) error {
 			res.Header.Del("Set-Cookie")
 			if display {
+				if res.StatusCode >= 300 && res.StatusCode < 400 {
+					return errors.New("a Mac may not redirect the browser")
+				}
+				for k := range res.Header { // a Mac's own headers could act on the dashboard's origin
+					if k != "Content-Length" && k != "Content-Encoding" {
+						res.Header.Del(k)
+					}
+				}
 				res.Header.Set("Content-Type", "application/json")
 				res.Header.Set("Content-Security-Policy", "sandbox; default-src 'none'")
 			}

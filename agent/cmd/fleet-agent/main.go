@@ -248,6 +248,9 @@ func run(dir string) error {
 	srv.Leases = func() any { return lending.Leases.Reports() }
 	srv.Version = version
 	if home, err := os.UserHomeDir(); err == nil {
+		if cfg.HasScreen() {
+			srv.Fterm = &term.Fterm{Sock: filepath.Join(home, term.FtermSock)}
+		}
 		srv.OffloadStale = func() bool { return offload.Stale(home) }
 		srv.OffloadOther = func() bool { return offload.Other(home) }
 		srv.OffloadShared = func() bool { return offload.CanShare(home, cfg.ID) }
