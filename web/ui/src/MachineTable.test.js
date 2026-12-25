@@ -30,6 +30,14 @@ describe('MachineTable', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('links to Fleet Terminal only on a Mac that says it lets this person in, while it is online', () => {
+    const list = machines();
+    expect(mount(MachineTable, { props: { machines: list } }).find('[data-test="open-fterm"]').exists()).toBe(false);
+    list[0].fterm = list[1].fterm = { interface: 1 };
+    const links = mount(MachineTable, { props: { machines: list } }).findAll('[data-test="open-fterm"]');
+    expect(links.map(l => l.attributes('href'))).toEqual(['/mbp/ft/']);
+  });
+
   it('a container-only Mac shows its VM and no terminal or screen actions', () => {
     const w = mount(MachineTable, { props: { machines: machines() } });
     const row = w.find('[data-machine="lender"]');

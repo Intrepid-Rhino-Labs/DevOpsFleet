@@ -70,6 +70,7 @@ function stats(m) {
         <a class="btn btn-primary min-h-11 justify-center" :href="may(m, 'terminal') ? `/${m.id}/` : undefined"
            :aria-disabled="!m.online || !may(m, 'terminal') || undefined"
            :title="may(m, 'terminal') ? 'Open a terminal on this Mac' : `You aren't allowed a terminal here. ${askWhom(m)}.`" data-test="open-terminal">Terminal</a>
+        <a v-if="m.online && m.fterm" class="btn min-h-11 justify-center" :href="`/${m.id}/ft/`" title="The terminals open in Fleet Terminal on this Mac" data-test="open-fterm">Fleet Terminal</a>
         <ScreenShareButton class="w-full [&>button]:min-h-11 [&>button:first-child]:flex-1 [&>button:first-child]:justify-center" :machine="m.id" :disabled="!m.online || !may(m, 'screen')"
                            :title="may(m, 'screen') ? undefined : `You aren't allowed its screen. ${askWhom(m)}.`" />
       </div>

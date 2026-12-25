@@ -23,6 +23,10 @@ func (s *Server) owners() *machines.Owners {
 	return o
 }
 
+// ownerOnly, as a stream's Use, is what only the Mac's owner may open, whatever they let others do: Fleet Terminal shows
+// their live sessions and what was said in them.
+const ownerOnly = "owner"
+
 // StreamAllowed is the gateway's rule for a person's own stream from the browser (sshgw.Gateway.Allowed).
 func (s *Server) StreamAllowed(m sshgw.Meta, port int) bool {
 	if p, err := s.People.Get(m.Person); err != nil || p == nil {
@@ -34,6 +38,9 @@ func (s *Server) StreamAllowed(m sshgw.Meta, port int) bool {
 	}
 	for _, x := range ms {
 		if x.Ports().Web == port || x.Ports().VNC == port {
+			if m.Use == ownerOnly {
+				return s.owners().Owns(m.Person, x)
+			}
 			return s.owners().May(m.Person, x, m.Use)
 		}
 	}
