@@ -137,7 +137,7 @@ const remove = id => run(async () => {
 });
 const leave = () => run(async () => {
   await signOut();
-  navigate('/signin');
+  navigate('/signin?signedout=1'); // so the page doesn't ask for the passkey straight away
 });
 // Who may remove whom: the owner removes anyone else, an admin removes members and contributors.
 const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?.role === 'owner' || p.role !== 'admin');

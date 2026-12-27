@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { authState, b64urlToBytes, bytesToB64url, creationOptions, credentialJSON, nextPath, requestOptions } from './auth.js';
+import { authState, b64urlToBytes, bytesToB64url, creationOptions, credentialJSON, nextPath, passkeySignIn, passkeyUsed, requestOptions } from './auth.js';
 
 describe('auth helpers', () => {
   it('goes back only to a path on this site after signing in', () => {
@@ -37,6 +37,28 @@ describe('auth helpers', () => {
   it('puts the HTTP status on a refused call', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":"not found"}', { status: 404 })));
     await expect(authState()).rejects.toMatchObject({ status: 404, message: 'not found' });
+    vi.unstubAllGlobals();
+  });
+
+  it('remembers a passkey sign-in, and forgets it when the relay no longer knows the passkey', async () => {
+    const buf = new Uint8Array([1]).buffer;
+    const cred = { id: 'AQ', rawId: buf, type: 'public-key', response: { clientDataJSON: buf, authenticatorData: buf, signature: buf } };
+    const get = vi.fn(async () => cred);
+    vi.stubGlobal('navigator', { credentials: { get } });
+    const answers = finish => vi.stubGlobal('fetch', vi.fn(async path => path.endsWith('/begin')
+      ? new Response('{"publicKey":{"challenge":"AQI"}}') : finish()));
+    const { signal } = new AbortController();
+    expect(passkeyUsed()).toBe(false);
+    answers(() => new Response('{"name":"Pat"}'));
+    expect(await passkeySignIn(signal)).toEqual({ name: 'Pat' });
+    expect(get.mock.calls[0][0].signal).toBe(signal);
+    expect(passkeyUsed()).toBe(true);
+    answers(() => new Response('{}', { status: 502 }));
+    await expect(passkeySignIn()).rejects.toMatchObject({ status: 502 });
+    expect(passkeyUsed()).toBe(true);
+    answers(() => new Response('{}', { status: 401 }));
+    await expect(passkeySignIn()).rejects.toMatchObject({ status: 401 });
+    expect(passkeyUsed()).toBe(false);
     vi.unstubAllGlobals();
   });
 });
