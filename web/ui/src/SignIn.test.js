@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 
 const auth = {
@@ -9,6 +9,7 @@ const auth = {
   claimSetup: vi.fn(async (code, name) => ({ id: 'o', name, role: 'owner' })),
   acceptInvite: vi.fn(async (token, name) => ({ id: 'm', name, role: 'member' })),
   passkeySignIn: vi.fn(async () => ({})),
+  passkeyUsed: vi.fn(() => false),
   addPasskey: vi.fn(async () => ({})),
   nextPath: () => '/',
 };
@@ -18,7 +19,15 @@ vi.mock('./nav.js', () => nav);
 
 const { default: SignIn } = await import('./SignIn.vue');
 
-afterEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.stubGlobal('PublicKeyCredential', class {});
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  window.history.replaceState(null, '', '/signin');
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
 
 describe('SignIn', () => {
   it('offers the ways this relay signs people in', async () => {
@@ -29,6 +38,101 @@ describe('SignIn', () => {
     await w.get('[data-test="passkey"]').trigger('click');
     await flushPromises();
     expect(nav.navigate).toHaveBeenCalledWith('/');
+  });
+
+  it('shows only the passkey until other methods are asked for', async () => {
+    const w = mount(SignIn, { attachTo: document.body });
+    await flushPromises();
+    const link = w.get('[data-test="other-methods"]');
+    expect(link.attributes('aria-expanded')).toBe('false');
+    for (const t of ['password-form', 'google', 'github']) expect(w.get(`[data-test="${t}"]`).isVisible()).toBe(false);
+    await link.trigger('click');
+    expect(link.attributes('aria-expanded')).toBe('true');
+    for (const t of ['password-form', 'google', 'github']) expect(w.get(`[data-test="${t}"]`).isVisible()).toBe(true);
+    w.unmount();
+  });
+
+  it('shows the other methods straight away where passkeys cannot work', async () => {
+    vi.stubGlobal('PublicKeyCredential', undefined);
+    const w = mount(SignIn, { attachTo: document.body });
+    await flushPromises();
+    expect(w.find('[data-test="passkey"]').exists()).toBe(false);
+    expect(w.find('[data-test="other-methods"]').exists()).toBe(false);
+    expect(w.get('[data-test="password-form"]').isVisible()).toBe(true);
+    w.unmount();
+  });
+
+  it('has no other methods link when there are none', async () => {
+    auth.authState.mockResolvedValueOnce({ setup: false, passkeys: true, person: null });
+    const w = mount(SignIn);
+    await flushPromises();
+    expect(w.find('[data-test="other-methods"]').exists()).toBe(false);
+  });
+
+  it('asks for the passkey by itself only where one was used before', async () => {
+    mount(SignIn);
+    await flushPromises();
+    expect(auth.passkeySignIn).not.toHaveBeenCalled();
+    auth.passkeyUsed.mockReturnValueOnce(true);
+    mount(SignIn);
+    await flushPromises();
+    expect(auth.passkeySignIn).toHaveBeenCalledTimes(1);
+    expect(nav.navigate).toHaveBeenCalledWith('/');
+  });
+
+  it.each(['?signedout=1', '?signin=GitHub+said+no'])('does not ask by itself at /signin%s', async q => {
+    window.history.replaceState(null, '', `/signin${q}`);
+    auth.passkeyUsed.mockReturnValue(true);
+    const w = mount(SignIn);
+    await flushPromises();
+    auth.passkeyUsed.mockReturnValue(false);
+    expect(auth.passkeySignIn).not.toHaveBeenCalled();
+    expect(w.get('[data-test="other-methods"]').attributes('aria-expanded')).toBe(String(q.includes('signin=')));
+  });
+
+  it('waits for the page to have focus, and stops waiting once it is gone', async () => {
+    document.hasFocus.mockReturnValue(false);
+    auth.passkeyUsed.mockReturnValueOnce(true).mockReturnValueOnce(true);
+    const gone = mount(SignIn);
+    await flushPromises();
+    gone.unmount();
+    mount(SignIn);
+    await flushPromises();
+    expect(auth.passkeySignIn).not.toHaveBeenCalled();
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await flushPromises();
+    expect(auth.passkeySignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('says nothing when its own prompt is dismissed, but does when the relay turns the passkey down', async () => {
+    auth.passkeyUsed.mockReturnValueOnce(true).mockReturnValueOnce(true);
+    auth.passkeySignIn.mockRejectedValueOnce(Object.assign(new Error('x'), { name: 'NotAllowedError' }));
+    let w = mount(SignIn);
+    await flushPromises();
+    expect(w.find('[data-test="error"]').exists()).toBe(false);
+    expect(w.get('[data-test="passkey"]').attributes('disabled')).toBeUndefined();
+    auth.passkeySignIn.mockRejectedValueOnce(new Error('unknown passkey'));
+    w = mount(SignIn);
+    await flushPromises();
+    expect(w.get('[data-test="error"]').text()).toBe('unknown passkey');
+  });
+
+  it('drops its own prompt when the button is pressed', async () => {
+    auth.passkeyUsed.mockReturnValueOnce(true);
+    let own;
+    auth.passkeySignIn.mockImplementationOnce(signal => new Promise((_, no) => {
+      own = signal;
+      signal.addEventListener('abort', () => no(signal.reason));
+    }));
+    const w = mount(SignIn);
+    await flushPromises();
+    await w.get('[data-test="passkey"]').trigger('click');
+    await flushPromises();
+    expect(own.aborted).toBe(true);
+    expect(auth.passkeySignIn).toHaveBeenCalledTimes(2);
+    expect(nav.navigate).toHaveBeenCalledTimes(1);
+    expect(w.find('[data-test="error"]').exists()).toBe(false);
   });
 
   it('points to setup when the fleet has no owner yet', async () => {
