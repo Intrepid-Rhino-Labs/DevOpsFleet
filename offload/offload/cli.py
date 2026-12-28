@@ -161,6 +161,8 @@ def show(m, r):
     more = "".join(", %s %s" % (label, has[k]) for k, label in (("xcode", "Xcode"), ("macos", "macOS")) if has.get(k))
     if has.get("colima"):
         more += ", its Colima is stopped (a Docker job starts it first)"
+    if has.get("own_user"):
+        more += ", offload is a user of its own there"
     busy = r.get("cpu_busy")
     cpu = " (CPU %d%% busy)" % round(busy * 100) if isinstance(busy, (int, float)) else ""
     print("%s (%s): %s, load %.2f per thread%s, %s%% memory free, %d GB disk free, %d jobs%s" % (
@@ -510,9 +512,12 @@ def cmd_cancel(args, config):
 
 def cmd_release(args, config):
     """Releasing is done on the other Mac itself, by someone who has checked it: never from here."""
+    m = target(args, config, args.job)
+    worker = "/usr/bin/python3 -I \"$(ls -t ~/offload/bin/worker-*.py | head -1)\""
+    if m in transport.own_users():  # never the worker a leader put there, run by the owner
+        worker = "sudo -H -u %s /usr/bin/python3 -I /Applications/Fleet.app/Contents/Resources/offload/worker.py" % transport.OWN_USER
     raise ValueError("release job %s on %s itself, after checking that nothing from it is left (see the README):\n"
-                     "  /usr/bin/python3 -I \"$(ls -t ~/offload/bin/worker-*.py | head -1)\" release --here %s"
-                     % (args.job, target(args, config, args.job), args.job))
+                     "  %s release --here %s" % (args.job, m, worker, args.job))
 
 
 def main(argv=None):

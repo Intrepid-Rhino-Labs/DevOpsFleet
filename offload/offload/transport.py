@@ -1,4 +1,6 @@
 """SSH to a fleet Mac through the relay, the way `fleet terminal` connects."""
+import fcntl
+import json
 import os
 import re
 import shlex
@@ -16,6 +18,10 @@ CONNECTIONS = {}
 ADMIN_KEYS = ("tunnelkit-admin", "tunnelkit-admin.pem")
 ADMIN_LOGINS = ("ubuntu", "root")
 NO_PAIR = "offload connects only through a link set up on Fleet's dashboard"
+# A follower's owner can have it run offload as this macOS user, which then is the only one a link's key opens (fleet-agent
+# offload own-user, in agent/internal/offload/ownuser.go). Its machine list still has the owner's login.
+OWN_USER = "_fleetoffload"
+OWN_USERS = "~/.cache/offload/own-user.json"  # the followers that answered as OWN_USER last
 SAFE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*\Z")
 # -F none: nothing in ~/.ssh/config applies. Host keys must already be known, on both hops.
 OPTIONS = ["-F", "none", "-T"] + [a for o in (
@@ -55,6 +61,32 @@ def forward_options(port):
     return ["-o", "ExitOnForwardFailure=yes", "-R", "127.0.0.1:%d:127.0.0.1:%d" % (port, port)]
 
 
+def own_users():
+    """The followers this Mac connects to as OWN_USER. Without the file, or with one that can't be read, none."""
+    try:
+        with open(os.path.expanduser(OWN_USERS)) as f:
+            names = json.load(f)
+        return set(names) if isinstance(names, list) and all(isinstance(n, str) for n in names) else set()
+    except (OSError, ValueError):
+        return set()
+
+
+def set_own_user(machine, own):
+    path = os.path.expanduser(OWN_USERS)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".lock", "a") as lock:  # check asks every follower at once
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        names = own_users()
+        with open(path + ".new", "w") as f:
+            json.dump(sorted(names | {machine} if own else names - {machine}), f)
+        os.replace(path + ".new", path)
+
+
+def denied(code, err):
+    """Whether ssh ended because the follower itself, not the relay, turned this login down."""
+    return code == 255 and re.search(r"(?m)^[^@\s]+@localhost: Permission denied \(", err) is not None
+
+
 def ssh_argv(machine, remote, hosts=None, key=None, forward=None):
     """The ssh command that runs remote, a list of arguments, on the machine. With forward, a port of this Mac's
     is shared with the follower for as long as it runs (see forward_options); the relay hop never forwards."""
@@ -68,6 +100,8 @@ def ssh_argv(machine, remote, hosts=None, key=None, forward=None):
     if os.path.basename(key) in ADMIN_KEYS or relay_user in ADMIN_LOGINS:
         raise NoHost("offload never uses Fleet's admin key or login; " + NO_PAIR)
     relay, user, port = find_host(machine, hosts)
+    if machine in own_users():
+        user = OWN_USER
     if not SAFE.match(relay_user):
         raise NoHost("relay_user in the config isn't valid")
     base = ["ssh"] + OPTIONS + ["-i", os.path.expanduser(key)]

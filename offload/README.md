@@ -104,6 +104,74 @@ What it doesn't do:
 **Versions.** `--needs xcode` takes any Xcode. Followers can have different ones, so `check` shows each follower's
 Xcode and macOS versions when a job needs Xcode, and `--needs xcode-27` takes only that major version.
 
+## Jobs as a user of their own
+
+A link's key opens the follower owner's own account, so the leader can read and change everything in it. The owner can
+have jobs run as another macOS user instead, one that owns nothing. It's off until they turn it on. On that Mac, in a
+terminal:
+
+```
+/Applications/Fleet.app/Contents/MacOS/fleet-agent offload own-user on
+/Applications/Fleet.app/Contents/MacOS/fleet-agent offload own-user off
+/Applications/Fleet.app/Contents/MacOS/fleet-agent offload own-user status
+```
+
+Each step is shown before it runs, and `sudo` asks for an admin's password there. If a step fails, it stops. Run it
+again to carry on. No new link is needed either way: leaders notice, and connect as the other user. Every leader needs
+the Fleet this came with, or a later one. An older one can't connect while it's on. After turning it on, run
+`offload setup` on the leader, because the new user starts without tools.
+
+On does this:
+
+- It makes the user `_fleetoffload`, which is hidden and has no password, in a group of its own. It isn't an admin, and
+  it isn't in `staff`, which most home folders let in.
+- It moves the links' keys out of the owner's `~/.ssh/authorized_keys` to `/Library/FleetOffload`, which is the owner's
+  and which no job can change. A file in `/etc/ssh/sshd_config.d` has Remote Login take only those keys for
+  `_fleetoffload`. If Remote Login is limited to some users, it's added to them.
+- It keeps `_fleetoffload`'s home folder, with offload's tools, copies and jobs, in `/Library/FleetOffload/_fleetoffload`.
+- It takes other users' access to the owner's home folder away, if they had any.
+- Before it moves the keys, it logs in as `_fleetoffload` with a key of its own, and checks that the owner's home folder
+  is closed to it. If either goes wrong, the links stay as they were.
+
+Off stops everything `_fleetoffload` runs, jobs included, puts the keys back in the owner's account, and removes the
+user, its home folder and the rest.
+
+What changes for jobs while it's on:
+
+| What | While it's on |
+| --- | --- |
+| `--needs ui` and `--needs ios` | Refused, by `check` and by `run`. Nobody is ever signed in at the screen as that user, and iOS simulators need that too. `setup --here` refuses `--ui`, `--ios` and `--workhorse` there |
+| `--needs xcode` | Builds and tests that need no simulator. That user has no signing identities or login keychain |
+| `--needs docker` | Offload's own Colima, as that user. `on` is refused while the one in the owner's account runs |
+| `offload agent` | Works once a leader saves a token with `offload token --on`. The owner's `~/offload/claude-token` isn't copied. Jobs from any leader can read a token saved there |
+| Instruction files | They go to that user's `~/.claude`. Files the primary leader synced before stay in the owner's `~/.claude`, and `~/offload` stays too, so delete what you don't want |
+| Limits on the dashboard | They hold as before |
+
+`offload check` says which followers have it on.
+
+So far this has only been tested with stand-ins for the commands that change a Mac. It hasn't been turned on on a real
+one, and Docker, Xcode and agents haven't been tried as that user.
+
+What stays open:
+
+- **It protects the owner from now on.** Whatever a leader did in the owner's account before, such as adding a key or
+  something that starts at login, is still there. Turn it on before linking, or check that account first.
+- **Files that every user of the Mac can read** can be read by jobs: `/Applications`, `/Users/Shared`, most of `/tmp`,
+  Homebrew's folders, and other people's home folders if those are open. The owner's home folder is the only one closed.
+  An external disk that ignores ownership is open to every user. Jobs can also leave files in `/tmp` and
+  `/Users/Shared`, so don't open one there that you don't know.
+- **The network.** Jobs reach the internet, the Mac's own network, and whatever listens on the Mac's 127.0.0.1. A
+  database there that trusts every local connection trusts jobs too.
+- **What `ps` shows.** Any user can see every program's command line, so a secret on one isn't hidden.
+- **What a job leaves running.** It can outlive the job, or start again with `cron`, as `_fleetoffload`, until `off`.
+- **Several leaders share the one user,** so they aren't protected from each other.
+- **A flaw in macOS** that lets one user become another.
+
+While it's on, never run a worker from `~/offload/bin` yourself, as the commands elsewhere on this page do: a leader
+put it there. `offload setup` and `offload release` print the ones to use, with the worker inside Fleet.app.
+
+Turn it off before you remove Fleet.app or leave the fleet, since the command is part of it.
+
 ## How it works
 
 | File | What it does |
@@ -204,10 +272,12 @@ was made, not that the patch is right.
 ## Limits to know about
 
 - **It isn't a sandbox.** Jobs run as the same user and can use the network, read that user's files there, and change
-  the worker, tools or synced files. Use it only for trusted repos.
+  the worker, tools or synced files. Use it only for trusted repos. The follower's owner can give jobs a user that owns
+  nothing (see "Jobs as a user of their own").
 - **A link's key gives the leader that user's account on the follower.** Its entry script allows only offload's own
   requests, but one of them installs the worker the leader sends, so whoever holds the key can run anything as that
   user. Link only Macs you trust that way, and keep keys that control more, such as Fleet's admin key, off followers.
+  With a user of its own for jobs, the key opens that user's account and not the owner's.
 - **The secret filter reduces accidents but can't catch everything.** It checks names and contents. Exceptions are
   exact paths, such as `projects/app/tests/key.pem`, in `exceptions` in `~/.config/offload/config.json`.
 - **Offload only promises to stop a job's own process group.** A process that leaves it can outlive its job, and
@@ -243,7 +313,9 @@ was made, not that the patch is right.
 
 ## If a job stays locked
 
-`offload status ID` says why. Offload never stops anything for you, so check it on the other Mac.
+`offload status ID` says why. Offload never stops anything for you, so check it on the other Mac. If jobs have a user of
+their own there, its home folder is `/Library/FleetOffload/_fleetoffload`, not `$HOME`, and commands need
+`sudo -H -u _fleetoffload`.
 
 - **A container is still active** (the job is `running`). Find out what it is first. Then stop only that one, by its full
   id. The job ends by itself soon after:
