@@ -115,9 +115,10 @@ func (c *Checks) Follower(t Task) error {
 	if !ed25519Key.MatchString(t.PairKey) {
 		return problems{"the relay gave no approved key for this link"}.err()
 	}
-	entry := filepath.Join(c.Home, "offload", "entry.py")
-	keys := filepath.Join(c.Home, ".ssh", "authorized_keys")
-	if err := ownFolder(filepath.Join(c.Home, "offload")); err != nil {
+	home := linkHome(c.Home)
+	entry := filepath.Join(home, "offload", "entry.py")
+	keys := filepath.Join(home, ".ssh", "authorized_keys")
+	if err := ownFolder(filepath.Join(home, "offload")); err != nil {
 		p.add("~/offload: %v", err)
 	}
 	if data, err := ownFile(entry, false); err != nil {
@@ -126,7 +127,7 @@ func (c *Checks) Follower(t Task) error {
 		p.add("~/offload/entry.py isn't the one Fleet ships")
 	}
 	if t.Primary != nil {
-		if err := primaryIs(c.Home, *t.Primary); err != nil {
+		if err := primaryIs(home, *t.Primary); err != nil {
 			p.add("%v", err)
 		}
 	}
@@ -138,7 +139,7 @@ func (c *Checks) Follower(t Task) error {
 	if err := CheckForwards(t.Forwards); err != nil {
 		p.add("the link's ports: %v", err)
 	}
-	want := AuthorizedLine(c.Home, t.PairKey, t.Forwards)
+	want := AuthorizedLine(home, t.PairKey, t.Forwards)
 	body := strings.Fields(t.PairKey)[1]
 	found, right := 0, 0
 	for _, line := range strings.Split(string(data), "\n") {
@@ -381,10 +382,19 @@ func (c *Checks) reach(ctx context.Context, key, known string, t Task, p *proble
 	base := sshBase(key, known)
 	relay := RelayLogin + "@" + c.RelayHost
 	proxy := "/usr/bin/ssh " + strings.Join(base, " ") + " -W %h:%p " + relay
+	login := t.FollowerHost.Login
 	follower := func(remote string) (string, string, int) {
-		args := append(append([]string{}, base...), "-o", "ProxyCommand="+proxy, "-p", strconv.Itoa(t.FollowerPort),
-			t.FollowerHost.Login+"@localhost", remote)
-		return c.Exec(ctx, "/usr/bin/ssh", args...)
+		try := func() (string, string, int) {
+			args := append(append([]string{}, base...), "-o", "ProxyCommand="+proxy, "-p", strconv.Itoa(t.FollowerPort),
+				login+"@localhost", remote)
+			return c.Exec(ctx, "/usr/bin/ssh", args...)
+		}
+		out, errOut, code := try()
+		if code == 255 && login != OwnUser && strings.Contains(errOut, login+"@localhost: Permission denied (") {
+			login = OwnUser // the follower may run offload as a user of its own (ownuser.go)
+			out, errOut, code = try()
+		}
+		return out, errOut, code
 	}
 	mark := "fleet-check-" + token()
 	// 126 is the entry script refusing, so the connection itself worked.

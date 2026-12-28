@@ -25,7 +25,7 @@ import (
 
 // OffloadTree is the git tree of the offload/ folder Fleet.app bundles. A test keeps it in step with the
 // repo, and the bundle is installed only if it still has this tree.
-const OffloadTree = "25a599d7077cbab0450d736072886f0879d1c971"
+const OffloadTree = "22a0c17110cfb31f327cd5b2891b605a3c14b70e"
 
 // legacyKeyHome is the one pair key a leader had before it could lead several followers. A pair set up
 // then keeps using it until it's removed.
@@ -329,7 +329,7 @@ func Stale(home string) bool {
 	if tree := installedTree(home); tree != "" && tree != OffloadTree && fleets(home, tree) {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(home, "offload", "entry.py"))
+	data, err := os.ReadFile(filepath.Join(linkHome(home), "offload", "entry.py"))
 	return err == nil && pastEntry(data)
 }
 

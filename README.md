@@ -61,7 +61,8 @@ gives full control of the Mac's user account.
 Only a Mac's owner can give it to someone else. Admins can at most delete it, and then it has to join again from the
 Mac itself. Someone who owns Macs can't be removed from the fleet until they give them away or the Macs are deleted.
 
-Terminal and offload each give full control of that Mac's user account, so blocking only the screen keeps nobody
+Terminal and offload each give full control of that Mac's user account (offload can have [a user of its
+own](offload/README.md#jobs-as-a-user-of-their-own)), so blocking only the screen keeps nobody
 out. The relay enforces these rules: whoever has root on its host can get around them. Compute slots aren't per
 person; each Mac's Fleet app controls them.
 

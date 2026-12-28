@@ -25,6 +25,7 @@ func RemovalPlan(home string, t Task, key string) Plan {
 		return p
 	}
 	if t.Role == "follower" {
+		home := linkHome(home)
 		if key != "" {
 			p.Steps = append(p.Steps, Step{Name: "remove_pair_key", Asks: true,
 				Input: map[string]string{"path": "~/.ssh/authorized_keys", "line": AuthorizedLine(home, key, t.Forwards),
@@ -243,7 +244,7 @@ func FollowerRemoved(home, key string) error {
 	if key == "" {
 		return nil
 	}
-	data, err := os.ReadFile(filepath.Join(home, ".ssh", "authorized_keys"))
+	data, err := os.ReadFile(filepath.Join(linkHome(home), ".ssh", "authorized_keys"))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

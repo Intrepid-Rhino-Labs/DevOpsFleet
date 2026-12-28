@@ -156,7 +156,7 @@ func readAsk(path, name string) (Ask, bool) {
 func ForwardPlan(home string, t Task) Plan {
 	var p Plan
 	if t.Role == "follower" {
-		switch s, err := keyLineStep(home, t); {
+		switch s, err := keyLineStep(linkHome(home), t); {
 		case err != nil:
 			p.Problems = append(p.Problems, err.Error())
 		case s != nil:
