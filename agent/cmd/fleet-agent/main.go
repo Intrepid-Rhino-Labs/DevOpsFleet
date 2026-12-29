@@ -12,6 +12,8 @@
 //	fleet-agent slots drain               is the pause drained: has the relay seen every lease end? (JSON)
 //	fleet-agent slots boundary            is the slot network wall in force, and what installs it (JSON)
 //	fleet-agent slots prepare             install the pinned Lima the wall is made from
+//	fleet-agent offload own-user on|off   run offloaded jobs as a macOS user of their own, or as you again
+//	fleet-agent offload own-user status   which of the two it is
 //	fleet-agent check                     are Remote Login and Screen Sharing on? (JSON)
 //	fleet-agent state                     the running agent's last reported state (JSON)
 //	fleet-agent leave                     forget this Mac's key and fleet config, delete the VMs
@@ -30,6 +32,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -139,7 +142,7 @@ func logToFile() {
 }
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: fleet-agent run | enroll --relay URL [--allow-admin] [--mode M] | check | state | compute pause|resume | slots get|set|pause|resume|drain|boundary|prepare | offload status|stop | update check|install [--version V] | leave | version")
+	fmt.Fprintln(os.Stderr, "usage: fleet-agent run | enroll --relay URL [--allow-admin] [--mode M] | check | state | compute pause|resume | slots get|set|pause|resume|drain|boundary|prepare | offload status|stop|own-user on|off|status | update check|install [--version V] | leave | version")
 	os.Exit(2)
 }
 
@@ -386,8 +389,7 @@ func offloadSetup(dir string, cfg *config.Config, agentPath string, inSetup *ato
 		HostKey: func(ctx context.Context) (string, error) { return offload.HostKey(ctx, "127.0.0.1:22") },
 		Checks: &offload.Checks{Home: home, RelayHost: cfg.Relay.Host, RelayHostKey: cfg.Relay.HostKey,
 			Exec: offload.RunExec(jobLimit + 5*time.Minute), JobLimit: jobLimit},
-		// Fleet.app's own copy: the agent is Contents/MacOS/fleet-agent.
-		Bundle:   filepath.Join(filepath.Dir(filepath.Dir(agentPath)), "Resources", "offload"),
+		Bundle:   offloadBundle(agentPath),
 		Leftover: offload.LeftoverPath(dir),
 		Current:  func(ctx context.Context) (*offload.Task, error) { _, t, err := client.Task(ctx); return t, err },
 		Poll:     2 * time.Second, Wait: 15 * time.Minute,
@@ -588,8 +590,56 @@ func offloadCmd(dir string, args []string) error {
 		}
 		emit(map[string]string{"stopped": run})
 		return nil
+	case len(args) == 2 && args[0] == "own-user":
+		return ownUserCmd(dir, args[1])
 	}
-	return errors.New("usage: fleet-agent offload status | stop")
+	return errors.New("usage: fleet-agent offload status | stop | own-user on | off | status")
+}
+
+// ownUserCmd is run by this Mac's owner, in a terminal: whether offloaded jobs run as a macOS user of their own.
+func ownUserCmd(dir, what string) error {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	me, err := user.Current()
+	if err != nil {
+		return err
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	if self, err = filepath.EvalSymlinks(self); err != nil {
+		return err
+	}
+	tty, err := os.Open("/dev/tty") // where sudo asks
+	if err == nil {
+		tty.Close()
+	}
+	s := &offload.OwnUserSwitch{Home: home, User: me.Username, Dir: dir, Bundle: offloadBundle(self), Terminal: err == nil,
+		Out: os.Stdout, Exec: offload.RunExec(time.Minute),
+		Run: func(argv []string) int {
+			c := exec.Command(argv[0], argv[1:]...)
+			c.Stdin, c.Stdout, c.Stderr = os.Stdin, os.Stdout, os.Stderr
+			_ = c.Run()
+			return c.ProcessState.ExitCode() // -1 if it didn't start
+		}}
+	switch what {
+	case "on":
+		return s.On(context.Background())
+	case "off":
+		return s.Off(context.Background())
+	case "status":
+		fmt.Println(s.Status())
+		return nil
+	}
+	return errors.New("usage: fleet-agent offload own-user on | off | status")
+}
+
+// offloadBundle is Fleet.app's own copy of offload: the agent is Contents/MacOS/fleet-agent.
+func offloadBundle(agentPath string) string {
+	return filepath.Join(filepath.Dir(filepath.Dir(agentPath)), "Resources", "offload")
 }
 
 func leave(dir string) error {

@@ -3,6 +3,7 @@ package offload
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -42,7 +43,7 @@ var jobID = regexp.MustCompile(`\A[0-9a-f]{12}\z`)
 // (~/offload/jobs). A job runs while it has no result and its supervisor holds the lock on its "alive" file,
 // as offload's worker itself decides. Nothing here runs offload's code.
 func RunningJobs(home string) []Job {
-	dir := filepath.Join(home, "offload", "jobs")
+	dir := filepath.Join(jobsHome(home), "offload", "jobs")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -73,7 +74,7 @@ func RecentJobs(home string, limit int) []Job {
 	if limit <= 0 || limit > maxRecentJobs {
 		limit = maxRecentJobs
 	}
-	dir := filepath.Join(home, "offload", "jobs")
+	dir := filepath.Join(jobsHome(home), "offload", "jobs")
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil
@@ -111,14 +112,29 @@ func RecentJobs(home string, limit int) []Job {
 	return out
 }
 
-// small is a regular file's contents, if it's no bigger than maxJobFile.
-func small(path string) ([]byte, bool) {
-	st, err := os.Lstat(path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > maxJobFile {
+// openJobFile opens a regular file. A job may have put a link or a pipe there, and may run as another user than this
+// one (ownuser.go): a link would show that user this one's files, and opening a pipe would never return.
+func openJobFile(path string) (*os.File, bool) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
 		return nil, false
 	}
-	data, err := os.ReadFile(path)
-	return data, err == nil
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		f.Close()
+		return nil, false
+	}
+	return f, true
+}
+
+// small is a regular file's contents, if it's no bigger than maxJobFile.
+func small(path string) ([]byte, bool) {
+	f, ok := openJobFile(path)
+	if !ok {
+		return nil, false
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxJobFile+1))
+	return data, err == nil && len(data) <= maxJobFile
 }
 
 func readJob(path, id string) (Job, bool) {
@@ -150,12 +166,12 @@ func readJob(path, id string) (Job, bool) {
 
 // locked says something holds a lock on path: offload's supervisor holds its job's "alive" file while it runs.
 func locked(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
+	f, ok := openJobFile(path)
+	if !ok {
 		return false
 	}
 	defer f.Close()
-	err = syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB)
 	if err == nil {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		return false
