@@ -462,6 +462,11 @@ func TestOwnUserStartsOnlyWhenNothingIsGoingOn(t *testing.T) {
 
 // Fleet's own runs on a follower that has it on: setup, an update of the ports, and removal.
 func TestFleetsRunsKeepTheLinkOutOfTheOwnersAccount(t *testing.T) {
+	// Some of the tools a run looks for, such as Go and Codex, write files of their own in the home folder when asked
+	// their version. Those aren't Fleet's, so none installed on this Mac is run here.
+	tools, others := probes, agents
+	probes, agents = nil, nil
+	t.Cleanup(func() { probes, agents = tools, others })
 	_, r, calls, _, _ := runner(t)
 	h := followerHome(t)
 	keys := filepath.Join(h, ".ssh", "authorized_keys")
