@@ -62,7 +62,7 @@ func (l *Limits) take(sent json.RawMessage) {
 }
 
 func keepLimits(home string, sent []byte, set bool) error {
-	path := expand(home, limitsHome)
+	path := expand(linkHome(home), limitsHome)
 	dir := filepath.Dir(path)
 	if _, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
 		if !set {

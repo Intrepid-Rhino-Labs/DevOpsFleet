@@ -1,6 +1,6 @@
 // Sign-in and people: calls to the relay's /api/auth and /api/people, and the passkey ceremonies.
 
-async function call(method, path, body) {
+async function call(method, path, body, signal) {
   const headers = { 'X-Fleet-Request': '1' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(path, {
@@ -8,6 +8,7 @@ async function call(method, path, body) {
     headers: method === 'GET' ? {} : headers,
     body: body === undefined ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
     cache: 'no-store',
+    signal,
   });
   const text = await res.text();
   let data = null;
@@ -104,11 +105,36 @@ export async function addPasskey() {
   return call('POST', '/api/auth/passkey/register/finish', JSON.stringify(credentialJSON(cred)));
 }
 
-// Signs in with a passkey: the browser offers the ones it has for this relay.
-export async function passkeySignIn() {
-  const opts = await call('POST', '/api/auth/passkey/login/begin');
-  const cred = await navigator.credentials.get({ publicKey: requestOptions(opts.publicKey) });
-  return call('POST', '/api/auth/passkey/login/finish', JSON.stringify(credentialJSON(cred)));
+// Whether this browser has signed in with a passkey before, so the sign-in page can ask for it unprompted.
+// Only a hint: storage can be blocked, and the passkey can be gone.
+const PASSKEY_USED = 'fleet-passkey-used';
+export function passkeyUsed() {
+  try {
+    return localStorage.getItem(PASSKEY_USED) === '1';
+  } catch {
+    return false;
+  }
+}
+function rememberPasskey(used) {
+  try {
+    if (used) localStorage.setItem(PASSKEY_USED, '1');
+    else localStorage.removeItem(PASSKEY_USED);
+  } catch {}
+}
+
+// Signs in with a passkey: the browser offers the ones it has for this relay. The signal gives up on it, prompt
+// included.
+export async function passkeySignIn(signal) {
+  const opts = await call('POST', '/api/auth/passkey/login/begin', undefined, signal);
+  const cred = await navigator.credentials.get({ publicKey: requestOptions(opts.publicKey), signal });
+  try {
+    const person = await call('POST', '/api/auth/passkey/login/finish', JSON.stringify(credentialJSON(cred)), signal);
+    rememberPasskey(true);
+    return person;
+  } catch (e) {
+    if (e.status === 401) rememberPasskey(false); // the relay no longer knows it: don't keep asking for it
+    throw e;
+  }
 }
 
 // Where to go after signing in: a same-site path from ?next=, else the dashboard.

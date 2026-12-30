@@ -272,6 +272,9 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.P
 		"screens": screens, "checked": time.Now().Unix(),
 		"offload_jobs": offloadJobs(st, "offload_jobs", offloadJobsMax),
 	}
+	if fterm := get("fterm"); owns && fterm != nil {
+		view["fterm"] = fterm // the Mac's Fleet Terminal lets its owner in
+	}
 	for k, v := range s.updateFields(m, st) {
 		view[k] = v
 	}

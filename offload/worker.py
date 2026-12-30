@@ -639,11 +639,21 @@ def setup(tools, check, root=None, leader=None):
 XCODE_APP = "/Applications/Xcode.app"
 XCODE_DEV = XCODE_APP + "/Contents/Developer"
 HERE = '/usr/bin/python3 -I "$(ls -t ~/offload/bin/worker-*.py | head -1)" setup --here'
+# This Mac's owner can have offload run as a macOS user that owns nothing (fleet-agent offload own-user). That user is
+# never signed in at the screen. Fleet makes this file while it's on.
+OWN_USER = "/Library/FleetOffload/on"
+OWN_HERE = "/usr/bin/python3 -I /Applications/Fleet.app/Contents/Resources/offload/worker.py setup --here"
+SCREEN = ("ui", "ios")  # what a job asks for that needs someone signed in there: iOS simulators do too
+NO_SCREEN = "it runs offload as a macOS user of its own, which is never signed in at its screen"
 TOKEN_HOW = "in a terminal there: claude setup-token, then save it as ~/offload/claude-token (see offload's README)"
 TOKEN_OWN = "for agents from your Mac, in a terminal on it: claude setup-token, then offload token --on and this follower"
 
 
 FIRST_LAUNCH = "Xcode has components of its own to install"
+
+
+def own_user():
+    return os.path.exists(OWN_USER)
 
 
 def xcode_version(root):
@@ -669,6 +679,8 @@ def xcode_steps(root):
 def ui_state(root):
     """(ready, why not) for tests that drive the screen: this user is logged in at it, and Xcode may turn on
     automation mode without asking for a password."""
+    if own_user():
+        return False, NO_SCREEN
     ok, who = output(["/usr/bin/stat", "-f", "%Su", "/dev/console"], root, 15)
     if not ok or who != os.path.basename(os.path.expanduser("~")):
         return False, "nobody is logged in at its screen as this user"
@@ -684,7 +696,7 @@ def token_row(root, leader):
         whose = token_leader(leader, root) if leader else ""
     except Refused as e:
         return False, str(e)
-    return os.path.isfile(token_path(root, whose)), TOKEN_OWN if whose else TOKEN_HOW
+    return os.path.isfile(token_path(root, whose)), TOKEN_OWN if whose or own_user() else TOKEN_HOW
 
 
 def system_rows(root, leader=None):
@@ -711,8 +723,8 @@ def system_rows(root, leader=None):
             here.append("")
         rows.append(row("xcode", ok, version + ("; %s (setup --here)" % FIRST_LAUNCH if pending else ""),
                         "%s: setup --here" % (steps[0][0] if steps else "Xcode can't be run")))
-        ios = tool_ready("ios", root)
-        if not ios:
+        ios = not own_user() and tool_ready("ios", root)
+        if not ios and not own_user():
             here.append("--ios")
         rows.append(row("ios", ios, "Xcode's iOS platform", "Xcode's iOS platform isn't downloaded: setup --here --ios"))
     ui, why = ui_state(root)
@@ -733,8 +745,11 @@ def system_rows(root, leader=None):
         rows.append(horse)
         if fixable:
             here.append("--workhorse")
+    if own_user():
+        # Nothing a person there can change while it's on, and "needs you" would hold up every setup and update.
+        rows = [[name, "optional", NO_SCREEN] if name in SCREEN else [name, state, text] for name, state, text in rows]
     if here:
-        rows.append(["on that mac", "needs you", " ".join([HERE] + [f for f in here if f])])
+        rows.append(["on that mac", "needs you", " ".join([OWN_HERE if own_user() else HERE] + [f for f in here if f])])
     return rows
 
 
@@ -748,6 +763,10 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
     if [f for f in flags if f not in known] or len(set(flags)) != len(flags) or set(known[2:]) <= set(flags):
         stdout.write("usage: worker.py setup --here [--ios] [--ui] [--workhorse | --workhorse-undo]\n")
         return 2
+    if own_user() and set(flags) & {"--ios", "--ui", "--workhorse"}:
+        stdout.write("offload: not --ios, --ui or --workhorse here: %s. Turn that off first: fleet-agent offload "
+                     "own-user off\n" % NO_SCREEN)
+        return 75
     if not (sys.stdin.isatty() if tty is None else tty):
         stdout.write("offload: setup --here asks for a password, so run it in a terminal on this Mac\n")
         return 75
@@ -789,14 +808,14 @@ def setup_here(argv, stdout, root=None, run=None, tty=None):
         return 1
     if "--workhorse-undo" in flags and not workhorse_undo(root, do, stdout):
         return 1
-    if not os.path.isfile(token_path(root)):
+    if not own_user() and not os.path.isfile(token_path(root)):
         stdout.write("offload: no Claude token, so offload agent can't run here. To add one:\n"
                      "  claude setup-token\n"
                      "  umask 077; read -rs T; printf '%s\\n' \"$T\" > ~/offload/claude-token; unset T\n")
     left = 0
     for name, state, text in system_rows(root):
         stdout.write("%-16s %-10s %s\n" % (name, state, text))
-        left += state != "ready"
+        left += state not in ("ready", "optional")
     stdout.write("offload: setup here %s\n" % ("needs-you" if left else "ready"))
     return 1 if left else 0
 
@@ -1216,6 +1235,8 @@ def has(needs, root=None):
         out.update(xcode=xcode_version(root) or None, macos=text if ok else None)
     if "docker" in needs and not docker_ready(root):
         out["colima"] = "stopped"
+    if own_user():
+        out["own_user"] = True
     return out
 
 
@@ -1253,6 +1274,8 @@ def refusals(now, needs, limits, root=None):
             else:
                 cant = "" if docker_ready(root) else cant_start_colima(root)
                 why += [b for b in [cant or blocked(root, docker=True)] if b]
+        elif need in SCREEN and own_user():
+            why.append("it can't do %s jobs: %s" % (need, NO_SCREEN))
         elif not tool_ready(need, root):
             why.append("it doesn't have " + need)
     return why

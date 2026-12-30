@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -193,6 +194,7 @@ type mac struct {
 	mu     sync.Mutex
 	seen   []*http.Request
 	status map[string]any // what /status answers, when a test sets it
+	fterm  string         // the socket its Fleet Terminal listens on
 }
 
 func (m *mac) says(status map[string]any) {
@@ -236,6 +238,7 @@ func (m *mac) handler() http.Handler {
 			c.WriteMessage(t, append([]byte("echo:"), b...))
 		}
 	})
+	mux.Handle("/{id}/ft/", &term.Fterm{Sock: m.fterm})
 	return term.RequireAgentKey(m.cfg.AgentKey, mux)
 }
 
@@ -263,7 +266,12 @@ func (rl *relay) joinAs(owner *browser, id, mode string) *mac {
 	if err != nil {
 		rl.t.Fatal(err)
 	}
-	m := &mac{cfg: cfg, signer: signer}
+	short, err := os.MkdirTemp("/tmp", "ft") // a socket's path has to be short
+	if err != nil {
+		rl.t.Fatal(err)
+	}
+	rl.t.Cleanup(func() { os.RemoveAll(short) })
+	m := &mac{cfg: cfg, signer: signer, fterm: short + "/fleet.sock"}
 	tctx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
 	rl.t.Cleanup(cancel)

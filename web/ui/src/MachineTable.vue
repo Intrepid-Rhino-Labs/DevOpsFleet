@@ -100,6 +100,7 @@ const COLS = 11;
                 <template v-if="m.mode !== 'container'">
                   <a class="btn btn-primary" :href="may(m, 'terminal') ? `/${m.id}/` : undefined" :aria-disabled="!m.online || !may(m, 'terminal') || undefined"
                      :title="may(m, 'terminal') ? 'Open a terminal on this Mac' : `You aren't allowed a terminal here. ${askWhom(m)}.`" data-test="open-terminal">Terminal</a>
+                  <a v-if="m.online && m.fterm" class="btn whitespace-nowrap" :href="`/${m.id}/ft/`" title="The terminals open in Fleet Terminal on this Mac" data-test="open-fterm">Fleet Terminal</a>
                   <ScreenShareButton :machine="m.id" :disabled="!m.online || !may(m, 'screen')"
                                      :title="may(m, 'screen') ? undefined : `You aren't allowed its screen. ${askWhom(m)}.`" />
                 </template>

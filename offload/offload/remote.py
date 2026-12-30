@@ -36,6 +36,20 @@ def frame(request):
 
 
 def run(machine, argv, data, timeout):
+    """One request. If the follower turns the login down, its owner may have changed which user runs offload there, so
+    it's asked once more as the other one. The request hasn't run then: ssh never got in."""
+    own = machine in transport.own_users()
+    answer = ask(machine, argv, data, timeout)
+    if transport.denied(answer[0], answer[2]):
+        transport.set_own_user(machine, not own)
+        other = ask(machine, argv, data, timeout)
+        if not transport.denied(other[0], other[2]):
+            return other
+        transport.set_own_user(machine, own)
+    return answer
+
+
+def ask(machine, argv, data, timeout):
     p = transport.popen(machine, argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     try:
         out, err = p.communicate(data, timeout=timeout)

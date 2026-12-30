@@ -45,6 +45,7 @@ type Server struct {
 	// /status, which the relay reads for everyone.
 	ClaudeAccounts func() any
 	Display        http.Handler // /display; nil answers 404
+	Fterm          *Fterm       // /ft/, and the "fterm" part of /status; nil answers 404
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -120,6 +121,14 @@ func (s *Server) HangUpAll() {
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if _, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/"); strings.HasPrefix(tail, "ft/") {
+		if s.Fterm == nil {
+			http.NotFound(w, r)
+			return
+		}
+		s.Fterm.ServeHTTP(w, r)
+		return
+	}
 	if !websocket.IsWebSocketUpgrade(r) {
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/status"):
@@ -157,6 +166,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			if s.Update != nil {
 				body["update"] = s.Update()
+			}
+			if s.Fterm != nil {
+				if st := s.Fterm.Status(); st != nil {
+					body["fterm"] = st
+				}
 			}
 			writeJSON(w, http.StatusOK, body)
 		case strings.HasSuffix(r.URL.Path, "/jobs") && s.Jobs != nil:

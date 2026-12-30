@@ -96,6 +96,7 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 				problem("this Mac holds Fleet's admin key (~/.ssh/%s). The leader could use it, so it can't be a follower", admin)
 			}
 		}
+		home := linkHome(home)
 		entry := filepath.Join(home, "offload", "entry.py")
 		if data, err := os.ReadFile(entry); err == nil {
 			if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != EntrySHA {
@@ -107,7 +108,7 @@ func PlanFor(home, bundle string, t Task, relayHost, relayHostKey string) Plan {
 				Why: "The only command the link's key will be able to run on this Mac."},
 			{Name: "allow_pair_key", Asks: true, Input: map[string]string{"path": "~/.ssh/authorized_keys",
 				"line": AuthorizedLine(home, "<the key an admin approves for the leader's relay access>", t.Forwards)},
-				Why: "Lets the leader's link key reach offload's entry script here. Through it, the leader can run anything as this Mac's user."},
+				Why: "Lets the leader's link key reach offload's entry script here. " + runsAs()},
 		}
 		if t.Primary != nil { // a relay from before a follower could have several leaders doesn't say
 			if err := checkPrimary(t); err != nil {
@@ -201,6 +202,7 @@ func UpdatePlan(home string, t Task) Plan {
 	var p Plan
 	problem := func(f string, a ...any) { p.Problems = append(p.Problems, fmt.Sprintf(f, a...)) }
 	if t.Role == "follower" {
+		home := linkHome(home)
 		data, err := os.ReadFile(filepath.Join(home, "offload", "entry.py"))
 		switch sum := sha256.Sum256(data); {
 		case errors.Is(err, fs.ErrNotExist):
@@ -433,6 +435,9 @@ func (d *doer) ask(ctx context.Context, s Step, input map[string]string) error {
 
 func (d *doer) do(ctx context.Context, s Step) (string, error) {
 	home := d.r.Home
+	if d.t.Role == "follower" {
+		home = linkHome(home)
+	}
 	switch s.Name {
 	case "install_offload":
 		text, err := InstallOffload(home, d.r.Bundle)

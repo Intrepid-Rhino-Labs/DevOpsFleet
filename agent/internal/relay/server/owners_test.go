@@ -149,6 +149,9 @@ func TestEveryRouteLetsInOnlyWhoItShould(t *testing.T) {
 		for _, path := range []string{"/studio/", "/studio/screen", "/studio/display", "/studio/ws", "/studio/vnc"} {
 			check(who, "GET", path, uses, b)
 		}
+		for _, path := range []string{"/studio/ft", "/studio/ft/", "/studio/ft/ws", "/studio/ft/events", "/studio/ft/api/panes", "/studio/ft/assets/a.js"} {
+			check(who, "GET", path, owns, b)
+		}
 		if who != "the Mac's owner" && who != "an admin" && who != "the fleet's owner" {
 			check(who, "POST", "/api/machines/studio/revoke", manages, b)
 		}

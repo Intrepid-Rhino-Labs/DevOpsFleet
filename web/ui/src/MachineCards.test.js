@@ -33,6 +33,14 @@ describe('MachineCards', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
+  it('links to Fleet Terminal only on a Mac that says it lets this person in, while it is online', () => {
+    const list = machines();
+    expect(mount(MachineCards, { props: { machines: list } }).find('[data-test="open-fterm"]').exists()).toBe(false);
+    list[0].fterm = list[1].fterm = { interface: 1 };
+    const links = mount(MachineCards, { props: { machines: list } }).findAll('[data-test="open-fterm"]');
+    expect(links.map(l => l.attributes('href'))).toEqual(['/mbp/ft/']);
+  });
+
   it('is a list with one card per machine', () => {
     const w = mount(MachineCards, { props: { machines: machines() } });
     expect(w.find('ul[aria-label="Machines"]').exists()).toBe(true);

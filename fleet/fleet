@@ -269,9 +269,9 @@ read -r _ relay rport user ssh_port vnc_port extra <<<"$entry"
 echo "$id" >"$LAST"
 
 # -J ignores command-line -i for the relay hop, so build the jump explicitly. The Mac's own host key is
-# kept in your usual known_hosts, by its relay port.
+# kept in your usual known_hosts under its name and relay's: a port can go to another Mac later.
 proxy="ssh $(hop) -p $rport -W %h:%p admin@$relay"
-opts=(-i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new)
+opts=(-i "$KEY" -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o "HostKeyAlias=fleet-$id.$relay")
 
 case "$cmd" in
   terminal)

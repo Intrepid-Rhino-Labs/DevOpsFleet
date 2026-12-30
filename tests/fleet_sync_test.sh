@@ -38,6 +38,7 @@ check link_helper_accepts_new_machine 'printf "#!/bin/bash\necho \"\$*\" > $WORK
 : >"$WORK/log"
 STUB_REPLY="" fleet terminal studio
 check terminal_hops_through_admin 'grep -q "ProxyCommand=ssh -i $WORK/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$WORK/cfg/known_hosts -o StrictHostKeyChecking=yes -p 2022 -W %h:%p admin@fleet.example.com" "$WORK/log" && grep -q -- "-p 2223 studio@localhost" "$WORK/log"'
+check host_key_kept_by_name 'grep -q -- "-o HostKeyAlias=fleet-studio.fleet.example.com .*-p 2223 studio@localhost" "$WORK/log" && ! grep -q "ProxyCommand=[^@]*HostKeyAlias" "$WORK/log"'
 : >"$WORK/log"
 STUB_REPLY="" fleet screen mbp
 check screen_forwards_and_waits 'grep -q -- "StrictHostKeyChecking=yes -f -o ExitOnForwardFailure=yes -p 2022 -L 127.0.0.1:5901:localhost:5901 admin@fleet.example.com wait 20" "$WORK/log"'

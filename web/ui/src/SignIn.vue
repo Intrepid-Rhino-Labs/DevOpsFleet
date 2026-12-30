@@ -1,6 +1,6 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue';
-import { acceptInvite, addPasskey, authState, claimSetup, emailLink, nextPath, passkeySignIn, passwordSignIn, useEmailLink } from './auth.js';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { acceptInvite, addPasskey, authState, claimSetup, emailLink, nextPath, passkeySignIn, passkeyUsed, passwordSignIn, useEmailLink } from './auth.js';
 import { navigate } from './nav.js';
 import { visible } from './visible.js';
 
@@ -10,7 +10,8 @@ import { visible } from './visible.js';
 const props = defineProps({ mode: { type: String, default: 'signin' } }); // signin | setup | invite | email
 
 const state = ref(null);
-const error = ref(new URLSearchParams(window.location.search).get('signin') || '');
+const query = new URLSearchParams(window.location.search);
+const error = ref(query.get('signin') || '');
 const busy = ref(false);
 const code = ref('');
 const name = ref('');
@@ -23,6 +24,9 @@ const showPassword = ref(false);
 const emailInput = ref(null);
 const linkSent = ref(false);
 const confirmed = ref(false); // an emailed link confirmed an address
+const showOthers = ref(!!error.value); // a failed GitHub or Google sign-in comes back to where it started
+const passkeys = computed(() => !!state.value?.passkeys && !!window.PublicKeyCredential);
+const hasOthers = computed(() => !!(state.value?.passwords || state.value?.google || state.value?.github));
 
 onMounted(async () => {
   if (props.mode === 'email') {
@@ -41,12 +45,40 @@ onMounted(async () => {
     error.value = `Couldn't reach the relay (${e.message}).`;
     return;
   }
-  if (state.value.person && props.mode === 'signin') navigate(nextPath());
+  if (props.mode !== 'signin') return;
+  if (state.value.person) return navigate(nextPath());
+  // Not after signing out, which would undo it, nor over the reason another sign-in failed.
+  if (passkeys.value && !state.value.setup && !error.value && !query.has('signedout') && passkeyUsed()) askWhenFocused();
 });
+onBeforeUnmount(stopAsking);
 
 const title = computed(() => ({ setup: 'Set up your fleet', invite: 'Join this fleet', email: 'Signing in' })[props.mode] || 'Sign in to your fleet');
 
+// The passkey prompt the page opens by itself. Browsers refuse one in a page without focus (a restored or
+// background tab), so it waits for that. Any other way in takes over from it.
+let asking = null;
+function askWhenFocused() {
+  asking = new AbortController();
+  if (document.hasFocus()) askForPasskey();
+  else window.addEventListener('focus', askForPasskey, { once: true, signal: asking.signal });
+}
+function stopAsking() {
+  asking?.abort();
+  asking = null;
+}
+async function askForPasskey() {
+  const { signal } = asking;
+  try {
+    await passkeySignIn(signal);
+    if (!signal.aborted) navigate(nextPath());
+  } catch (e) {
+    // Dismissed, or the browser wants a click first: the button is there for both.
+    if (!signal.aborted && e.name !== 'NotAllowedError') error.value = e.message;
+  }
+}
+
 async function run(fn) {
+  stopAsking();
   busy.value = true;
   error.value = '';
   try {
@@ -133,29 +165,34 @@ const newPasskey = () => run(async () => {
       </div>
 
       <div v-else-if="state" class="flex flex-col gap-2">
-        <button v-if="state.passkeys" type="button" class="btn btn-primary justify-center py-2" :disabled="busy" data-test="passkey" @click="withPasskey">Sign in with a passkey</button>
-        <form v-if="state.passwords" class="mt-2 flex flex-col gap-3 border-t border-(--color-border) pt-4" data-test="password-form" @submit.prevent="withPassword">
-          <label for="email" class="flex flex-col gap-1 text-sm">Email address
-            <input id="email" ref="emailInput" v-model="email" name="email" type="email" required autocomplete="username" spellcheck="false"
-                   enterkeyhint="next" class="field" data-test="email">
-          </label>
-          <label for="current-password" class="flex flex-col gap-1 text-sm">Password
-            <span class="flex gap-2">
-              <input id="current-password" v-model="password" name="password" :type="showPassword ? 'text' : 'password'" required
-                     autocomplete="current-password" enterkeyhint="done" class="field min-w-0 flex-1" data-test="password">
-              <button type="button" class="btn" :aria-pressed="showPassword" data-test="show-password" @click="showPassword = !showPassword">{{ showPassword ? 'Hide' : 'Show' }}</button>
-            </span>
-          </label>
-          <button type="submit" class="btn btn-primary justify-center py-2" :disabled="busy" data-test="password-submit">Sign in</button>
-          <template v-if="state.email">
-            <button type="button" class="btn justify-center py-2" :disabled="busy" data-test="send-link" @click="sendLink">Email me a sign-in link instead</button>
-            <p v-if="linkSent" role="status" class="m-0 text-sm text-(--color-ok)" data-test="link-sent">
-              If that address is confirmed for someone in this fleet, a link is on its way. It works once, for 15 minutes.
-            </p>
-          </template>
-        </form>
-        <a v-if="state.google" href="/auth/google/start" class="btn justify-center py-2" data-test="google">Sign in with Google</a>
-        <a v-if="state.github" :href="`/auth/github/start`" class="btn justify-center py-2" data-test="github">Sign in with GitHub</a>
+        <button v-if="passkeys" type="button" class="btn btn-primary justify-center py-2" :disabled="busy" data-test="passkey" @click="withPasskey">Sign in with a passkey</button>
+        <button v-if="passkeys && hasOthers" type="button" aria-controls="other-methods" :aria-expanded="showOthers"
+                class="cursor-pointer self-center p-1.5 text-sm text-(--color-muted) underline underline-offset-4 hover:text-(--color-text)"
+                data-test="other-methods" @click="showOthers = !showOthers">Other methods</button>
+        <div v-if="hasOthers" v-show="showOthers || !passkeys" id="other-methods" class="flex flex-col gap-2">
+          <form v-if="state.passwords" :class="{ 'mt-2 border-t border-(--color-border) pt-4': passkeys }" class="flex flex-col gap-3" data-test="password-form" @submit.prevent="withPassword">
+            <label for="email" class="flex flex-col gap-1 text-sm">Email address
+              <input id="email" ref="emailInput" v-model="email" name="email" type="email" required autocomplete="username" spellcheck="false"
+                     enterkeyhint="next" class="field" data-test="email">
+            </label>
+            <label for="current-password" class="flex flex-col gap-1 text-sm">Password
+              <span class="flex gap-2">
+                <input id="current-password" v-model="password" name="password" :type="showPassword ? 'text' : 'password'" required
+                       autocomplete="current-password" enterkeyhint="done" class="field min-w-0 flex-1" data-test="password">
+                <button type="button" class="btn" :aria-pressed="showPassword" data-test="show-password" @click="showPassword = !showPassword">{{ showPassword ? 'Hide' : 'Show' }}</button>
+              </span>
+            </label>
+            <button type="submit" class="btn btn-primary justify-center py-2" :disabled="busy" data-test="password-submit">Sign in</button>
+            <template v-if="state.email">
+              <button type="button" class="btn justify-center py-2" :disabled="busy" data-test="send-link" @click="sendLink">Email me a sign-in link instead</button>
+              <p v-if="linkSent" role="status" class="m-0 text-sm text-(--color-ok)" data-test="link-sent">
+                If that address is confirmed for someone in this fleet, a link is on its way. It works once, for 15 minutes.
+              </p>
+            </template>
+          </form>
+          <a v-if="state.google" href="/auth/google/start" class="btn justify-center py-2" data-test="google">Sign in with Google</a>
+          <a v-if="state.github" :href="`/auth/github/start`" class="btn justify-center py-2" data-test="github">Sign in with GitHub</a>
+        </div>
         <p v-if="state.setup" class="m-0 mt-2 text-sm text-(--color-muted)" data-test="needs-setup">
           No one has set up this fleet yet. <a href="/setup" class="text-(--color-accent)">Set it up</a> with the code from the install.
         </p>
