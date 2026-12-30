@@ -195,7 +195,8 @@ struct MenuContent: View {
 struct JoinView: View {
     @ObservedObject var fleet: Fleet
     let close: () -> Void
-    @State private var allowAdmin = true
+    /// Off unless the person turns it on: the relay names the key, and it can run anything as this user.
+    @State private var allowAdmin = false
     /// The person's choice; nil until they make one, so Join can't go ahead on a default.
     @State private var picked: Fleet.Mode?
     @State private var cpus = 4
@@ -225,7 +226,10 @@ struct JoinView: View {
                     }
                     if let mode, mode != .container {
                         checklist
-                        Toggle("Let fleet admins sign in over SSH (needed for the fleet command-line tool)", isOn: $allowAdmin)
+                        Toggle("Let the fleet's admin key sign in over SSH", isOn: $allowAdmin)
+                        Text("Whoever holds that key can run anything as you. The dashboard doesn't need it, and the fleet command can use a key or password this Mac already accepts.")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     if let mode, mode != .native {
                         containerSettings
