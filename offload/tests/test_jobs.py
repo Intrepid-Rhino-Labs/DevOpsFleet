@@ -406,6 +406,51 @@ class CleanUp(unittest.TestCase):
             self.assertEqual([d for d in kept if not os.path.exists(d)], [])
             self.assertEqual(len(os.listdir(kept[-1])), 3)
 
+    def test_making_room_removes_the_least_recently_used_first(self):
+        with tempfile.TemporaryDirectory() as root:
+            now, sizes = time.time(), {}
+
+            def make(name, days_ago, gb, files=("lock", w.MARKER)):
+                d = os.path.join(root, "work", name)
+                os.makedirs(d)
+                for n in files:
+                    with open(os.path.join(d, n), "w"):
+                        pass
+                t = now - days_ago * 86400
+                os.utime(os.path.join(d, "lock") if "lock" in files else d, (t, t))
+                sizes[d] = gb
+                return d
+
+            oldest, older, old = make("1" * 16, 9, 4), make("2" * 16, 5, 4), make("3" * 16, 3, 4)
+            recent = make("4" * 16, 0.5, 30)
+            held = make("5" * 16, 10, 30)
+            stranger = make("6" * 16, 20, 30, files=("lock",))
+
+            def free():
+                return 10 + sum(gb for d, gb in sizes.items() if not os.path.exists(d))
+
+            with open(os.path.join(held, "lock")) as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                w.make_room(root, 20, free)
+            # 10 free, wanting 20 + 5: the oldest two go (18), the held one is skipped, and the third makes 22,
+            # still short, but the one used half a day ago stays, as does a folder that isn't a workspace.
+            self.assertEqual([os.path.exists(d) for d in (oldest, older, old, recent, held, stranger)],
+                             [False, False, False, True, True, True])
+
+    def test_making_room_does_nothing_with_room_to_spare_or_no_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            d = os.path.join(root, "work", "1" * 16)
+            os.makedirs(d)
+            for n in ("lock", w.MARKER):
+                with open(os.path.join(d, n), "w"):
+                    pass
+                os.utime(os.path.join(d, n), (1, 1))
+            for need in (20, None, "20", True):
+                w.make_room(root, need, lambda: 20)
+            self.assertTrue(os.path.exists(d))
+            w.make_room(root, 21, lambda: 20)
+            self.assertFalse(os.path.exists(d))
+
     def test_clean_workspace_keeps_the_lock_and_does_not_follow_links(self):
         with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as outside:
             root = os.path.realpath(root)
