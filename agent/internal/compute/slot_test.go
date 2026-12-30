@@ -92,6 +92,13 @@ func stubLima(t *testing.T) (dir, home string) {
 	// A stand-in fleet-agent: its slot-watchdog only records that it was started.
 	os.WriteFile(filepath.Join(dir, "fleet-agent"), []byte("#!/bin/sh\necho \"$*\" >>\"$3/calls\"\n"), 0o755)
 	home = filepath.Join(dir, "slots-home")
+	// A stand-in can outlive its test, as a watchdog outlives the agent. Moving its folder away first keeps it
+	// from adding calls to one that's being removed.
+	t.Cleanup(func() {
+		if err := os.Rename(home, home+"-done"); err != nil && !os.IsNotExist(err) {
+			t.Error(err)
+		}
+	})
 	return dir, home
 }
 
