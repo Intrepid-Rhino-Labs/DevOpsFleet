@@ -55,6 +55,11 @@ job at a time. A job that has started isn't stopped by them. Another person's li
 Fleet and an offload that follow these limits. They hold for people using offload as it is, and aren't a barrier: offload
 gives full control of the Mac's user account.
 
+A relay can also be for Fleet Terminal only (below). To see your Macs on such a relay in a Fleet dashboard, make a key on
+its account page and paste it into the dashboard under Fleet Terminal. The dashboard then lists the Macs you own there,
+for you alone, and links to them. Their terminals open at that relay and never pass through your fleet's. The key can
+list those Macs and nothing else, and either side can end it.
+
 | Role | Adds Macs | Updates and deletes anyone's Macs | Manages people |
 |---|---|---|---|
 | Member | no | no | no |
@@ -84,6 +89,17 @@ The install prints a one-time code for `https://HOST/setup`, where you become th
 lists its options (another SSH port, GitHub and Google sign-in, email). Macs join from the dashboard's Add a
 Mac page once a Fleet.app release is published there with `release/release.sh`. Moving an older TunnelKit
 relay in place: `docs/relay-move.md`.
+
+### One for Fleet Terminal only
+
+`install.sh --only-terminals --host terminals.example.com` sets up a relay on which people add Macs that run Fleet
+Terminal, use those terminals in a browser, and share them with each other, Mac by Mac. It has no other part of Fleet.
+In Fleet Terminal, choose Use in a Browser… and enter the relay's address.
+
+Fleet Terminal's page comes from its makers' releases on GitHub. The relay takes it only with their signature, and looks
+for a newer one every day. A relay for all of Fleet doesn't have the page at first: `sudo -u fleet-relay fleet-relay
+fterm-page` gets it there, and keeps it up to date from then on. Whoever has root on the relay's host can see what
+passes through it, these terminals included.
 
 ## Releasing Fleet.app
 

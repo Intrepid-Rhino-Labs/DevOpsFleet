@@ -29,6 +29,10 @@ func (s *Server) terminalRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/machines/{id}/access", s.hidden(s.getAccess))
 	mux.HandleFunc("PUT /api/machines/{id}/access", s.hidden(s.putAccess))
 	mux.HandleFunc("POST /api/machines/{id}/owner", s.hidden(s.giveMachine))
+	mux.HandleFunc("GET /api/list-keys", s.myListKeys)
+	mux.HandleFunc("POST /api/list-keys", s.makeListKey)
+	mux.HandleFunc("DELETE /api/list-keys/{id}", s.dropListKey)
+	mux.HandleFunc("GET /api/list", s.list)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { httpx.Error(w, httpx.Fail(404, "not found")) })
 	mux.HandleFunc("/", s.terminalRest)
 }

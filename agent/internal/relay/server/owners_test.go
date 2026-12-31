@@ -69,6 +69,8 @@ var routeRules = map[string]string{
 	"GET /api/machines/{id}/access": owns, "PUT /api/machines/{id}/access": owns, "POST /api/machines/{id}/owner": owns,
 	"POST /api/machines/{id}/screens/{n}/end": owns, // and whoever shares it: tested apart
 	"POST /api/machines/{id}/update":          manages, "POST /api/machines/{id}/auto-update": manages,
+	// Each person has their own, and is answered with nothing of another's (connected_test.go).
+	"GET /api/terminal-relays": signedIn, "POST /api/terminal-relays": signedIn, "DELETE /api/terminal-relays/{id}": signedIn,
 	"POST /api/agent/update": open, "GET /api/vault": signedIn, "PUT /api/vault/passkey": signedIn, "/api/vault/{id}": signedIn,
 	"GET /api/layout/{id}": uses, "PUT /api/layout/{id}": uses,
 	"GET /api/slots": open, "POST /api/slots/leases": open, "POST /api/slots/leases/{id}/renew": open, "DELETE /api/slots/leases/{id}": open,

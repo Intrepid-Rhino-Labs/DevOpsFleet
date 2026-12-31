@@ -11,6 +11,7 @@ const auth = { authState: vi.fn(async () => state) };
 vi.mock('./auth.js', () => auth);
 vi.mock('./MachineTable.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./OffloadPairs.vue', () => ({ default: { template: '<div />' } }));
+vi.mock('./ConnectedTerminals.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./PendingMachines.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('./VersionFooter.vue', () => ({ default: { template: '<footer />' } })); // it asks /api/auth/state too
 

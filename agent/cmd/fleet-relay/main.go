@@ -3,6 +3,7 @@
 //
 //	fleet-relay serve       run the relay (the systemd unit runs this)
 //	fleet-relay setup-code  print a one-time code that makes its bearer the owner (or recovers the owner)
+//	fleet-relay fterm-page  get the page of Fleet Terminal, a Mac app, from its makers and keep it up to date
 //	fleet-relay version
 package main
 
@@ -82,7 +83,7 @@ func main() {
 	log.SetFlags(0)
 	data := flag.String("data", "/var/lib/fleet-relay", "the relay's state folder")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: fleet-relay [-data DIR] serve | check | setup-code | import-tunnelkit | firewall apply|show | version")
+		fmt.Fprintln(os.Stderr, "usage: fleet-relay [-data DIR] serve | check | setup-code | import-tunnelkit | fterm-page | firewall apply|show | version")
 	}
 	flag.Parse()
 	dir := store.Dir(*data)
@@ -108,6 +109,16 @@ func main() {
 			log.Fatalf("fleet-relay: import: %v", err)
 		}
 		fmt.Printf("fleet-relay: imported the TunnelKit relay into %s\n", dir)
+	case "fterm-page":
+		v, changed, err := (&server.Page{Dir: dir}).Update(context.Background())
+		if err != nil {
+			log.Fatalf("fleet-relay: Fleet Terminal's page: %v", err)
+		}
+		if changed {
+			fmt.Printf("fleet-relay: Fleet Terminal's page is now %s\n", v)
+		} else {
+			fmt.Printf("fleet-relay: Fleet Terminal's page is %s, the newest\n", v)
+		}
 	case "firewall":
 		if err := firewall(dir, adminaccess.HostConfig, flag.Arg(1)); err != nil {
 			log.Fatalf("fleet-relay: firewall: %v", err)
@@ -300,6 +311,8 @@ func serve(dir store.Dir) error {
 	if !s.OnlyTerminals {
 		go s.RunRefresh(context.Background()) // leases and offload requests end unprompted
 	}
+
+	go (&server.Page{Dir: dir}).Keep(context.Background(), log.Printf)
 
 	sshLn, err := net.Listen("tcp", set.SSHAddr)
 	if err != nil {

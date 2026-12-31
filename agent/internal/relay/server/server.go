@@ -16,6 +16,7 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/relay/adminaccess"
@@ -64,6 +65,10 @@ type Server struct {
 	StatusOf func(ctx context.Context, m *machines.Machine) map[string]any
 	Gateway  *sshgw.Gateway
 	said     limitsSaid
+	listMu   sync.Mutex // list_keys.json and connected.json
+	heard    sync.Map   // what connected relays answered, by connection
+	// Outside, when set, fetches from connected relays instead (tests).
+	Outside *http.Client
 	// AccountsOf, when set, stands in for reading a Mac's /claude-accounts through its tunnel (tests).
 	AccountsOf func(m *machines.Machine) map[string]any
 	// Static is the dashboard as built: index.html, join.html, term.html, screen.html, assets/, static/.
@@ -106,6 +111,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/machines/{id}/update", s.askUpdate)
 	mux.HandleFunc("POST /api/machines/{id}/auto-update", s.setAutoUpdate)
 	mux.HandleFunc("POST /api/agent/update", s.agentUpdate)
+	mux.HandleFunc("GET /api/terminal-relays", s.myConnected)
+	mux.HandleFunc("POST /api/terminal-relays", s.connect)
+	mux.HandleFunc("DELETE /api/terminal-relays/{id}", s.disconnect)
 	mux.HandleFunc("GET /api/vault", s.vaultIndex)
 	mux.HandleFunc("PUT /api/vault/passkey", s.vaultPasskey)
 	mux.HandleFunc("/api/vault/{id}", s.vaultMachine)
@@ -157,10 +165,10 @@ func public(p string) bool {
 }
 
 // keyed: a route that authenticates its caller by a key in a header, never by a cookie: Macs' agents (their
-// agent key) and slot consumers (their API key). A page on another site can't make those requests with
+// agent key), slot consumers (their API key) and dashboards elsewhere (a list key). A page on another site can't make those requests with
 // a key it doesn't have, so they need no X-Fleet-Request either.
 func keyed(p string) bool {
-	return strings.HasPrefix(p, "/api/agent/") || p == "/api/slots" || strings.HasPrefix(p, "/api/slots/")
+	return p == "/api/list" || strings.HasPrefix(p, "/api/agent/") || p == "/api/slots" || strings.HasPrefix(p, "/api/slots/")
 }
 
 // gate signs requests in. Every write needs X-Fleet-Request: 1, which a page on another site can't send

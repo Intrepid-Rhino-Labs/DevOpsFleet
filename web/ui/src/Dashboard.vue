@@ -7,6 +7,7 @@ import { addsMacs, manages } from './rights.js';
 import MachineTable from './MachineTable.vue';
 import MachineCards from './MachineCards.vue';
 import OffloadPairs from './OffloadPairs.vue';
+import ConnectedTerminals from './ConnectedTerminals.vue';
 import UpdateAll from './UpdateAll.vue';
 import PendingMachines from './PendingMachines.vue';
 import VersionFooter from './VersionFooter.vue';
@@ -136,6 +137,7 @@ const summary = computed(() => {
       <div class="mt-8">
         <OffloadPairs :machines="machines || []" @waiting="setWaiting" @pairs="p => (pairs = p)" />
       </div>
+      <ConnectedTerminals v-if="me && !oldRelay" />
 
       <p class="mt-6 text-xs text-(--color-faint)">
         Sessions keep running after you close the page. Screen sharing shows whoever is logged in at the Mac.
