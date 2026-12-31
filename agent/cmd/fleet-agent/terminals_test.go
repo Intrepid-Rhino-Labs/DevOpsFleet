@@ -55,3 +55,30 @@ func TestAMacThatSharesOnlyItsTerminalsAnswersNothingElse(t *testing.T) {
 		}
 	}
 }
+
+// Fleet Terminal's own agent is let in through a socket of its own, and never through the one for Fleet's app.
+func TestTheAgentOfFleetTerminalUsesItsOwnSocket(t *testing.T) {
+	home, err := os.MkdirTemp("/tmp", "ft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(home)
+	for sock, answer := range map[string]string{filepath.Join(home, term.FtermSock): `{"interface": 7}`, filepath.Join(home, "own.sock"): `{"interface": 2}`} {
+		os.MkdirAll(filepath.Dir(sock), 0o700)
+		l, err := net.Listen("unix", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+		go http.Serve(l, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(answer)) }))
+	}
+	for env, want := range map[string]float64{filepath.Join(home, "own.sock"): 2, "": 7} {
+		t.Setenv(term.FtermSockEnv, env)
+		rec := httptest.NewRecorder()
+		terminalsHandler(home, func() any { return nil }).ServeHTTP(rec, httptest.NewRequest("GET", "/m/ft/api/interface", nil))
+		var b map[string]float64
+		if json.Unmarshal(rec.Body.Bytes(), &b); b["interface"] != want {
+			t.Errorf("with %q: %s", env, rec.Body)
+		}
+	}
+}

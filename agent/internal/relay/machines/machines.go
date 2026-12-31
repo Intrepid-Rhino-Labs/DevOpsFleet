@@ -25,14 +25,18 @@ import (
 )
 
 const (
-	MaxIndex          = 63
-	PendingTTL        = time.Hour
-	DecidedTTL        = time.Hour
-	MaxPending        = 5
-	MaxPendingPerNet  = 2
-	EnrollPerNetPerHr = 10
-	AgentsAPIPort     = 7700
-	pairingAlphabet   = "ACDEFGHJKLMNPQRTUVWXY34679" // no look-alikes (0/O, 1/I/L, 2/Z, 5/S, 8/B)
+	MaxIndex         = 63
+	PendingTTL       = time.Hour
+	DecidedTTL       = time.Hour
+	MaxPending       = 5
+	MaxPendingPerNet = 2
+	// A relay for Fleet Terminal only is joined from a public app, and lists nobody's waiting Macs, so more may wait. Those
+	// of one provider's customer (an IPv6 /48 holds 65,536 networks) can't take all the room.
+	MaxPendingTerminals = 50
+	MaxPendingPerSite   = 6
+	EnrollPerNetPerHr   = 10
+	AgentsAPIPort       = 7700
+	pairingAlphabet     = "ACDEFGHJKLMNPQRTUVWXY34679" // no look-alikes (0/O, 1/I/L, 2/Z, 5/S, 8/B)
 )
 
 const (
@@ -70,7 +74,8 @@ var ReservedIDs = map[string]bool{"api": true, "assets": true, "static": true, "
 	"oauth2": true, "screen": true, "vendor": true, "machines": true, "enrollments": true, "vault": true,
 	"layouts": true, "passkey": true, "compute": true, "slots": true,
 	// The Go relay's own routes and files.
-	"auth": true, "setup": true, "invite": true, "users": true, "sessions": true, "download": true}
+	"auth": true, "setup": true, "invite": true, "users": true, "sessions": true, "download": true,
+	"signin": true, "people": true}
 
 // Ports on the relay for a machine's index. The relay holds none of them open: each is a route to the Mac's
 // tunnel connection (see the sshgw package). ws was websockify's and is kept for the dashboard's data.
@@ -189,6 +194,9 @@ func fail(code int, format string, a ...any) error { return &Error{code, fmt.Spr
 type Registry struct {
 	Dir store.Dir
 	Now func() time.Time
+	// OnlyTerminals: this relay is for Fleet Terminal and nothing else, so Macs join in that mode only, and an owner may
+	// let others use its terminals.
+	OnlyTerminals bool
 	// AgentsKeySet says whether the relay has an agents server's key, which container modes need.
 	AgentsKeySet func() bool
 
@@ -310,6 +318,9 @@ func (r *Registry) saveEnrollments(items []*Enrollment) error {
 
 // ModesOffered are the modes a Mac may join in: a container VM is only of use to an agents server.
 func (r *Registry) ModesOffered() []string {
+	if r.OnlyTerminals {
+		return []string{ModeTerminals}
+	}
 	if r.AgentsKeySet != nil && r.AgentsKeySet() {
 		return []string{ModeNative, ModeContainer, ModeBoth, ModeTerminals}
 	}
@@ -327,6 +338,16 @@ func NetBucket(ip string) string {
 		return a.String()
 	}
 	p, _ := a.Prefix(64)
+	return p.String()
+}
+
+// site counts an IPv6 address by its /48, the most that one customer is usually given.
+func site(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil || a.Unmap().Is4() {
+		return NetBucket(ip)
+	}
+	p, _ := a.Prefix(48)
 	return p.String()
 }
 
@@ -380,6 +401,9 @@ func (r *Registry) Join(req JoinRequest, ip string) (*Started, error) {
 	if req.Mode != ModeNative && req.Mode != ModeContainer && req.Mode != ModeBoth && req.Mode != ModeTerminals {
 		return nil, fail(400, "mode must be native, container, both or terminals")
 	}
+	if r.OnlyTerminals && req.Mode != ModeTerminals {
+		return nil, fail(400, "this relay is for Fleet Terminal only: add the Mac from Fleet Terminal's own menu")
+	}
 	if !slices.Contains(r.ModesOffered(), req.Mode) {
 		return nil, fail(400, "this fleet has no agents server, so Macs join for terminal and screen only")
 	}
@@ -405,7 +429,7 @@ func (r *Registry) Join(req JoinRequest, ip string) (*Started, error) {
 			return nil, fail(409, "this key already belongs to a machine")
 		}
 	}
-	pending, sameNet := 0, 0
+	pending, sameNet, sameSite, codes := 0, 0, 0, map[string]bool{}
 	for _, e := range items {
 		if e.Status != "pending" {
 			continue
@@ -414,6 +438,10 @@ func (r *Registry) Join(req JoinRequest, ip string) (*Started, error) {
 			return nil, fail(409, "this key is already waiting for approval")
 		}
 		pending++
+		codes[e.PairingCode] = true
+		if site(e.IP) == site(ip) {
+			sameSite++
+		}
 		if NetBucket(e.IP) == NetBucket(ip) {
 			sameNet++
 		}
@@ -421,13 +449,24 @@ func (r *Registry) Join(req JoinRequest, ip string) (*Started, error) {
 	if sameNet >= MaxPendingPerNet {
 		return nil, fail(429, "this network already has requests waiting for approval")
 	}
-	if pending >= MaxPending {
+	most := MaxPending
+	if r.OnlyTerminals {
+		most = MaxPendingTerminals
+		if sameSite >= MaxPendingPerSite {
+			return nil, fail(429, "this network already has requests waiting for approval")
+		}
+	}
+	if pending >= most {
 		return nil, fail(429, "too many machines waiting for approval")
+	}
+	code := pairingCode()
+	for codes[code] { // a code alone has to say which Mac it is (Find)
+		code = pairingCode()
 	}
 	token := NewKey()
 	e := &Enrollment{Hostname: req.Hostname, Model: req.Model, Arch: req.Arch, OS: req.OS, MacUser: req.MacUser,
 		Pubkey: req.Pubkey, Mode: req.Mode, Request: randomURL(16), Token: TokenHash(token),
-		PairingCode: pairingCode(), IP: ip, Created: float64(now.UnixNano()) / 1e9, Status: "pending"}
+		PairingCode: code, IP: ip, Created: float64(now.UnixNano()) / 1e9, Status: "pending"}
 	if err := r.saveEnrollments(append(items, e)); err != nil {
 		return nil, err
 	}
@@ -498,22 +537,81 @@ func (r *Registry) Pending() ([]PendingView, error) {
 		if e.Status != "pending" {
 			continue
 		}
-		mode := e.Mode
-		if mode == "" {
-			mode = ModeNative
-		}
-		sid := strings.Trim(notIDChar.ReplaceAllString(strings.ToLower(e.Hostname), "-"), "-")
-		if len(sid) > 32 {
-			sid = sid[:32]
-		}
-		if sid == "" {
-			sid = "mac"
-		}
-		out = append(out, PendingView{Request: e.Request, Hostname: e.Hostname,
-			Model: e.Model, Arch: e.Arch, OS: e.OS, MacUser: e.MacUser, IP: e.IP, Mode: mode,
-			Fingerprint: Fingerprint(e.Pubkey), Age: int64(t - e.Created), SuggestedID: sid})
+		out = append(out, viewOf(e, t))
 	}
 	return out, nil
+}
+
+func viewOf(e *Enrollment, now float64) PendingView {
+	mode := e.Mode
+	if mode == "" {
+		mode = ModeNative
+	}
+	sid := strings.Trim(notIDChar.ReplaceAllString(strings.ToLower(e.Hostname), "-"), "-")
+	if len(sid) > 32 {
+		sid = strings.Trim(sid[:32], "-")
+	}
+	if sid == "" {
+		sid = "mac"
+	}
+	return PendingView{Request: e.Request, Hostname: e.Hostname,
+		Model: e.Model, Arch: e.Arch, OS: e.OS, MacUser: e.MacUser, IP: e.IP, Mode: mode,
+		Fingerprint: Fingerprint(e.Pubkey), Age: int64(now - e.Created), SuggestedID: sid}
+}
+
+// Found is the waiting Mac a code belongs to. Its SuggestedID is free. Mine is a Mac the person has already under the same
+// name: this may be that one, joining again.
+type Found struct {
+	PendingView
+	Mine *Mine `json:"mine,omitempty"`
+}
+
+type Mine struct {
+	ID    string `json:"id"`
+	Label string `json:"label"`
+}
+
+// Find is the waiting Mac that shows code, for a relay that lists none of them. Wrong codes count as they do in Approve.
+func (r *Registry) Find(code string, by By) (*Found, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	items, err := r.loadEnrollments(now)
+	if err != nil {
+		return nil, err
+	}
+	if r.tooManyCodes(by.ID, now) {
+		return nil, fail(429, "too many wrong codes; try again in an hour")
+	}
+	i := slices.IndexFunc(items, func(e *Enrollment) bool { return e.Status == "pending" && SameCode(code, e.PairingCode) })
+	if i < 0 {
+		r.wrong[by.ID] = append(r.wrong[by.ID], now)
+		return nil, fail(404, "no Mac is waiting with that code: check it on the Mac, or ask there for a new one")
+	}
+	reg, err := r.load()
+	if err != nil {
+		return nil, err
+	}
+	o, err := r.loadOwners()
+	if err != nil {
+		return nil, err
+	}
+	f := &Found{PendingView: viewOf(items[i], float64(now.UnixNano())/1e9)}
+	taken := map[string]*Machine{}
+	for _, m := range reg {
+		if m.Status == "active" {
+			taken[m.ID] = m
+		}
+	}
+	if m := taken[f.SuggestedID]; m != nil && o.Owns(by.ID, m) {
+		f.Mine = &Mine{ID: m.ID, Label: m.Label}
+	}
+	base := f.SuggestedID
+	for n := 2; taken[f.SuggestedID] != nil || ReservedIDs[f.SuggestedID]; n++ {
+		end := fmt.Sprintf("-%d", n)
+		f.SuggestedID = strings.TrimRight(base[:min(len(base), 32-len(end))], "-") + end
+	}
+	return f, nil
 }
 
 // By is the person who approves a Mac.

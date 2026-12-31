@@ -20,9 +20,12 @@ const (
 	Terminal = "terminal" // the web terminal, and SSH through the relay
 	Screen   = "screen"   // screen sharing, in the browser or the Mac's own app
 	Offload  = "offload"  // the person's own Macs may send jobs to it
+	// FleetTerminal: the terminals of the Fleet Terminal app, on a relay for that only (Registry.OnlyTerminals). As full
+	// control as Terminal. It is given to people by name, never to everyone.
+	FleetTerminal = "fleet-terminal"
 )
 
-// Uses is every permission.
+// Uses is every permission a whole Mac has.
 var Uses = []string{Terminal, Screen, Offload}
 
 // wrongCodesPerHour is how many wrong pairing codes one person may type in an hour.
@@ -46,6 +49,19 @@ type Owners struct {
 	// Since is when the file was first written, so the changeover from Macs without owners happens once.
 	Since int64             `json:"since"`
 	Macs  map[string]*owned `json:"macs"`
+
+	onlyTerminals bool // of the Registry it was read by
+}
+
+// uses is what there is to allow on m.
+func (o *Owners) uses(m *Machine) []string {
+	switch {
+	case o.onlyTerminals && m.ModeOf() == ModeTerminals:
+		return []string{FleetTerminal}
+	case !o.onlyTerminals && (WholeMac(m.ModeOf()) || RunsVM(m.ModeOf())):
+		return Uses
+	}
+	return nil // to its owner either
 }
 
 func (o *Owners) of(m *Machine) *owned {
@@ -72,18 +88,17 @@ func (o *Owners) Owns(person string, m *Machine) bool { return person != "" && o
 // Allowed is what person may do with m.
 func (o *Owners) Allowed(person string, m *Machine) []string {
 	e := o.of(m)
-	switch {
-	case e == nil || person == "":
+	if e == nil || person == "" {
 		return []string{}
-	case !WholeMac(m.ModeOf()) && !RunsVM(m.ModeOf()): // nothing here to allow, to its owner either
-		return []string{}
-	case e.Owner == person:
-		return slices.Clone(Uses)
+	}
+	uses := o.uses(m)
+	if e.Owner == person {
+		return append([]string{}, uses...)
 	}
 	if own, set := e.Access.People[person]; set {
-		return cleanUses(own)
+		return cleanUses(own, uses)
 	}
-	return cleanUses(e.Access.Everyone)
+	return cleanUses(e.Access.Everyone, everyone(uses))
 }
 
 // May says whether person may use m this way.
@@ -95,18 +110,24 @@ func (o *Owners) May(person string, m *Machine, use string) bool {
 func (o *Owners) Access(m *Machine) Access {
 	out := Access{Everyone: []string{}, People: map[string][]string{}}
 	if e := o.of(m); e != nil {
-		out.Everyone = cleanUses(e.Access.Everyone)
+		all := o.uses(m)
+		out.Everyone = cleanUses(e.Access.Everyone, everyone(all))
 		for id, uses := range e.Access.People {
-			out.People[id] = cleanUses(uses)
+			out.People[id] = cleanUses(uses, all)
 		}
 	}
 	return out
 }
 
-// cleanUses is the permissions in list that exist, each once, in order.
-func cleanUses(list []string) []string {
+// everyone is what of uses may be allowed to everyone at once.
+func everyone(uses []string) []string {
+	return slices.DeleteFunc(slices.Clone(uses), func(u string) bool { return u == FleetTerminal })
+}
+
+// cleanUses is the permissions in list that are among all, each once, in order.
+func cleanUses(list, all []string) []string {
 	out := []string{}
-	for _, u := range Uses {
+	for _, u := range all {
 		if slices.Contains(list, u) {
 			out = append(out, u)
 		}
@@ -124,6 +145,7 @@ func (r *Registry) loadOwners() (*Owners, error) {
 	if o.Macs == nil {
 		o.Macs = map[string]*owned{}
 	}
+	o.onlyTerminals = r.OnlyTerminals
 	return o, nil
 }
 
@@ -212,7 +234,14 @@ func (r *Registry) owns(id, by string) (*Machine, error) {
 // SetAccess replaces who may do what with a Mac. exists says whether a person is in the fleet.
 func (r *Registry) SetAccess(id, by string, a Access, exists func(id string) bool) error {
 	return r.own(id, by, func(e *owned) error {
-		next := Access{Everyone: cleanUses(a.Everyone), People: map[string][]string{}}
+		all := Uses
+		if r.OnlyTerminals {
+			all = []string{FleetTerminal}
+			if len(a.Everyone) > 0 {
+				return fail(400, "a Mac's terminals are shared with people by name, not with everyone")
+			}
+		}
+		next := Access{Everyone: cleanUses(a.Everyone, all), People: map[string][]string{}}
 		lists := [][]string{a.Everyone}
 		for person, uses := range a.People {
 			if !exists(person) {
@@ -220,13 +249,13 @@ func (r *Registry) SetAccess(id, by string, a Access, exists func(id string) boo
 			}
 			lists = append(lists, uses)
 			if person != e.Owner {
-				next.People[person] = cleanUses(uses)
+				next.People[person] = cleanUses(uses, all)
 			}
 		}
 		for _, uses := range lists {
 			for _, u := range uses {
-				if !slices.Contains(Uses, u) {
-					return fail(400, "a permission is one of %s", strings.Join(Uses, ", "))
+				if !slices.Contains(all, u) {
+					return fail(400, "a permission is one of %s", strings.Join(all, ", "))
 				}
 			}
 		}

@@ -9,9 +9,12 @@ import ConfirmButton from './ConfirmButton.vue';
 import VersionFooter from './VersionFooter.vue';
 import { navigate } from './nav.js';
 import { addsMacs } from './rights.js';
+import { onlyTerminals } from './product.js';
 import { visible } from './visible.js';
+import BrandMark from './BrandMark.vue';
 
 // The people page: your own sign-in methods and SSH keys, and for admins everyone in the fleet and invites.
+const terminals = onlyTerminals(); // then there are no SSH keys, and no Fleet to install
 const state = ref(null);
 const me = ref(null);
 const people = ref([]);
@@ -21,7 +24,7 @@ const error = ref('');
 const busy = ref(false);
 const keyText = ref('');
 const keyName = ref('');
-const inviteRole = ref('member');
+const inviteRole = ref(terminals ? 'contributor' : 'member');
 const inviteLink = ref('');
 const copied = ref(false);
 const emailText = ref('');
@@ -38,7 +41,7 @@ async function load() {
   state.value = await authState();
   me.value = state.value.person;
   if (!me.value) return navigate('/signin?next=%2Fpeople');
-  keys.value = await listKeys();
+  if (!terminals) keys.value = await listKeys();
   if (isAdmin(me.value)) [people.value, invites.value] = await Promise.all([listPeople(), listInvites()]);
 }
 
@@ -146,12 +149,10 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
 <template>
   <div class="flex min-h-screen flex-col bg-(--color-bg)">
     <header class="mx-auto flex w-full max-w-[960px] items-center justify-between px-4 py-4 sm:px-7">
-      <a href="/" class="flex items-center gap-2.5 font-mono text-base font-semibold tracking-wide">
-        <span class="grid size-6.5 place-items-center rounded-md bg-(--color-accent) text-xs font-extrabold text-(--color-accent-ink)">&gt;_</span>
-        fleet
-      </a>
-      <nav class="flex items-center gap-4" aria-label="Fleet">
-        <a v-if="addsMacs(me?.role)" href="/join" target="_blank" rel="noopener" class="text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="install">Install Fleet</a>
+      <a href="/" class="no-underline"><BrandMark /></a>
+      <nav class="flex items-center gap-4" aria-label="Main">
+        <a v-if="terminals" href="/" class="text-sm text-(--color-muted) no-underline hover:text-(--color-text)">Macs</a>
+        <a v-if="!terminals && addsMacs(me?.role)" href="/join" target="_blank" rel="noopener" class="text-sm text-(--color-muted) no-underline hover:text-(--color-text)" data-test="install">Install Fleet</a>
         <button type="button" class="btn" data-test="sign-out" @click="leave">Sign out</button>
       </nav>
     </header>
@@ -160,7 +161,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
       <p v-if="error" role="alert" class="mb-4 rounded-lg border border-(--color-danger)/40 px-3 py-2 text-sm text-(--color-danger)" data-test="error">{{ visible(error) }}</p>
 
       <h1 class="m-0 mb-1 text-3xl font-semibold tracking-tight">{{ visible(me.name) }}</h1>
-      <p class="mt-0 mb-6 text-(--color-muted)" data-test="my-role">{{ roleName(me.role) }} of this fleet</p>
+      <p class="mt-0 mb-6 text-(--color-muted)" data-test="my-role">{{ roleName(me.role) }} of this {{ terminals ? 'relay' : 'fleet' }}</p>
 
       <section class="mb-8 rounded-xl border border-(--color-border) bg-(--color-panel) p-5">
         <h2 class="m-0 mb-3 text-base font-semibold">How you sign in</h2>
@@ -223,7 +224,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
         </form>
       </section>
 
-      <section class="mb-8 rounded-xl border border-(--color-border) bg-(--color-panel) p-5">
+      <section v-if="!terminals" class="mb-8 rounded-xl border border-(--color-border) bg-(--color-panel) p-5">
         <h2 class="m-0 mb-1 text-base font-semibold">Your SSH keys</h2>
         <p class="mt-0 mb-3 text-sm text-(--color-muted)">
           These keys reach the Macs you're allowed to use, through the relay's <code class="font-mono">admin</code> login.
@@ -244,12 +245,12 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
         </form>
       </section>
 
-      <AdminAccess v-if="isAdmin(me)" />
+      <AdminAccess v-if="isAdmin(me) && !terminals" />
 
       <section v-if="isAdmin(me)" class="rounded-xl border border-(--color-border) bg-(--color-panel) p-5" data-test="people">
-        <h2 class="m-0 mb-1 text-base font-semibold">People in this fleet</h2>
+        <h2 class="m-0 mb-1 text-base font-semibold">{{ terminals ? 'People here' : 'People in this fleet' }}</h2>
         <p class="mt-0 mb-3 text-sm text-(--color-muted)">
-          No role lets anyone use a Mac: its own owner does, in the Mac's details. Someone who owns Macs can't be removed
+          No role lets anyone use a Mac: its own owner does, {{ terminals ? 'under “Who can use it”' : "in the Mac's details" }}. Someone who owns Macs can't be removed
           until they give them away, or an admin removes the Macs.
         </p>
         <table class="mb-4 w-full border-collapse text-sm">
@@ -276,7 +277,7 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
           <select v-model="inviteRole" class="field max-w-full py-1 text-xs" data-test="invite-role">
             <option value="member">Member: uses the Macs their owners allow</option>
             <option value="contributor">Contributor: also adds Macs of their own</option>
-            <option value="admin">Admin: also manages people, and updates and removes any Mac</option>
+            <option value="admin">Admin: also manages people, and {{ terminals ? 'removes' : 'updates and removes' }} any Mac</option>
           </select>
           <button type="button" class="btn btn-primary" :disabled="busy" data-test="invite" @click="makeInvite">Invite someone</button>
         </div>

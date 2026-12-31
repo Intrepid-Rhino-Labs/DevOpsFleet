@@ -29,6 +29,7 @@ export default defineConfig({
       input: {
         index: resolve(import.meta.dirname, 'index.html'),
         screen: resolve(import.meta.dirname, 'screen.html'),
+        terminals: resolve(import.meta.dirname, 'terminals.html'),
         join: resolve(import.meta.dirname, 'join.html'),
         'term-version': resolve(import.meta.dirname, 'src/term-version.js'),
         'term-clipboard': resolve(import.meta.dirname, 'src/term-clipboard.js'),

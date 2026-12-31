@@ -79,7 +79,7 @@ type relay struct {
 	host    ssh.Signer
 }
 
-func newRelay(t *testing.T) *relay {
+func newRelay(t *testing.T, set ...func(*Server)) *relay {
 	dir := store.Dir(t.TempDir())
 	people := &auth.People{Dir: dir}
 	wa, _ := webauthn.New(&webauthn.Config{RPID: "127.0.0.1", RPDisplayName: "Fleet", RPOrigins: []string{"http://127.0.0.1"}})
@@ -93,6 +93,9 @@ func newRelay(t *testing.T) *relay {
 			"term.html":          {Data: []byte("terminal page")},
 			"assets/app-1234.js": {Data: []byte("js")},
 		}}
+	for _, f := range set {
+		f(s)
+	}
 	s.Gateway = &sshgw.Gateway{HostKey: rl.host, Authorize: s.Authorize, Allowed: s.StreamAllowed, Logf: t.Logf}
 	s.Auth.Removing = s.Registry.RemovePerson
 	s.Auth.Removed = func(id string) { s.AdminKeys.RemovePerson(id); s.Gateway.Recheck() }

@@ -27,6 +27,14 @@ func (s *Server) owners() *machines.Owners {
 // their live sessions and what was said in them.
 const ownerOnly = "owner"
 
+// ftermUse is what opening a Mac's Fleet Terminal takes: owning it, or on a relay for that only, its owner's permission.
+func (s *Server) ftermUse() string {
+	if s.OnlyTerminals {
+		return machines.FleetTerminal
+	}
+	return ownerOnly
+}
+
 // StreamAllowed is the gateway's rule for a person's own stream from the browser (sshgw.Gateway.Allowed).
 func (s *Server) StreamAllowed(m sshgw.Meta, port int) bool {
 	if p, err := s.People.Get(m.Person); err != nil || p == nil {

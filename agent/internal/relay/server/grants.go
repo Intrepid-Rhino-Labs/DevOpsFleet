@@ -38,6 +38,9 @@ func bare(k ssh.PublicKey) string { return strings.TrimSpace(string(ssh.MarshalA
 //     the pair is set up and the follower's owner allows the leader's. A state file that can't be read opens nothing.
 func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error) {
 	line := bare(key)
+	if s.OnlyTerminals && user != machines.RelayUser(machines.ModeTerminals) {
+		return nil, errRefused // Macs' tunnels, and no other login
+	}
 	switch user {
 	case "tunnel", "boxhost":
 		ms, err := s.Registry.Active()
@@ -47,6 +50,9 @@ func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error)
 		for _, m := range ms {
 			if m.Pubkey != line || machines.RelayUser(m.ModeOf()) != user {
 				continue
+			}
+			if s.OnlyTerminals && m.ModeOf() != machines.ModeTerminals {
+				return nil, errRefused
 			}
 			g := &sshgw.Grant{Who: "machine:" + m.ID, Listen: map[int]bool{}}
 			for _, p := range machines.ModePorts(m.ModeOf(), m.Index) {
