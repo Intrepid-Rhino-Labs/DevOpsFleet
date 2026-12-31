@@ -105,14 +105,26 @@ func (s *Server) serve(nc net.Conn) {
 	go ssh.DiscardRequests(reqs)
 
 	var open atomic.Int32
+	var reading atomic.Bool
 	for c := range chans {
-		if c.ChannelType() != "session" {
+		if t := c.ChannelType(); t != "session" && t != newsChannel {
 			c.Reject(ssh.Prohibited, "this Mac opens only terminals")
 			continue
 		}
 		p, err := check()
 		if err != nil {
 			c.Reject(ssh.Prohibited, err.Error())
+			continue
+		}
+		if c.ChannelType() == newsChannel { // whatever the device may use: what it brings is signed
+			if !reading.CompareAndSwap(false, true) {
+				c.Reject(ssh.ResourceShortage, "one at a time")
+				continue
+			}
+			go func() {
+				defer reading.Store(false)
+				s.hear(c)
+			}()
 			continue
 		}
 		if !p.May(permit.Terminal) {
@@ -131,8 +143,9 @@ func (s *Server) serve(nc net.Conn) {
 	}
 }
 
-// watch ends a connection whose permission stops being good. It looks at the clock each time instead of setting one
-// timer, because timers stand still while a Mac sleeps.
+// watch ends a connection whose permission stops being good: at once when the Mac learns something new, and otherwise
+// at the next look at the clock. That is looked at each time instead of setting one timer, because timers stand still
+// while a Mac sleeps.
 func (s *Server) watch(sc *ssh.ServerConn, check func() (*permit.Permission, error), done <-chan struct{}) {
 	every := s.Recheck
 	if every == 0 {
@@ -141,15 +154,17 @@ func (s *Server) watch(sc *ssh.ServerConn, check func() (*permit.Permission, err
 	t := time.NewTicker(every)
 	defer t.Stop()
 	for {
+		changed := s.Trust.Changed() // before the check, so that a change during it isn't missed
+		if _, err := check(); err != nil {
+			s.logf("direct: ended a connection: %v", err)
+			sc.Close()
+			return
+		}
 		select {
 		case <-done:
 			return
 		case <-t.C:
-			if _, err := check(); err != nil {
-				s.logf("direct: ended a connection: %v", err)
-				sc.Close()
-				return
-			}
+		case <-changed:
 		}
 	}
 }

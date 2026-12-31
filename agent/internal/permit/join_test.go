@@ -312,32 +312,60 @@ func TestEachAdminSignsOnTheirOwnDevice(t *testing.T) {
 	}
 }
 
-// Nothing sent to either side while joining makes it panic, or is taken without the secret.
+// Someone has seen the invitation, so they can tag whatever they like. They still can't join as another key, or let
+// the Mac in on their own word.
 func FuzzJoin(f *testing.F) {
-	ann, bob, mac := key(f), key(f), ed(f)
-	raw, id, err := NewCompany([]ssh.Signer{ann, bob})
+	ann, mac, eve := fixed(1), fixed(3), fixed(5)
+	raw, id, err := NewCompany([]ssh.Signer{ann, fixed(2)})
 	if err != nil {
 		f.Fatal(err)
 	}
-	tr, _ := Found(raw, id)
-	inv, _ := tr.Invite(JoinMac, now)
-	j, err := Answer(inv.Code(), mac, "Studio")
-	if err != nil {
-		f.Fatal(err)
+	tr := must[*Trust](f)(Found(raw, id))
+	invitation := func() *Invite {
+		return &Invite{For: JoinMac, company: id, secret: bytes.Repeat([]byte{7}, secretSize), ends: now.Add(inviteLife)}
 	}
-	req, _ := j.Request()
+	inv := invitation()
+	j := must[*Join](f)(Answer(inv.Code(), mac, "Studio"))
+	req := must[[]byte](f)(j.Request())
+	if _, err := inv.Receive(req, now); err != nil {
+		f.Fatal("the examples aren't good ones: ", err)
+	}
+	ok := must[[]byte](f)(inv.Approve(tr, ann, j.Compare(), now))
+	if _, _, err := j.Finish(ok, [][]byte{raw}, now); err != nil {
+		f.Fatal("the examples aren't good ones: ", err)
+	}
+	body := func(b []byte) []byte {
+		var t tagged
+		var s signed
+		if json.Unmarshal(b, &t) != nil || json.Unmarshal(t.Signed, &s) != nil {
+			f.Fatal("no body")
+		}
+		return s.Body
+	}
 	f.Add(req)
+	f.Add(body(req))
+	f.Add(body(ok))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		if _, err := inv.Receive(b, now); err == nil {
-			var got, sent tagged
-			json.Unmarshal(b, &got)
-			json.Unmarshal(req, &sent)
-			if !bytes.Equal(got.Signed, sent.Signed) {
-				t.Fatal("took an answer that wasn't the Mac's")
+		as := func(kind string, by ssh.Signer) []byte {
+			raw := signedAs(kind, b, by)
+			out, _ := json.Marshal(tagged{raw, tag(kind, inv.secret, raw)})
+			return out
+		}
+		if who, err := invitation().Receive(b, now); err == nil && !same(who.Key, mac.PublicKey()) {
+			t.Fatal("took an answer that wasn't the Mac's")
+		}
+		if who, err := invitation().Receive(as(requestKind, eve), now); err == nil && !same(who.Key, eve.PublicKey()) {
+			t.Fatal("eve answered as someone else")
+		}
+		for _, no := range [][]byte{b, as(approvalKind, eve), as(approvalKind, mac), as(requestKind, ann)} {
+			if _, _, err := j.Finish(no, [][]byte{raw}, now); err == nil {
+				t.Fatal("joined on something no admin sent")
 			}
 		}
-		if _, _, err := j.Finish(b, [][]byte{b}, now); err == nil {
-			t.Fatal("joined on something no admin sent")
+		if got, cert, err := j.Finish(as(approvalKind, ann), [][]byte{raw}, now); err == nil {
+			if got.Company() != id || got.CheckMac(cert, MacName(mac.PublicKey()), now) != nil {
+				t.Fatal("joined with a certificate nobody would accept")
+			}
 		}
 		Answer(string(b), mac, "Studio")
 	})

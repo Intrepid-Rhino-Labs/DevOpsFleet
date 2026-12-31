@@ -475,12 +475,24 @@ func TestWhatWasAcceptedSurvivesARestart(t *testing.T) {
 		t.Fatal(st.Mode(), err)
 	}
 
-	// What can't be saved isn't used either, so a restart never knows less than was acted on.
-	again.path = filepath.Join(t.TempDir(), "gone", "trust.json")
-	refused(t, again.Remove(must[[]byte](t)(again.SignRemoval(c.mac.PublicKey(), c.ann, now))), "no such file")
-	if again.removed[ssh.FingerprintSHA256(c.mac.PublicKey())] {
-		t.Fatal("used what it couldn't save")
+	// What can't be saved counts all the same, isn't confirmed, and is saved as soon as it can be.
+	dir := filepath.Join(t.TempDir(), "gone")
+	again.path = filepath.Join(dir, "trust.json")
+	lost := must[[]byte](t)(again.SignRemoval(c.mac.PublicKey(), c.ann, now))
+	for range 2 {
+		refused(t, again.Remove(lost), "in use, but not saved")
+		_, err = again.Receipt(c.mac, nil, now)
+		refused(t, err, "in use, but not saved")
 	}
+	refused(t, again.CheckMac(must[*ssh.Certificate](t)(SignMac(c.ann, c.mac.PublicKey(), now)), MacName(c.mac.PublicKey()), now), "access was removed")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	must[[]byte](t)(again.Receipt(c.mac, nil, now))
+	if saved := must[*Trust](t)(Load(again.path)); !saved.removed[ssh.FingerprintSHA256(c.mac.PublicKey())] {
+		t.Fatal("not saved when it could be")
+	}
+	again.path = filepath.Join(t.TempDir(), "gone", "trust.json")
 	fresh := must[*Trust](t)(Found(c.raw, c.Company()))
 	refused(t, fresh.KeepIn(again.path), "no such file")
 	if fresh.path != "" {
@@ -528,23 +540,79 @@ type badSigner struct {
 func (b badSigner) Sign(r io.Reader, d []byte) (*ssh.Signature, error) { return b.with.Sign(r, d) }
 
 // Nothing the relay could send makes either check panic.
+// fixed is a key that is the same in every process. Each fuzz worker is its own process, and refuses the others'
+// examples if it has made keys of its own.
+func fixed(n byte) ssh.Signer {
+	s, err := ssh.NewSignerFromSigner(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, ed25519.SeedSize)))
+	if err != nil {
+		panic(err)
+	}
+	return s
+}
+
+// signedAs signs any body at all, as someone who holds the key could.
+func signedAs(kind string, body []byte, by ...ssh.Signer) []byte {
+	s := signed{Body: body}
+	for _, k := range by {
+		sig, err := k.Sign(rand.Reader, append([]byte(kind), body...))
+		if err != nil {
+			panic(err)
+		}
+		s.Sigs = append(s.Sigs, signature{keyText(k.PublicKey()), ssh.Marshal(sig)})
+	}
+	b, _ := json.Marshal(s)
+	return b
+}
+
 func FuzzOpen(f *testing.F) {
-	raw, id, err := NewCompany([]ssh.Signer{key(f), key(f)})
+	ann, bob, dev, x := fixed(1), fixed(2), fixed(3), fixed(4)
+	raw, id, err := NewCompany([]ssh.Signer{ann, bob})
 	if err != nil {
 		f.Fatal(err)
 	}
+	c := must[*Trust](f)(Found(raw, id))
+	body := func(b []byte) []byte {
+		var s signed
+		if err := json.Unmarshal(b, &s); err != nil {
+			f.Fatal(err)
+		}
+		return s.Body
+	}
+	two := body(must[[]byte](f)(c.Propose(pubs(ann, bob, x), []ssh.Signer{ann, bob})))
+	gone := body(must[[]byte](f)(c.SignRemoval(dev.PublicKey(), ann, now)))
+	if err := must[*Trust](f)(Found(raw, id)).Advance(signedAs(listKind, two, ann, bob)); err != nil {
+		f.Fatal("the examples aren't good ones: ", err)
+	}
+	if err := must[*Trust](f)(Found(raw, id)).Remove(signedAs(removalKind, gone, ann)); err != nil {
+		f.Fatal("the examples aren't good ones: ", err)
+	}
 	f.Add(raw)
+	f.Add(two)
+	f.Add(gone)
 	f.Add([]byte(`{"body":"e30=","sigs":[{"key":"","sig":""}]}`))
 	f.Fuzz(func(t *testing.T, b []byte) {
-		tr, err := Found(raw, id)
-		if err != nil {
-			t.Fatal(err)
+		tr := must[*Trust](t)(Found(raw, id))
+		// As it is, and signed by too few or by others.
+		for _, no := range [][]byte{b, signedAs(listKind, b, ann), signedAs(listKind, b, ann, x), signedAs(removalKind, b, ann, bob)} {
+			if tr.Advance(no) == nil {
+				t.Fatal("changed the admins")
+			}
 		}
-		if tr.Advance(b) == nil || tr.Remove(b) == nil {
-			t.Fatal("accepted what no admin signed")
+		for _, no := range [][]byte{b, signedAs(removalKind, b, x), signedAs(listKind, b, ann)} {
+			if tr.Remove(no) == nil {
+				t.Fatal("removed what no admin did")
+			}
 		}
 		if other, err := Found(b, id); err == nil && other.Company() != id {
 			t.Fatal("another company")
+		}
+		// Even the admins can't make a list or a removal that breaks the rules.
+		if tr.Remove(signedAs(removalKind, b, ann)) == nil && (len(tr.removed) != 1 || tr.removed[ssh.FingerprintSHA256(bob.PublicKey())]) {
+			t.Fatal("removed an admin", tr.removed)
+		}
+		was := len(tr.removed)
+		if tr.Advance(signedAs(listKind, b, ann, bob)) == nil && (tr.list.Version != 2 || tr.list.check() != nil || len(tr.removed) < was) {
+			t.Fatal("took a list that breaks the rules", tr.list)
 		}
 	})
 }

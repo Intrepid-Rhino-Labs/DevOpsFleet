@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -168,6 +169,8 @@ type Trust struct {
 	hash    string
 	removed map[string]bool // by fingerprint
 	path    string          // where it's kept, or "" for memory only
+	unsaved bool            // in use, but the last try to save it failed
+	changed chan struct{}   // closed at the next change
 }
 
 func texts(keys []ssh.PublicKey) []string {
@@ -386,6 +389,14 @@ func (t *Trust) CoSign(raw []byte, by ssh.Signer) ([]byte, error) {
 func (t *Trust) Advance(raw []byte) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.advance(raw); err != nil {
+		return err
+	}
+	return t.keep()
+}
+
+// advance is Advance without saving. t.mu is held.
+func (t *Trust) advance(raw []byte) error {
 	l, body, n, err := t.next(raw)
 	if err != nil {
 		return err
@@ -393,14 +404,12 @@ func (t *Trust) Advance(raw []byte) error {
 	if n < Quorum {
 		return refuse("changing the admins takes %d of them", Quorum)
 	}
-	removed := map[string]bool{}
-	for k := range t.removed {
-		removed[k] = true
-	}
 	for _, k := range l.Removed {
-		removed[k] = true
+		t.removed[k] = true
 	}
-	return t.commit(l, hash(body), removed)
+	t.list, t.hash = l, hash(body)
+	t.wake()
+	return nil
 }
 
 // SignRemoval takes a key's access away for good. The key can be a device's or a Mac's.
@@ -413,15 +422,30 @@ func (t *Trust) SignRemoval(key ssh.PublicKey, by ssh.Signer, now time.Time) ([]
 
 // Remove takes in a removal. Taking the same one in again changes nothing, so an old one is harmless.
 func (t *Trust) Remove(raw []byte) error {
-	var r removal
-	_, by, err := open(removalKind, raw, &r)
+	r, by, err := openRemoval(raw)
 	if err != nil {
 		return err
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := t.remove(r, by); err != nil {
+		return err
+	}
+	return t.keep()
+}
+
+func openRemoval(raw []byte) (r removal, by []string, err error) {
+	_, by, err = open(removalKind, raw, &r)
+	return r, by, err
+}
+
+// remove is Remove without saving. t.mu is held.
+func (t *Trust) remove(r removal, by []string) error {
 	if r.Company != t.company {
 		return refuse("that's another company's removal")
+	}
+	if t.removed[r.Key] {
+		return nil // whoever signed it, so that one from an admin who has left since is no fault
 	}
 	if !slices.ContainsFunc(by, func(k string) bool { return slices.Contains(t.list.Admins, k) }) {
 		return refuse("a removal is signed by one of the admins")
@@ -431,17 +455,43 @@ func (t *Trust) Remove(raw []byte) error {
 			return refuse("removing an admin takes a new admin list")
 		}
 	}
-	if t.removed[r.Key] {
-		return nil
-	}
 	if len(t.removed) >= maxRemoved {
 		return refuse("too many keys were removed")
 	}
-	removed := map[string]bool{r.Key: true}
-	for k := range t.removed {
-		removed[k] = true
+	t.removed[r.Key] = true
+	t.wake()
+	return nil
+}
+
+// Changed is closed at the next change to what t knows. Ask for it before looking, so that no change is missed.
+func (t *Trust) Changed() <-chan struct{} {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.changed == nil {
+		t.changed = make(chan struct{})
 	}
-	return t.commit(t.list, t.hash, removed)
+	return t.changed
+}
+
+// wake tells those waiting on Changed, and marks t as not saved yet. t.mu is held.
+func (t *Trust) wake() {
+	t.unsaved = true
+	if t.changed != nil {
+		close(t.changed)
+		t.changed = nil
+	}
+}
+
+// keep saves what was accepted. It's in use already: a full disk mustn't let a removed person in. Until it's saved a
+// restart would lose it, so every later call tries again, and Receipt says nothing.
+func (t *Trust) keep() error {
+	if t.path != "" && t.unsaved {
+		if err := save(t.path, t.company, t.list, t.hash, t.removed); err != nil {
+			return fmt.Errorf("in use, but not saved: %w", err)
+		}
+	}
+	t.unsaved = false
+	return nil
 }
 
 // kept is the file a Trust is kept in. It is this Mac's own, as authorized_keys is, so it isn't signed.
@@ -450,17 +500,6 @@ type kept struct {
 	Hash    string    `json:"hash"`
 	List    adminList `json:"list"`
 	Removed []string  `json:"removed"`
-}
-
-// commit saves what was accepted before using it, so a restart can't go back to less.
-func (t *Trust) commit(l adminList, h string, removed map[string]bool) error {
-	if t.path != "" {
-		if err := save(t.path, t.company, l, h, removed); err != nil {
-			return err
-		}
-	}
-	t.list, t.hash, t.removed = l, h, removed
-	return nil
 }
 
 func save(path, company string, l adminList, h string, removed map[string]bool) error {
@@ -495,7 +534,7 @@ func (t *Trust) KeepIn(path string) error {
 	if err := save(path, t.company, t.list, t.hash, t.removed); err != nil {
 		return err
 	}
-	t.path = path
+	t.path, t.unsaved = path, false
 	return nil
 }
 

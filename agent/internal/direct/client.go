@@ -4,7 +4,9 @@
 package direct
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"time"
 
@@ -42,4 +44,29 @@ func Connect(nc net.Conn, trust *permit.Trust, mac string, device ssh.Signer, pe
 		return nil, err
 	}
 	return ssh.NewClient(conn, chans, reqs), nil
+}
+
+const newsChannel = "news@fleet"
+
+var errNoCertificate = errors.New("that isn't a certificate")
+
+// Bring gives the Mac news inside c, and gets its receipt.
+func Bring(c *ssh.Client, n permit.News) (receipt []byte, err error) {
+	ch, reqs, err := c.OpenChannel(newsChannel, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer ch.Close()
+	go ssh.DiscardRequests(reqs)
+	if _, err := ch.Write(n.Bytes()); err != nil { // backstop: then there is no receipt either
+		return nil, err
+	}
+	if err := ch.CloseWrite(); err != nil { // backstop: the same
+		return nil, err
+	}
+	receipt, err = io.ReadAll(io.LimitReader(ch, permit.MaxNews))
+	if err == nil && len(receipt) == 0 {
+		err = errors.New("the Mac gave no receipt")
+	}
+	return receipt, err
 }

@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/http"
 	"slices"
 	"sync"
 	"time"
@@ -42,14 +41,16 @@ func NewKey() ssh.Signer {
 
 // World is one company with two admins, one Mac and one person's device, and the relay between them.
 type World struct {
-	Admins           [2]ssh.Signer
-	Mac, Device      ssh.Signer
-	OnAdmin          *permit.Trust // what the admins' devices know
-	OnMac, OnDevice  *permit.Trust // what each side knows, learned from an admin and never from the relay
-	Server           *direct.Server
-	Relay            *ssh.Client // the device, signed in to the relay
-	Lists            [][]byte    // the company's admin lists, first to newest, as the service would keep them
-	relayKey, tunKey ssh.Signer
+	Admins          [2]ssh.Signer
+	Mac, Device     ssh.Signer
+	OnAdmin         *permit.Trust // what the admins' devices know
+	OnMac, OnDevice *permit.Trust // what each side knows, learned from an admin and never from the relay
+	Server          *direct.Server
+	Studio          *Mac        // its place in the relay
+	Relay           *ssh.Client // the device, signed in to the relay
+	Service         *Service
+	relayKey        ssh.Signer
+	at              *net.TCPAddr // the relay
 
 	mu      sync.Mutex
 	carried []byte
@@ -69,7 +70,7 @@ func Start(o Options) (w *World, err error) {
 		o.NewKey = func() (ssh.Signer, error) { return NewKey(), nil }
 	}
 	logf := o.Logf
-	w = &World{Mac: NewKey(), relayKey: NewKey(), tunKey: NewKey()}
+	w = &World{Mac: NewKey(), relayKey: NewKey(), Service: &Service{}}
 	for _, k := range []*ssh.Signer{&w.Admins[0], &w.Admins[1], &w.Device} {
 		if *k, err = o.NewKey(); err != nil {
 			return w, err
@@ -84,7 +85,7 @@ func Start(o Options) (w *World, err error) {
 	if err != nil {
 		return w, err
 	}
-	w.Lists = [][]byte{first}
+	w.Service.news.Lists = [][]byte{first}
 	admin, err := permit.Found(first, id)
 	if err != nil {
 		return w, err
@@ -124,29 +125,28 @@ func Start(o Options) (w *World, err error) {
 	}
 	isKey := func(k ssh.PublicKey, s ssh.Signer) bool { return slices.Equal(k.Marshal(), s.PublicKey().Marshal()) }
 	gw := &sshgw.Gateway{HostKey: w.relayKey, Logf: logf, Authorize: func(user string, key ssh.PublicKey) (*sshgw.Grant, error) {
-		switch {
-		case user == "tunnel" && isKey(key, w.tunKey):
-			return &sshgw.Grant{Who: "mac", Listen: sshgw.PortSet(Ports.SSH, Ports.Web, Ports.VNC)}, nil
-		case user == "admin" && isKey(key, w.Device):
+		if user == "admin" && isKey(key, w.Device) {
 			return &sshgw.Grant{Who: "device", Open: sshgw.PortSet(Ports.SSH, Ports.Web, Ports.VNC)}, nil
+		}
+		for _, m := range w.Service.all() {
+			if user == "tunnel" && isKey(key, m.tunKey) {
+				return &sshgw.Grant{Who: m.Name, Listen: sshgw.PortSet(m.ports.SSH, m.ports.Web, m.ports.VNC)}, nil
+			}
 		}
 		return nil, errors.New("not known here")
 	}}
+	w.Service.gw, w.at = gw, gwL.Addr().(*net.TCPAddr)
 	go gw.Serve(gwL)
 	w.stop = append(w.stop, gw.Close)
+	delivering, stop := context.WithCancel(context.Background())
+	w.stop = append(w.stop, stop)
+	go w.Service.deliver(delivering)
 
-	at := gwL.Addr().(*net.TCPAddr)
-	ctx, cancel := context.WithCancel(context.Background())
-	w.stop = append(w.stop, cancel)
-	go tunnel.Run(ctx, &config.Config{ID: "proving", Mode: config.ModeNative, Ports: Ports, AgentKey: "unused",
-		Relay: config.Relay{Host: "127.0.0.1", Port: at.Port, User: "tunnel", HostKey: string(ssh.MarshalAuthorizedKey(w.relayKey.PublicKey()))}},
-		w.tunKey, http.NotFoundHandler(), func(tunnel.State) {})
-	for end := time.Now().Add(10 * time.Second); !gw.Online(Ports.SSH); time.Sleep(10 * time.Millisecond) {
-		if time.Now().After(end) {
-			return w, errors.New("the Mac's tunnel didn't come up")
-		}
+	w.Studio = w.plug("Studio", w.Server, Ports)
+	if err = w.Studio.Online(); err != nil {
+		return w, err
 	}
-	w.Relay, err = ssh.Dial("tcp", at.String(), &ssh.ClientConfig{User: "admin", Auth: []ssh.AuthMethod{ssh.PublicKeys(w.Device)},
+	w.Relay, err = ssh.Dial("tcp", w.at.String(), &ssh.ClientConfig{User: "admin", Auth: []ssh.AuthMethod{ssh.PublicKeys(w.Device)},
 		HostKeyCallback: ssh.FixedHostKey(w.relayKey.PublicKey()), Timeout: 10 * time.Second})
 	if err != nil {
 		return w, fmt.Errorf("the relay: %w", err)
@@ -180,7 +180,7 @@ func (w *World) Join(what permit.Joiner, key ssh.Signer, name string) (*permit.T
 	if err != nil {
 		return nil, nil, err
 	}
-	return j.Finish(ok, w.Lists, now)
+	return j.Finish(ok, w.Service.News().Lists, now)
 }
 
 func (w *World) listen() (net.Listener, error) {
