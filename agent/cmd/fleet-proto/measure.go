@@ -192,7 +192,7 @@ func look(ways []way) error {
 			if err := exec.Command("open", "vnc://"+ln.Addr().String()).Run(); err != nil {
 				return err
 			}
-			return m.serve(ln, w)
+			return m.serve(ln, w, 3*time.Second, 2*time.Minute)
 		}()
 		if err != nil {
 			return err
@@ -258,9 +258,16 @@ func (m *meter) String() string {
 		ms(m.answers[len(m.answers)/2]), ms(m.answers[len(m.answers)*9/10]), len(m.answers), float64(m.got)/1e6, float64(m.most)/1e6)
 }
 
-// serve carries what Screen Sharing opens until it has closed all of it for a few seconds: it may connect more than once.
-func (m *meter) serve(ln net.Listener, w way) error {
-	const gone = 3 * time.Second
+// looked says whether pictures have started.
+func (m *meter) looked() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.got > pictures
+}
+
+// serve carries what Screen Sharing opens until all of it has been closed for gone, once there have been pictures. It may
+// connect more than once, also while the person is still signing in, so before that it gets signIn.
+func (m *meter) serve(ln net.Listener, w way, gone, signIn time.Duration) error {
 	change := make(chan int)
 	ended := make(chan struct{})
 	defer close(ended)
@@ -299,14 +306,16 @@ func (m *meter) serve(ln net.Listener, w way) error {
 			}()
 		}
 	}()
-	open, wait := 0, time.After(2*time.Minute)
+	open, wait := 0, time.After(signIn)
 	for {
 		select {
 		case n := <-change:
 			if open += n; open > 0 {
 				wait = nil
-			} else {
+			} else if m.looked() {
 				wait = time.After(gone)
+			} else {
+				wait = time.After(signIn)
 			}
 		case <-wait:
 			return nil
