@@ -24,7 +24,7 @@ func init() { term.Shell = "/bin/sh" }
 
 func world(t testing.TB, change func(*proving.World)) *proving.World {
 	t.Helper()
-	w, err := proving.Start(func(string, ...any) {}, change)
+	w, err := proving.Start(proving.Options{Change: change})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -208,28 +208,145 @@ func TestTheMacRefusesDevicesWithoutAGoodPermission(t *testing.T) {
 	}
 }
 
+// falseMac answers as a hostile relay would in the Mac's place: it lets anyone in.
+func falseMac(t *testing.T, host ssh.Signer) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	cfg := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) { return nil, nil }}
+	cfg.AddHostKey(host)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go ssh.NewServerConn(c, cfg)
+		}
+	}()
+	return ln.Addr().String()
+}
+
 func TestADeviceRefusesAnythingButTheMacItMeant(t *testing.T) {
+	w := world(t, nil)
 	stranger := proving.NewKey()
-	for name, host := range map[string]func(*proving.World) ssh.Signer{
-		"a bare key": func(w *proving.World) ssh.Signer { return w.Mac },
-		"a stranger's certificate": func(w *proving.World) ssh.Signer {
-			c, _ := permit.SignMac(stranger, w.Mac.PublicKey(), time.Now())
-			s, _ := ssh.NewCertSigner(c, w.Mac)
-			return s
-		},
-		"another of the company's Macs": func(w *proving.World) ssh.Signer {
-			c, _ := permit.SignMac(w.Admins[0], stranger.PublicKey(), time.Now())
-			s, _ := ssh.NewCertSigner(c, stranger)
-			return s
-		},
-	} {
-		w := world(t, func(w *proving.World) { w.Server.Host = host(w) })
-		p, _ := w.Grant(permit.Terminal)
-		if c, err := w.Connect(p); err == nil {
+	shows := func(by, mac ssh.Signer) ssh.Signer {
+		c, err := permit.SignMac(by, mac.PublicKey(), time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := ssh.NewCertSigner(c, mac)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	p, err := w.Grant(permit.Terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	try := func(host ssh.Signer) error {
+		nc, err := net.Dial("tcp", falseMac(t, host))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := direct.Connect(nc, w.OnDevice, permit.MacName(w.Mac.PublicKey()), w.Device, p)
+		if err == nil {
 			c.Close()
-			t.Errorf("%s: connected", name)
+		}
+		return err
+	}
+	if err := try(shows(w.Admins[1], w.Mac)); err != nil {
+		t.Fatal("the real one, tried the same way:", err)
+	}
+	for name, c := range map[string]struct {
+		host ssh.Signer
+		why  string
+	}{
+		"a bare key":                    {stranger, "no common algorithm"},
+		"a stranger's certificate":      {shows(stranger, stranger), "one of the company's admins"},
+		"another of the company's Macs": {shows(w.Admins[0], stranger), "not in the set of valid principals"},
+	} {
+		if err := try(c.host); err == nil || !strings.Contains(err.Error(), c.why) {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
+}
+
+func TestAMacWithoutACertificateAnswersNobody(t *testing.T) {
+	w := world(t, func(w *proving.World) { w.Server = &direct.Server{Key: w.Mac, Trust: w.OnMac} })
+	p, _ := w.Grant(permit.Terminal)
+	if c, err := w.Connect(p); err == nil {
+		c.Close()
+		t.Fatal("connected")
+	}
+}
+
+// Ann, who signed the Mac, leaves. The others sign it again, and it goes on without a restart.
+func TestAMacGoesOnAfterTheAdminWhoSignedItLeaves(t *testing.T) {
+	w := world(t, func(w *proving.World) { w.Server.Recheck = 20 * time.Millisecond })
+	ann, bob, cat := w.Admins[0], w.Admins[1], proving.NewKey()
+	if _, _, err := w.Join(permit.JoinDevice, cat, "Cat's laptop"); err != nil {
+		t.Fatal(err)
+	}
+	fromAnn, err := w.Grant(permit.Terminal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := w.Connect(fromAnn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := w.OnAdmin.Propose([]ssh.PublicKey{bob.PublicKey(), cat.PublicKey()}, []ssh.Signer{ann})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.OnMac.Advance(next); err == nil {
+		t.Fatal("one admin changed the admins")
+	}
+	if next, err = w.OnAdmin.CoSign(next, bob); err != nil {
+		t.Fatal(err)
+	}
+	for _, each := range []*permit.Trust{w.OnAdmin, w.OnMac, w.OnDevice} {
+		if err := each.Advance(next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ended := make(chan struct{})
+	go func() { c.Wait(); close(ended) }()
+	select {
+	case <-ended: // Ann's permission ended with her place on the list
+	case <-time.After(5 * time.Second):
+		t.Fatal("a permission from an admin who left still works")
+	}
+	fromCat, err := permit.Grant(cat, w.Device.PublicKey(), w.Mac.PublicKey(), "ada", []permit.Use{permit.Terminal}, time.Now(), time.Now().Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Connect(fromCat); err == nil || !strings.Contains(err.Error(), "one of the company's admins") {
+		t.Fatal("the device still takes the certificate Ann signed:", err)
+	}
+	old, _ := permit.SignMac(ann, w.Mac.PublicKey(), time.Now())
+	if err := w.Server.UseCertificate(old); err == nil {
+		t.Fatal("the Mac took a certificate from an admin who left")
+	}
+	fresh, err := permit.SignMac(bob, w.Mac.PublicKey(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Server.UseCertificate(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if c, err = w.Connect(fromCat); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	x := open(t, c)
+	io.WriteString(x.in, "echo sti''ll-here\n")
+	x.until(t, "still-here")
 }
 
 func TestAPermissionOpensOnlyWhatItNames(t *testing.T) {

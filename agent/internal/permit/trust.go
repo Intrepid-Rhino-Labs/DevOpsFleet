@@ -179,24 +179,78 @@ func texts(keys []ssh.PublicKey) []string {
 	return out
 }
 
-// NewCompany makes a company's first list. Everyone on it signs it, which shows that each key is really held.
+// DraftCompany makes a company's first list, signed by one of its admins. Each of the others then adds theirs with
+// SignCompany, on their own device, which shows that every key on it is really held.
+func DraftCompany(admins []ssh.PublicKey, by ssh.Signer) ([]byte, error) {
+	raw, err := seal(listKind, adminList{Version: 1, Admins: texts(admins), Removed: []string{}}, nil)
+	if err != nil { // backstop: these types always marshal
+		return nil, err
+	}
+	return SignCompany(raw, by)
+}
+
+// SignCompany adds an admin's signature to a company's first list.
+func SignCompany(raw []byte, by ssh.Signer) ([]byte, error) {
+	var l adminList
+	if _, _, err := open(listKind, raw, &l); err != nil {
+		return nil, err
+	}
+	if err := l.checkFirst(); err != nil {
+		return nil, err
+	}
+	return addSignature(raw, l.Admins, by)
+}
+
+// NewCompany does all of that where every admin's key is at hand.
 func NewCompany(admins []ssh.Signer) (raw []byte, id string, err error) {
+	if len(admins) == 0 {
+		return nil, "", refuse("a company has %d to %d admins", Quorum, maxAdmins)
+	}
 	var keys []ssh.PublicKey
 	for _, a := range admins {
 		keys = append(keys, a.PublicKey())
 	}
-	l := adminList{Version: 1, Admins: texts(keys), Removed: []string{}}
-	if err := l.check(); err != nil { // backstop: Found checks it again
+	if raw, err = DraftCompany(keys, admins[0]); err != nil {
 		return nil, "", err
 	}
-	if raw, err = seal(listKind, l, admins); err != nil {
-		return nil, "", err
+	for _, a := range admins[1:] {
+		if raw, err = SignCompany(raw, a); err != nil {
+			return nil, "", err
+		}
 	}
 	t, err := Found(raw, "")
 	if err != nil {
 		return nil, "", err
 	}
 	return raw, t.company, nil
+}
+
+// addSignature signs what others have signed already. Only someone in may can, and only once.
+func addSignature(raw []byte, may []string, by ssh.Signer) ([]byte, error) {
+	var s signed
+	if err := strict(raw, &s); err != nil { // backstop: open has read it
+		return nil, err
+	}
+	me := keyText(by.PublicKey())
+	if !slices.Contains(may, me) {
+		return nil, refuse("only one of the admins can sign this")
+	}
+	if slices.ContainsFunc(s.Sigs, func(x signature) bool { return x.Key == me }) {
+		return nil, refuse("you have signed this already")
+	}
+	sig, err := by.Sign(rand.Reader, append([]byte(listKind), s.Body...))
+	if err != nil {
+		return nil, err
+	}
+	s.Sigs = append(s.Sigs, signature{me, ssh.Marshal(sig)})
+	return json.Marshal(s)
+}
+
+func (l *adminList) checkFirst() error {
+	if l.Version != 1 || l.Company != "" || l.Prev != "" || len(l.Removed) != 0 {
+		return refuse("that isn't a company's first list")
+	}
+	return l.check()
 }
 
 // Found starts from a company's first list. id is the company's id, learned from an admin and not from the relay. Only
@@ -210,10 +264,7 @@ func Found(raw []byte, id string) (*Trust, error) {
 	if id != "" && hash(body) != id {
 		return nil, refuse("that's another company's list")
 	}
-	if l.Version != 1 || l.Company != "" || l.Prev != "" || len(l.Removed) != 0 {
-		return nil, refuse("that isn't a company's first list")
-	}
-	if err := l.check(); err != nil {
+	if err := l.checkFirst(); err != nil {
 		return nil, err
 	}
 	if slices.Sort(by); !slices.Equal(by, l.Admins) {
@@ -251,40 +302,96 @@ func (t *Trust) Propose(admins []ssh.PublicKey, by []ssh.Signer) ([]byte, error)
 	return seal(listKind, l, by)
 }
 
-// Advance moves to the next admin list. One that was missed has to come first.
-func (t *Trust) Advance(raw []byte) error {
-	var l adminList
+// Change is what a proposed admin list would do, for an admin to look at before signing it.
+type Change struct {
+	Version        uint64
+	Adds, TakesOut []ssh.PublicKey
+	Signed         int // by admins in use, so far
+}
+
+// next reads a list that would follow the one in use, however many have signed it. t.mu is held.
+func (t *Trust) next(raw []byte) (l adminList, body []byte, signed int, err error) {
 	body, by, err := open(listKind, raw, &l)
 	if err != nil {
-		return err
+		return l, nil, 0, err
 	}
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if l.Company != t.company {
-		return refuse("that's another company's list")
+		return l, nil, 0, refuse("that's another company's list")
 	}
 	if l.Version != t.list.Version+1 {
-		return refuse("version %d can't follow version %d", l.Version, t.list.Version)
+		return l, nil, 0, refuse("version %d can't follow version %d", l.Version, t.list.Version)
 	}
 	if l.Prev != t.hash {
-		return refuse("it follows a different list from the one in use")
+		return l, nil, 0, refuse("it follows a different list from the one in use")
 	}
 	if err := l.check(); err != nil {
-		return err
-	}
-	n := 0
-	for _, k := range by {
-		if slices.Contains(t.list.Admins, k) { // those in use, never those it would bring in
-			n++
-		}
-	}
-	if n < Quorum {
-		return refuse("changing the admins takes %d of them", Quorum)
+		return l, nil, 0, err
 	}
 	for _, k := range t.list.Removed {
 		if !slices.Contains(l.Removed, k) {
-			return refuse("it leaves out a key that was removed")
+			return l, nil, 0, refuse("it leaves out a key that was removed")
 		}
+	}
+	// Removed here but not in the new list: whoever wrote it hadn't seen that removal.
+	for _, a := range l.Admins {
+		k, err := parseKey(a)
+		if err != nil { // backstop: check has read every key already
+			return l, nil, 0, err
+		}
+		if t.removed[ssh.FingerprintSHA256(k)] {
+			return l, nil, 0, refuse("a removed key can't be an admin")
+		}
+	}
+	for _, k := range by {
+		if slices.Contains(t.list.Admins, k) { // those in use, never those it would bring in
+			signed++
+		}
+	}
+	return l, body, signed, nil
+}
+
+// Review says what a proposed list would change.
+func (t *Trust) Review(raw []byte) (*Change, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	l, _, signed, err := t.next(raw)
+	if err != nil {
+		return nil, err
+	}
+	c := &Change{Version: l.Version, Signed: signed}
+	for _, pair := range []struct {
+		from, in []string
+		to       *[]ssh.PublicKey
+	}{{l.Admins, t.list.Admins, &c.Adds}, {t.list.Admins, l.Admins, &c.TakesOut}} {
+		for _, a := range pair.from {
+			if k, err := parseKey(a); err == nil && !slices.Contains(pair.in, a) {
+				*pair.to = append(*pair.to, k)
+			}
+		}
+	}
+	return c, nil
+}
+
+// CoSign adds an admin's signature to a proposed list, on that admin's own device and after Review.
+func (t *Trust) CoSign(raw []byte, by ssh.Signer) ([]byte, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if _, _, _, err := t.next(raw); err != nil {
+		return nil, err
+	}
+	return addSignature(raw, t.list.Admins, by)
+}
+
+// Advance moves to the next admin list. One that was missed has to come first.
+func (t *Trust) Advance(raw []byte) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	l, body, n, err := t.next(raw)
+	if err != nil {
+		return err
+	}
+	if n < Quorum {
+		return refuse("changing the admins takes %d of them", Quorum)
 	}
 	removed := map[string]bool{}
 	for k := range t.removed {
@@ -292,16 +399,6 @@ func (t *Trust) Advance(raw []byte) error {
 	}
 	for _, k := range l.Removed {
 		removed[k] = true
-	}
-	// Removed here but not in the new list: whoever wrote it hadn't seen that removal.
-	for _, a := range l.Admins {
-		k, err := parseKey(a)
-		if err != nil { // backstop: check has read every key already
-			return err
-		}
-		if removed[ssh.FingerprintSHA256(k)] {
-			return refuse("a removed key can't be an admin")
-		}
 	}
 	return t.commit(l, hash(body), removed)
 }

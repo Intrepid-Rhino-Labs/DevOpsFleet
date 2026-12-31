@@ -44,9 +44,11 @@ func NewKey() ssh.Signer {
 type World struct {
 	Admins           [2]ssh.Signer
 	Mac, Device      ssh.Signer
+	OnAdmin          *permit.Trust // what the admins' devices know
 	OnMac, OnDevice  *permit.Trust // what each side knows, learned from an admin and never from the relay
 	Server           *direct.Server
 	Relay            *ssh.Client // the device, signed in to the relay
+	Lists            [][]byte    // the company's admin lists, first to newest, as the service would keep them
 	relayKey, tunKey ssh.Signer
 
 	mu      sync.Mutex
@@ -54,9 +56,25 @@ type World struct {
 	stop    []func()
 }
 
-// Start sets everything up. change, if not nil, can alter the Mac's end before it starts.
-func Start(logf func(string, ...any), change func(*World)) (w *World, err error) {
-	w = &World{Admins: [2]ssh.Signer{NewKey(), NewKey()}, Mac: NewKey(), Device: NewKey(), relayKey: NewKey(), tunKey: NewKey()}
+// Options are what Start can do differently. All of them can be left out.
+type Options struct {
+	Logf   func(string, ...any)
+	NewKey func() (ssh.Signer, error) // for the admins and the device; in memory if nil
+	Change func(*World)               // alters the Mac's end before it starts
+}
+
+// Start sets everything up. The Mac and the person's device both join by invitation.
+func Start(o Options) (w *World, err error) {
+	if o.NewKey == nil {
+		o.NewKey = func() (ssh.Signer, error) { return NewKey(), nil }
+	}
+	logf := o.Logf
+	w = &World{Mac: NewKey(), relayKey: NewKey(), tunKey: NewKey()}
+	for _, k := range []*ssh.Signer{&w.Admins[0], &w.Admins[1], &w.Device} {
+		if *k, err = o.NewKey(); err != nil {
+			return w, err
+		}
+	}
 	defer func() {
 		if err != nil {
 			w.Close()
@@ -66,23 +84,25 @@ func Start(logf func(string, ...any), change func(*World)) (w *World, err error)
 	if err != nil {
 		return w, err
 	}
-	if w.OnMac, err = permit.Found(first, id); err != nil {
-		return w, err
-	}
-	if w.OnDevice, err = permit.Found(first, id); err != nil {
-		return w, err
-	}
-	cert, err := permit.SignMac(w.Admins[0], w.Mac.PublicKey(), time.Now())
+	w.Lists = [][]byte{first}
+	admin, err := permit.Found(first, id)
 	if err != nil {
 		return w, err
 	}
-	host, err := ssh.NewCertSigner(cert, w.Mac)
-	if err != nil {
+	w.OnAdmin = admin
+	var cert *ssh.Certificate
+	if w.OnMac, cert, err = w.Join(permit.JoinMac, w.Mac, "Studio"); err != nil {
 		return w, err
 	}
-	w.Server = &direct.Server{Host: host, Mac: w.Mac.PublicKey(), Trust: w.OnMac, Logf: logf}
-	if change != nil {
-		change(w)
+	if w.OnDevice, _, err = w.Join(permit.JoinDevice, w.Device, "Ada's laptop"); err != nil {
+		return w, err
+	}
+	w.Server = &direct.Server{Key: w.Mac, Trust: w.OnMac, Logf: logf}
+	if err = w.Server.UseCertificate(cert); err != nil {
+		return w, err
+	}
+	if o.Change != nil {
+		o.Change(w)
 	}
 
 	inner, err := w.listen()
@@ -132,6 +152,35 @@ func Start(logf func(string, ...any), change func(*World)) (w *World, err error)
 		return w, fmt.Errorf("the relay: %w", err)
 	}
 	return w, nil
+}
+
+// Join takes a new Mac or device through a whole invitation from the first admin.
+func (w *World) Join(what permit.Joiner, key ssh.Signer, name string) (*permit.Trust, *ssh.Certificate, error) {
+	now := time.Now()
+	inv, err := w.OnAdmin.Invite(what, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	j, err := permit.Answer(inv.Code(), key, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := j.Request()
+	if err != nil {
+		return nil, nil, err
+	}
+	who, err := inv.Receive(req, now)
+	if err != nil {
+		return nil, nil, err
+	}
+	if who.Compare != j.Compare() {
+		return nil, nil, errors.New("the codes are different")
+	}
+	ok, err := inv.Approve(w.OnAdmin, w.Admins[0], j.Compare(), now)
+	if err != nil {
+		return nil, nil, err
+	}
+	return j.Finish(ok, w.Lists, now)
 }
 
 func (w *World) listen() (net.Listener, error) {

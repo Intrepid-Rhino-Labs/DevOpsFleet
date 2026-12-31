@@ -33,7 +33,7 @@ func main() {
 }
 
 func try() error {
-	w, err := proving.Start(nil, nil)
+	w, err := proving.Start(proving.Options{})
 	if err != nil {
 		return err
 	}

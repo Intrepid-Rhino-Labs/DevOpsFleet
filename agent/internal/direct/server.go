@@ -22,13 +22,28 @@ const maxTerminals = 16 // on one connection
 
 // Server is the Mac's end. The relay's stream leads to it in place of the Mac's own SSH server.
 type Server struct {
-	Host  ssh.Signer // the Mac's key, showing the certificate an admin signed for it
-	Mac   ssh.PublicKey
+	Key   ssh.Signer // the Mac's
 	Trust *permit.Trust
 	Logf  func(format string, args ...any)
 
 	Now     func() time.Time // time.Now, unless a test says otherwise
 	Recheck time.Duration    // how often an open connection's permission is checked again; 5 s if 0
+
+	host atomic.Pointer[ssh.Signer] // Key, showing the certificate an admin signed for it
+}
+
+// UseCertificate takes the certificate the Mac shows from now on: its first, or a new one after the admin who signed the
+// last left. The Mac takes only one that the people it lets in would accept.
+func (s *Server) UseCertificate(c *ssh.Certificate) error {
+	if err := s.Trust.CheckMac(c, permit.MacName(s.Key.PublicKey()), s.now()); err != nil {
+		return err
+	}
+	h, err := ssh.NewCertSigner(c, s.Key)
+	if err != nil { // backstop: CheckMac has compared the key
+		return err
+	}
+	s.host.Store(&h)
+	return nil
 }
 
 func (s *Server) now() time.Time {
@@ -57,16 +72,22 @@ func (s *Server) Serve(ln net.Listener) error {
 
 func (s *Server) serve(nc net.Conn) {
 	defer nc.Close()
+	host := s.host.Load()
+	if host == nil {
+		s.logf("direct: this Mac has no certificate yet")
+		return
+	}
+	mac := s.Key.PublicKey()
 	type shown struct{}
 	cfg := &ssh.ServerConfig{MaxAuthTries: 3, ServerVersion: "SSH-2.0-fleet",
 		PublicKeyCallback: func(_ ssh.ConnMetadata, k ssh.PublicKey) (*ssh.Permissions, error) {
-			if _, err := s.Trust.CheckPermission(k, s.Mac, s.now()); err != nil {
+			if _, err := s.Trust.CheckPermission(k, mac, s.now()); err != nil {
 				s.logf("direct: refused a device: %v", err)
 				return nil, err
 			}
 			return &ssh.Permissions{ExtraData: map[any]any{shown{}: k}}, nil
 		}}
-	cfg.AddHostKey(s.Host)
+	cfg.AddHostKey(*host)
 	nc.SetDeadline(time.Now().Add(handshakeTime))
 	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
 	if err != nil {
@@ -76,7 +97,7 @@ func (s *Server) serve(nc net.Conn) {
 	nc.SetDeadline(time.Time{})
 	key := sc.Permissions.ExtraData[shown{}].(ssh.PublicKey)
 	// Asked again each time, so that an end date, a removal or a new admin list counts from then on.
-	check := func() (*permit.Permission, error) { return s.Trust.CheckPermission(key, s.Mac, s.now()) }
+	check := func() (*permit.Permission, error) { return s.Trust.CheckPermission(key, mac, s.now()) }
 
 	done := make(chan struct{})
 	defer close(done)

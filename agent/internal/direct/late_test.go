@@ -32,6 +32,14 @@ func TestNeitherEndWaitsForeverForTheOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	srv := &Server{Key: mac, Trust: trust}
+	cert, err := permit.SignMac(k, mac.PublicKey(), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.UseCertificate(cert); err != nil {
+		t.Fatal(err)
+	}
 	done := make(chan string, 2)
 	a, b := net.Pipe()
 	go io.Copy(io.Discard, b)
@@ -43,7 +51,7 @@ func TestNeitherEndWaitsForeverForTheOther(t *testing.T) {
 	}()
 	c, d := net.Pipe()
 	go io.Copy(io.Discard, d)
-	go func() { (&Server{Host: mac, Mac: mac.PublicKey(), Trust: trust}).serve(c); done <- "Mac" }()
+	go func() { srv.serve(c); done <- "Mac" }()
 	for range 2 {
 		select {
 		case <-done:
