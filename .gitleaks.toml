@@ -13,3 +13,10 @@ regexes = [
   '''KEY = "0123456789abcdef"''',
   '''KEY_BODY = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7"''',
 ]
+
+[[allowlists]]
+description = "The public half of the key that signs Fleet Terminal's releases: it checks a signature and can't make one, and is in every copy of the app"
+paths = ['''^agent/internal/relay/server/ftermpage\.go$''']
+regexTarget = "line"
+condition = "AND"
+regexes = ['''pageKey\s+= "MPgS1GLOdAaWCcARp6YLUNKZVPivNq7\+fMOyDs45/Hc="''']
