@@ -186,6 +186,7 @@ func session(ctx context.Context, cfg *config.Config, signer ssh.Signer, web htt
 		}
 	}()
 
+	room := newRoom()
 	for nc := range chans {
 		if nc.ChannelType() != "forwarded-tcpip" {
 			nc.Reject(ssh.UnknownChannelType, "unexpected channel")
@@ -200,18 +201,21 @@ func session(ctx context.Context, cfg *config.Config, signer ssh.Signer, web htt
 		case port == 0:
 			nc.Reject(ssh.Prohibited, "unknown port")
 		case port == cfg.Ports.SSH:
-			go pipe(nc, dialTCP(LocalSSH))
+			go room.pipe(nc, dialTCP(LocalSSH))
 		case port == cfg.Ports.VNC:
-			go pipe(nc, dialTCP(LocalVNC))
+			go room.pipe(nc, dialTCP(LocalVNC))
 		case port == cfg.Ports.VMSSH:
-			go pipe(nc, DialVMSSH)
+			go room.pipe(nc, DialVMSSH)
 		case port == cfg.Ports.Web:
-			ch, rq, err := nc.Accept()
-			if err != nil {
+			if !room.enter(nc) {
 				continue
 			}
-			go ssh.DiscardRequests(rq)
-			webL.push(bridge(ch))
+			ch, gone, err := accept(nc)
+			if err != nil {
+				room.leave()
+				continue
+			}
+			webL.push(bridge(ch, gone, room.leave))
 		default:
 			nc.Reject(ssh.Prohibited, "unknown port")
 		}
@@ -222,7 +226,7 @@ func session(ctx context.Context, cfg *config.Config, signer ssh.Signer, web htt
 // forwardAPI carries each connection on ln to the relay's localhost:<port> (the agents API, which
 // the agents server publishes there) as a direct-tcpip channel on this Mac's tunnel.
 func forwardAPI(ln net.Listener, client *ssh.Client, port int) {
-	target := net.JoinHostPort("localhost", strconv.Itoa(port))
+	target := ssh.Marshal(&forwardedPayload{"localhost", uint32(port), "0.0.0.0", 0})
 	for {
 		local, err := ln.Accept()
 		if err != nil {
@@ -230,13 +234,14 @@ func forwardAPI(ln net.Listener, client *ssh.Client, port int) {
 		}
 		go func() {
 			defer local.Close()
-			remote, err := client.Dial("tcp", target)
+			remote, reqs, err := client.OpenChannel("direct-tcpip", target)
 			if err != nil {
 				log.Printf("agents API forward: %v", err)
 				return
 			}
-			defer remote.Close()
+			gone := attend(remote, reqs)
 			splice(local, remote)
+			discard(remote, gone)
 		}()
 	}
 }
@@ -245,11 +250,13 @@ func forwardAPI(ln net.Listener, client *ssh.Client, port int) {
 // Lima's SSH port forwarder never passes a half-close on to the VM, so the VM's sshd never
 // answers it: without a limit each finished connection stays open for good, and Lima's
 // forwarder stops taking new ones once enough are stuck.
-var halfCloseGrace = 5 * time.Second
+const halfCloseGrace = 5 * time.Second
 
 // splice copies both ways. When either direction ends it half-closes the other side, waits up
 // to halfCloseGrace for the rest, then closes both.
-func splice(a, b io.ReadWriteCloser) {
+func splice(a, b io.ReadWriteCloser) { spliceWithin(a, b, halfCloseGrace) }
+
+func spliceWithin(a, b io.ReadWriteCloser, grace time.Duration) {
 	done := make(chan struct{}, 2)
 	cp := func(dst, src io.ReadWriteCloser) {
 		io.Copy(dst, src)
@@ -263,7 +270,7 @@ func splice(a, b io.ReadWriteCloser) {
 	<-done
 	select {
 	case <-done:
-	case <-time.After(halfCloseGrace):
+	case <-time.After(grace):
 	}
 	a.Close()
 	b.Close()
@@ -273,19 +280,74 @@ func dialTCP(addr string) func() (net.Conn, error) {
 	return func() (net.Conn, error) { return net.DialTimeout("tcp", addr, 5*time.Second) }
 }
 
-func pipe(nc ssh.NewChannel, dial func() (net.Conn, error)) {
+// maxStreams is how many streams one connection to the relay carries at once. A stream counts until the relay has closed
+// it too, since until then it takes some memory.
+var maxStreams = 500
+
+// room counts the streams of one connection.
+type room chan struct{}
+
+func newRoom() room { return make(room, maxStreams) }
+
+// enter takes a place for nc, or turns it away. leave gives the place back.
+func (r room) enter(nc ssh.NewChannel) bool {
+	select {
+	case r <- struct{}{}:
+		return true
+	default:
+		nc.Reject(ssh.ResourceShortage, "too many streams are open")
+		return false
+	}
+}
+
+func (r room) leave() { <-r }
+
+// accept takes a stream on. gone is closed once the relay has closed it, or the connection has ended.
+func accept(nc ssh.NewChannel) (ch ssh.Channel, gone <-chan struct{}, err error) {
+	ch, reqs, err := nc.Accept()
+	if err != nil {
+		return nil, nil, err
+	}
+	return ch, attend(ch, reqs), nil
+}
+
+func attend(ch ssh.Channel, reqs <-chan *ssh.Request) (gone <-chan struct{}) {
+	over := make(chan struct{})
+	go func() { ssh.DiscardRequests(reqs); close(over) }()
+	go discard(ch.Stderr(), over) // no forward uses it, but what is sent on it is kept until it's read
+	return over
+}
+
+// discard throws away what still comes on a stream until gone. Closing a stream only asks the relay to close it: until
+// it does, up to 2 MB that it sent stays in memory unless it's read.
+func discard(r io.Reader, gone <-chan struct{}) {
+	for {
+		io.Copy(io.Discard, r)
+		select {
+		case <-gone:
+			return
+		case <-time.After(time.Second): // it said that it had no more, but it can send more all the same
+		}
+	}
+}
+
+func (r room) pipe(nc ssh.NewChannel, dial func() (net.Conn, error)) {
+	if !r.enter(nc) {
+		return
+	}
+	defer r.leave()
 	local, err := dial()
 	if err != nil {
 		nc.Reject(ssh.ConnectionFailed, err.Error())
 		return
 	}
-	ch, rq, err := nc.Accept()
+	ch, gone, err := accept(nc)
 	if err != nil {
 		local.Close()
 		return
 	}
-	go ssh.DiscardRequests(rq)
 	splice(ch, local)
+	discard(ch, gone)
 }
 
 // chanListener hands SSH channels to an http.Server as connections.
@@ -326,10 +388,15 @@ func (tunnelAddr) String() string  { return "relay" }
 
 // bridge hands an SSH channel to the HTTP server through net.Pipe, which supports the read
 // deadlines net/http relies on (it ends its background read with a past deadline after each
-// response; without deadlines that read, and the connection, would hang).
-func bridge(ch ssh.Channel) net.Conn {
+// response; without deadlines that read, and the connection, would hang). leave is called when the stream is gone.
+func bridge(ch ssh.Channel, gone <-chan struct{}, leave func()) net.Conn {
 	server, ours := net.Pipe()
-	go func() { io.Copy(ours, ch); ours.Close() }() // browser -> server
-	go func() { io.Copy(ch, ours); ch.Close() }()   // server -> browser
+	go func() { // browser -> server
+		defer leave()
+		io.Copy(ours, ch)
+		ours.Close()
+		discard(ch, gone)
+	}()
+	go func() { io.Copy(ch, ours); ch.Close() }() // server -> browser
 	return server
 }

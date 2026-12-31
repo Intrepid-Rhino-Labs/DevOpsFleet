@@ -33,6 +33,7 @@ type fakeRelay struct {
 	want     int    // forwards to grant before signalling ready
 	apiAddr  string // where a direct-tcpip to localhost:7700 leads ("" refuses)
 	opened   []string
+	wrap     func(net.Conn) net.Conn    // what the relay puts around each connection, if anything
 	byPort   map[uint32]*ssh.ServerConn // the connection that holds each granted forward
 }
 
@@ -68,6 +69,12 @@ func newFakeRelay(t *testing.T, clientKey ssh.PublicKey, allowed ...uint32) *fak
 }
 
 func (r *fakeRelay) serve(c net.Conn, cfg *ssh.ServerConfig) {
+	r.mu.Lock()
+	wrap := r.wrap
+	r.mu.Unlock()
+	if wrap != nil {
+		c = wrap(c)
+	}
 	sc, chans, reqs, err := ssh.NewServerConn(c, cfg)
 	if err != nil {
 		return
@@ -390,8 +397,6 @@ func TestNativeMacHasNoVMPort(t *testing.T) {
 // Lima's forwarder takes a half-close and never closes its own side. splice must not wait for it
 // for good, or every finished docker call leaves a connection open on the Mac and in Lima.
 func TestSpliceClosesAPeerThatIgnoresHalfClose(t *testing.T) {
-	defer func(g time.Duration) { halfCloseGrace = g }(halfCloseGrace)
-	halfCloseGrace = 100 * time.Millisecond
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -414,7 +419,7 @@ func TestSpliceClosesAPeerThatIgnoresHalfClose(t *testing.T) {
 	}
 	relaySide, far := net.Pipe()
 	returned := make(chan struct{})
-	go func() { splice(relaySide, vm); close(returned) }()
+	go func() { spliceWithin(relaySide, vm, 100*time.Millisecond); close(returned) }()
 	far.Close() // the relay's end of the channel finishes
 	select {
 	case <-sawEOF:

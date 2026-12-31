@@ -133,13 +133,14 @@ func slotSession(ctx context.Context, cfg *config.Config, signer ssh.Signer, p S
 			}
 		}
 	}()
+	room := newRoom()
 	for nc := range chans {
 		var fp forwardedPayload
 		if nc.ChannelType() != "forwarded-tcpip" || ssh.Unmarshal(nc.ExtraData(), &fp) != nil || int(fp.Port) != p.Port {
 			nc.Reject(ssh.Prohibited, "unknown port")
 			continue
 		}
-		go pipe(nc, p.Dial)
+		go room.pipe(nc, p.Dial)
 	}
 	return fmt.Errorf("connection closed")
 }
