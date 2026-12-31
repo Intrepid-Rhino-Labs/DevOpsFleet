@@ -3,50 +3,75 @@
 package main
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
+	"net"
+	"os"
+	"os/exec"
 	"slices"
+	"sync"
 	"time"
 
-	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/direct"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/direct/proving"
-	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/permit"
 )
 
-// measure compares a screen as it goes today with one inside the session, to a Mac that runs "fleet-proto far". The relay,
-// which is a throwaway one, listens on host while this runs. With greetingOnly it stops at the sign-in that the screen asks
-// for, so no picture is ever sent; otherwise the other end is a stand-in.
-func measure(host string, slow time.Duration, greetingOnly bool) error {
-	w, err := proving.Start(proving.Options{Listen: host})
+// host is the Mac whose screen is looked at, and a throwaway relay, which listens on address while this runs. what is
+// "stand-in", or "screen" for its own Screen Sharing, which then asks for a sign-in of its own. It ends when the viewer goes.
+func host(address string, slow time.Duration, what string) error {
+	screen := "127.0.0.1:5900"
+	if what != "screen" {
+		ln, err := proving.StandIn()
+		if err != nil {
+			return err
+		}
+		defer ln.Close()
+		screen = ln.Addr().String()
+	}
+	w, err := proving.Start(proving.Options{Listen: address, Raw: screen, Change: func(w *proving.World) {
+		w.Server.Screen = func() (net.Conn, error) { return net.DialTimeout("tcp", screen, 5*time.Second) }
+	}})
 	if err != nil {
 		return err
 	}
 	defer w.Close()
-	at, code, joined, err := w.Expect("far", slow)
+	at, code, left, err := w.Expect(slow)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("JOIN %s %s\n", at, code)
-	var m *proving.Mac
 	select {
-	case m = <-joined:
-	case <-time.After(100 * time.Second):
-		return errors.New("nobody joined")
+	case <-left:
+		return nil
+	case <-time.After(15 * time.Minute):
+		return errors.New("the time is up")
 	}
-	c, err := w.ConnectTo(m, permit.Screen)
+}
+
+type way struct {
+	name string
+	open func() (io.ReadWriteCloser, error)
+}
+
+// view compares a screen as it goes today with one inside the session. what is "stand-in"; "greeting", which stops where a
+// real screen asks for a sign-in; or "screen", where a person signs in and looks.
+func view(at, code, what string) error {
+	v, err := proving.ViewFrom(at, code)
 	if err != nil {
 		return err
 	}
-	defer c.Close()
-	ways := []struct {
-		name string
-		open func() (io.ReadWriteCloser, error)
-	}{
-		{"today", func() (io.ReadWriteCloser, error) { return w.RawScreen(m) }},
-		{"inside", func() (io.ReadWriteCloser, error) { return direct.Screen(c) }},
+	defer v.Close()
+	ways := []way{{"today", v.Today}, {"inside", v.Inside}}
+	if what == "screen" {
+		return look(ways)
 	}
+	return measure(ways, what == "greeting")
+}
+
+func measure(ways []way, greetingOnly bool) error {
 	took := map[string][]time.Duration{}
 	time1 := func(what, way string, f func() error) error {
 		from := time.Now()
@@ -146,16 +171,158 @@ func measure(host string, slow time.Duration, greetingOnly bool) error {
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
-// far is the other Mac's part of measure. what is "stand-in", or "screen" for its own Screen Sharing.
-func far(at, code, what string) error {
-	screen := "127.0.0.1:5900"
-	if what != "screen" {
-		ln, err := proving.StandIn()
+// look opens Screen Sharing for each way in turn, without saying which is which until the end. It keeps only times and
+// amounts, never what is on the screen.
+func look(ways []way) error {
+	rand.Shuffle(len(ways), func(i, j int) { ways[i], ways[j] = ways[j], ways[i] })
+	enter := bufio.NewReader(os.Stdin)
+	results := []string{}
+	for i, w := range ways {
+		fmt.Printf("\nScreen %d of %d. Press Return to open Screen Sharing. Sign in, use it for about a minute, then close its window.\n", i+1, len(ways))
+		if _, err := enter.ReadString('\n'); err != nil {
+			return err
+		}
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			return err
 		}
-		defer ln.Close()
-		screen = ln.Addr().String()
+		m := &meter{}
+		err = func() error {
+			defer ln.Close()
+			if err := exec.Command("open", "vnc://"+ln.Addr().String()).Run(); err != nil {
+				return err
+			}
+			return m.serve(ln, w)
+		}()
+		if err != nil {
+			return err
+		}
+		results = append(results, fmt.Sprintf("Screen %d was %q: %s", i+1, w.name, m))
 	}
-	return proving.JoinFrom(at, code, screen, 100*time.Second)
+	fmt.Println()
+	for _, r := range results {
+		fmt.Println(r)
+	}
+	return nil
+}
+
+// meter times what passes. An answer is timed from something the viewer sends after a quiet moment to the next thing that
+// comes back, and only once pictures have started.
+type meter struct {
+	mu       sync.Mutex
+	got      int
+	last     time.Time // anything came back
+	asked    time.Time // zero if nothing is waited for
+	answers  []time.Duration
+	second   time.Time
+	inSecond int
+	most     int
+}
+
+const (
+	quiet    = 100 * time.Millisecond
+	pictures = 200 << 10 // more than signing in takes
+)
+
+func (m *meter) sent(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.asked.IsZero() && m.got > pictures && now.Sub(m.last) > quiet {
+		m.asked = now
+	}
+}
+
+func (m *meter) came(now time.Time, n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !m.asked.IsZero() {
+		m.answers = append(m.answers, now.Sub(m.asked))
+		m.asked = time.Time{}
+	}
+	if now.Sub(m.second) > time.Second {
+		m.second, m.inSecond = now, 0
+	}
+	m.got += n
+	m.inSecond += n
+	m.last, m.most = now, max(m.most, m.inSecond)
+}
+
+func (m *meter) String() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.answers) == 0 {
+		return fmt.Sprintf("%.1f MB, too little to time", float64(m.got)/1e6)
+	}
+	slices.Sort(m.answers)
+	return fmt.Sprintf("answers after %.1f ms (middle), %.1f ms (slowest tenth), %d timed; %.1f MB in all, at most %.1f MB in a second",
+		ms(m.answers[len(m.answers)/2]), ms(m.answers[len(m.answers)*9/10]), len(m.answers), float64(m.got)/1e6, float64(m.most)/1e6)
+}
+
+// serve carries what Screen Sharing opens until it has closed all of it for a few seconds: it may connect more than once.
+func (m *meter) serve(ln net.Listener, w way) error {
+	const gone = 3 * time.Second
+	change := make(chan int)
+	ended := make(chan struct{})
+	defer close(ended)
+	tell := func(n int) {
+		select {
+		case change <- n:
+		case <-ended:
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				tell(1)
+				defer tell(-1)
+				defer c.Close()
+				s, err := w.open()
+				if err != nil {
+					fmt.Fprintln(os.Stderr, "the screen didn't open:", err)
+					return
+				}
+				defer s.Close()
+				done := make(chan struct{}, 2)
+				go func() {
+					io.Copy(s, noting{c, func(int) { m.sent(time.Now()) }})
+					done <- struct{}{}
+				}()
+				go func() {
+					io.Copy(c, noting{s, func(n int) { m.came(time.Now(), n) }})
+					done <- struct{}{}
+				}()
+				<-done
+			}()
+		}
+	}()
+	open, wait := 0, time.After(2*time.Minute)
+	for {
+		select {
+		case n := <-change:
+			if open += n; open > 0 {
+				wait = nil
+			} else {
+				wait = time.After(gone)
+			}
+		case <-wait:
+			return nil
+		}
+	}
+}
+
+type noting struct {
+	io.Reader
+	note func(int)
+}
+
+func (r noting) Read(b []byte) (int, error) {
+	n, err := r.Reader.Read(b)
+	if n > 0 {
+		r.note(n)
+	}
+	return n, err
 }

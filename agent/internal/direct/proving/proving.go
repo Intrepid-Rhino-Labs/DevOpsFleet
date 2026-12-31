@@ -60,6 +60,8 @@ type World struct {
 	carried []byte
 	meddle  func(toMac bool) Meddler
 	mail    func(what string, b []byte) []byte
+	viewers []ssh.PublicKey // devices on other machines
+	viewing int             // their connections
 	stop    []func()
 }
 
@@ -132,7 +134,7 @@ func Start(o Options) (w *World, err error) {
 	}
 	isKey := func(k ssh.PublicKey, s ssh.Signer) bool { return slices.Equal(k.Marshal(), s.PublicKey().Marshal()) }
 	gw := &sshgw.Gateway{HostKey: w.relayKey, Logf: logf, Authorize: func(user string, key ssh.PublicKey) (*sshgw.Grant, error) {
-		if user == "admin" && isKey(key, w.Device) {
+		if user == "admin" && (isKey(key, w.Device) || w.views(key)) {
 			return &sshgw.Grant{Who: "device", Open: w.Service.ports()}, nil
 		}
 		for _, m := range w.Service.all() {

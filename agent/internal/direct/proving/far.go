@@ -4,69 +4,55 @@ package proving
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"time"
 
-	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/config"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/direct"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/permit"
-	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/tunnel"
 	"golang.org/x/crypto/ssh"
 )
 
-// A Mac on another machine joins with these two messages, which go through the relay. Neither end believes the relay:
-// what matters in them is tied to the invitation, and the rest only says how to reach it.
-type farRequest struct {
-	Request []byte `json:"request"`
-	Tunnel  string `json:"tunnel"` // the key it will sign in to the relay with
-}
-
+// farAnswer is what a device on another machine gets for its request to join. It doesn't believe the relay about it: the
+// approval is tied to the invitation, and the Mac has to prove itself with what the admins signed.
 type farAnswer struct {
-	Approval []byte       `json:"approval"`
-	Lists    [][]byte     `json:"lists"`
-	Relay    string       `json:"relay"` // its key
-	Port     int          `json:"port"`
-	Ports    config.Ports `json:"ports"`
+	Approval   []byte   `json:"approval"`
+	Lists      [][]byte `json:"lists"`
+	Permission []byte   `json:"permission"`
+	Mac        []byte   `json:"mac"`
+	Relay      []byte   `json:"relay"` // its key
+	Port       int      `json:"port"`
 }
 
-// Expect invites a Mac on another machine. It gives back the address and the code for JoinFrom there. joined gets the
-// Mac when it's online. The codes on the two screens are compared here by the program: that's for measuring only, since
-// it's the admin who should. slow delays all that this Mac's tunnel carries, each way.
-func (w *World) Expect(name string, slow time.Duration) (at, code string, joined <-chan *Mac, err error) {
-	inv, err := w.OnAdmin.Invite(permit.JoinMac, time.Now())
+// Expect invites one person's device on another machine, for the screen and for an hour. It gives back the address and the
+// code for ViewFrom there; left is closed when the device says it's done. The program compares the codes itself: that's for
+// measuring only, since it's the admin who should. slow delays all that goes between the device and the relay, each way.
+func (w *World) Expect(slow time.Duration) (at, code string, left <-chan struct{}, err error) {
+	inv, err := w.OnAdmin.Invite(permit.JoinDevice, time.Now())
 	if err != nil {
 		return "", "", nil, err
 	}
-	host := w.at.IP.String()
-	ln, err := w.listenAt(host)
+	ln, err := w.listenAt(w.at.IP.String())
 	if err != nil {
 		return "", "", nil, err
 	}
-	way, err := w.listenAt(host)
+	way, err := w.listenAt(w.at.IP.String())
 	if err != nil {
 		return "", "", nil, err
 	}
-	go delayed(way, w.at.String(), slow)
-	out := make(chan *Mac, 1)
-	n := 10 * len(w.Service.all())
-	ports := config.Ports{SSH: Ports.SSH + n, Web: Ports.Web + n, VNC: RawPort + n}
-	answer := func(r *http.Request) (*farAnswer, error) {
-		var q farRequest
-		if err := json.NewDecoder(io.LimitReader(r.Body, 64<<10)).Decode(&q); err != nil {
-			return nil, err
-		}
-		tun, _, _, _, err := ssh.ParseAuthorizedKey([]byte(q.Tunnel))
-		if err != nil {
-			return nil, err
-		}
+	go delayed(way, w.at.String(), slow, func(n int) {
+		w.mu.Lock()
+		w.viewing += n
+		w.mu.Unlock()
+	})
+	answer := func(raw []byte) (*farAnswer, error) {
 		now := time.Now()
-		who, err := inv.Receive(q.Request, now)
+		who, err := inv.Receive(raw, now)
 		if err != nil {
 			return nil, err
 		}
@@ -74,114 +60,130 @@ func (w *World) Expect(name string, slow time.Duration) (at, code string, joined
 		if err != nil {
 			return nil, err
 		}
-		m := &Mac{Name: name, Key: who.Key, w: w, tunKey: onlyPublic{tun}, ports: ports}
-		w.Service.mu.Lock()
-		w.Service.macs = append(w.Service.macs, m)
-		w.Service.mu.Unlock()
-		w.Service.gw.Recheck() // the device may open its ports from now on
-		go func() {
-			if m.until(true) == nil {
-				out <- m
-			}
-		}()
-		return &farAnswer{ok, w.Service.News().Lists, string(ssh.MarshalAuthorizedKey(w.relayKey.PublicKey())), way.Addr().(*net.TCPAddr).Port, ports}, nil
-	}
-	srv := &http.Server{ReadTimeout: 10 * time.Second, Handler: http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
-		a, err := answer(r)
+		p, err := permit.Grant(w.Admins[0], who.Key, w.Mac.PublicKey(), "ada", []permit.Use{permit.Screen}, now, now.Add(time.Hour))
 		if err != nil {
-			http.Error(rw, "no", http.StatusForbidden)
-			return
+			return nil, err
 		}
-		json.NewEncoder(rw).Encode(a)
-	})}
+		w.mu.Lock()
+		w.viewers = append(w.viewers, who.Key)
+		w.mu.Unlock()
+		return &farAnswer{ok, w.Service.News().Lists, p.Marshal(), w.Mac.PublicKey().Marshal(), w.relayKey.PublicKey().Marshal(), way.Addr().(*net.TCPAddr).Port}, nil
+	}
+	gone := make(chan struct{})
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /join", func(rw http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(http.MaxBytesReader(rw, r.Body, 64<<10))
+		if err == nil {
+			var a *farAnswer
+			if a, err = answer(raw); err == nil {
+				json.NewEncoder(rw).Encode(a)
+				return
+			}
+		}
+		http.Error(rw, "no", http.StatusForbidden)
+	})
+	srv := &http.Server{ReadTimeout: 10 * time.Second, Handler: mux}
 	go srv.Serve(ln)
-	return ln.Addr().String(), inv.Code(), out, nil
+	go func() { // it's done when the last of its connections to the relay ends
+		defer close(gone)
+		for had := false; ; time.Sleep(200 * time.Millisecond) {
+			w.mu.Lock()
+			n := w.viewing
+			w.mu.Unlock()
+			if had = had || n > 0; had && n == 0 {
+				return
+			}
+		}
+	}()
+	return ln.Addr().String(), inv.Code(), gone, nil
 }
 
-// onlyPublic is a key whose other half is on another machine.
-type onlyPublic struct{ k ssh.PublicKey }
-
-func (k onlyPublic) PublicKey() ssh.PublicKey { return k.k }
-func (onlyPublic) Sign(io.Reader, []byte) (*ssh.Signature, error) {
-	return nil, errors.New("not here")
+// views says whether k is such a device's.
+func (w *World) views(k ssh.PublicKey) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.ContainsFunc(w.viewers, func(v ssh.PublicKey) bool { return bytes.Equal(v.Marshal(), k.Marshal()) })
 }
 
-// JoinFrom is the other machine's part. Its keys are made here and are gone when it ends, which is when the relay goes or
-// after most. screen is the address of its screen, which it also offers the way screens go today, to compare.
-func JoinFrom(at, code, screen string, most time.Duration) error {
-	key, tun := NewKey(), NewKey()
-	j, err := permit.Answer(code, key, "far")
+// View is a device's connection to a Mac on another machine.
+type View struct {
+	relay   *ssh.Client
+	Session *ssh.Client // inside the relay's stream
+}
+
+// ViewFrom joins with a key that is made here and kept only in memory, and connects.
+func ViewFrom(at, code string) (*View, error) {
+	key := NewKey()
+	j, err := permit.Answer(code, key, "viewer")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req, err := j.Request()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	b, _ := json.Marshal(farRequest{req, string(ssh.MarshalAuthorizedKey(tun.PublicKey()))})
-	r, err := (&http.Client{Timeout: 10 * time.Second}).Post("http://"+at+"/", "application/json", bytes.NewReader(b))
+	r, err := (&http.Client{Timeout: 10 * time.Second}).Post("http://"+at+"/join", "application/octet-stream", bytes.NewReader(req))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer r.Body.Close()
 	if r.StatusCode != http.StatusOK {
-		return fmt.Errorf("the relay said %s", r.Status)
+		return nil, fmt.Errorf("the relay said %s", r.Status)
 	}
 	var a farAnswer
 	if err := json.NewDecoder(io.LimitReader(r.Body, permit.MaxNews)).Decode(&a); err != nil {
-		return err
+		return nil, err
 	}
-	trust, cert, err := j.Finish(a.Approval, a.Lists, time.Now())
+	trust, _, err := j.Finish(a.Approval, a.Lists, time.Now())
 	if err != nil {
-		return err
+		return nil, err
 	}
-	srv := &direct.Server{Key: key, Trust: trust, Screen: func() (net.Conn, error) { return net.DialTimeout("tcp", screen, 5*time.Second) }}
-	if err := srv.UseCertificate(cert); err != nil {
-		return err
-	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	pk, err := ssh.ParsePublicKey(a.Permission)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer ln.Close()
-	go srv.Serve(ln)
-	tunnel.LocalSSH, tunnel.LocalVNC = ln.Addr().String(), screen
+	permission, ok := pk.(*ssh.Certificate)
+	if !ok {
+		return nil, errors.New("that isn't a permission")
+	}
+	mac, err := ssh.ParsePublicKey(a.Mac)
+	if err != nil {
+		return nil, err
+	}
+	relayKey, err := ssh.ParsePublicKey(a.Relay)
+	if err != nil {
+		return nil, err
+	}
 	host, _, err := net.SplitHostPort(at)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), most)
-	defer cancel()
-	was := false
-	tunnel.Run(ctx, &config.Config{ID: "far", Mode: config.ModeNative, Ports: a.Ports, AgentKey: "unused",
-		Relay: config.Relay{Host: host, Port: a.Port, User: "tunnel", HostKey: a.Relay}}, tun, srv.News(), func(s tunnel.State) {
-		if s.Connected {
-			was = true
-		} else if was {
-			cancel()
-		}
-	})
-	return nil
-}
-
-// ConnectTo goes from the device to any Mac, through the relay.
-func (w *World) ConnectTo(m *Mac, uses ...permit.Use) (*ssh.Client, error) {
-	p, err := permit.Grant(w.Admins[0], w.Device.PublicKey(), m.Key, "ada", uses, time.Now(), time.Now().Add(time.Hour))
+	relay, err := ssh.Dial("tcp", net.JoinHostPort(host, fmt.Sprint(a.Port)), &ssh.ClientConfig{User: "admin",
+		Auth: []ssh.AuthMethod{ssh.PublicKeys(key)}, HostKeyCallback: ssh.FixedHostKey(relayKey), Timeout: 10 * time.Second})
 	if err != nil {
 		return nil, err
 	}
-	nc, err := direct.Through(w.Relay, m.ports.SSH)
+	nc, err := direct.Through(relay, Ports.SSH)
 	if err != nil {
+		relay.Close()
 		return nil, err
 	}
-	return direct.Connect(nc, w.OnDevice, permit.MacName(m.Key), w.Device, p)
+	s, err := direct.Connect(nc, trust, permit.MacName(mac), key, permission)
+	if err != nil {
+		relay.Close()
+		return nil, err
+	}
+	return &View{relay, s}, nil
 }
 
-// RawScreen opens m's screen the way it goes today.
-func (w *World) RawScreen(m *Mac) (net.Conn, error) { return direct.Through(w.Relay, m.ports.VNC) }
+// Today opens the screen the way it goes today, and Inside opens it inside the session.
+func (v *View) Today() (io.ReadWriteCloser, error)  { return direct.Through(v.relay, RawPort) }
+func (v *View) Inside() (io.ReadWriteCloser, error) { return direct.Screen(v.Session) }
+
+func (v *View) Close() { v.relay.Close() }
 
 // delayed passes connections on to addr, everything by d later, as a longer way would. It doesn't limit how much is on its way.
-func delayed(ln net.Listener, addr string, d time.Duration) {
+func delayed(ln net.Listener, addr string, d time.Duration, count func(int)) {
 	type piece struct {
 		due time.Time
 		b   []byte
@@ -223,6 +225,8 @@ func delayed(ln net.Listener, addr string, d time.Duration) {
 				c.Close()
 				return
 			}
+			count(1)
+			defer count(-1)
 			go carry(to, c)
 			carry(c, to)
 		}()

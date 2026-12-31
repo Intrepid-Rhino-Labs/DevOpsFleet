@@ -27,13 +27,13 @@ func main() {
 	switch a := os.Args[1:]; {
 	case len(a) == 1 && a[0] == "try":
 		err = try()
-	case len(a) == 4 && a[0] == "measure": // measure ADDRESS DELAY stand-in|screen
+	case len(a) == 4 && a[0] == "host": // host ADDRESS DELAY stand-in|screen
 		var slow time.Duration
 		if slow, err = time.ParseDuration(a[2]); err == nil {
-			err = measure(a[1], slow, a[3] == "screen")
+			err = host(a[1], slow, a[3])
 		}
-	case len(a) == 4 && a[0] == "far": // far RELAY CODE stand-in|screen, on the other Mac
-		err = far(a[1], a[2], a[3])
+	case len(a) == 4 && a[0] == "view": // view RELAY CODE stand-in|greeting|screen, on the other Mac
+		err = view(a[1], a[2], a[3])
 	default:
 		fmt.Fprintln(os.Stderr, "usage: fleet-proto try    (opens a terminal; type exit to end it)")
 		os.Exit(2)
