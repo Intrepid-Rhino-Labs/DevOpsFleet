@@ -9,6 +9,7 @@
 package sshgw
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -70,6 +71,11 @@ const (
 	keepaliveMiss  = 3
 	// Dial gives up on a Mac that doesn't answer a channel open in this long.
 	openTimeout = 10 * time.Second
+	// maxStreams is how many streams one connection carries at once, to a Mac or from a login. A stream counts until
+	// the other end has closed it too, since until then it takes some memory.
+	maxStreams = 200
+	// closeGrace is how long a closed stream may go on writing what it had begun to.
+	closeGrace = 5 * time.Second
 )
 
 type Gateway struct {
@@ -88,6 +94,8 @@ type Gateway struct {
 	origin  uint32 // the originator port of the last forwarded-tcpip channel
 	closed  bool
 	lns     []net.Listener
+
+	most int // maxStreams, unless a test sets it
 }
 
 type conn struct {
@@ -96,7 +104,22 @@ type conn struct {
 	key   ssh.PublicKey
 	from  string
 	grant *Grant // guarded by Gateway.mu
+	room  room
 }
+
+// room counts the streams of one connection.
+type room chan struct{}
+
+func (r room) enter() bool {
+	select {
+	case r <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (r room) leave() { <-r }
 
 type stream struct {
 	Stream
@@ -170,6 +193,7 @@ func (g *Gateway) handshake(nc net.Conn, cfg *ssh.ServerConfig) {
 	}
 	c := &conn{sc: sc, user: sc.User(), key: key, from: hostOf(nc.RemoteAddr()), grant: grant}
 	g.mu.Lock()
+	c.room = make(room, cmp.Or(g.most, maxStreams))
 	if g.closed {
 		g.mu.Unlock()
 		sc.Close()
@@ -344,7 +368,11 @@ func (g *Gateway) channels(c *conn, chans <-chan ssh.NewChannel) {
 			exec := c.grant.Exec
 			g.mu.Unlock()
 			if exec != nil {
-				go session(nc, exec)
+				if !c.room.enter() {
+					nc.Reject(ssh.ResourceShortage, ErrFull.Error())
+					continue
+				}
+				go func() { defer c.room.leave(); session(nc, exec) }()
 				continue
 			}
 		}
@@ -366,7 +394,11 @@ func (g *Gateway) channels(c *conn, chans <-chan ssh.NewChannel) {
 			nc.Reject(ssh.Prohibited, fmt.Sprintf("port %d is not open to this key", port))
 			continue
 		}
-		go g.direct(c, nc, port)
+		if !c.room.enter() {
+			nc.Reject(ssh.ResourceShortage, ErrFull.Error())
+			continue
+		}
+		go func() { defer c.room.leave(); g.direct(c, nc, port) }()
 	}
 }
 
@@ -384,12 +416,38 @@ func (g *Gateway) direct(c *conn, nc ssh.NewChannel, port int) {
 		remote.Close()
 		return
 	}
-	go ssh.DiscardRequests(reqs)
+	gone := attend(ch, reqs)
 	splice(ch, remote)
+	discard(ch, gone)
+}
+
+// attend looks after what a stream doesn't use. gone is closed once the other end has closed the stream, or its
+// connection has ended.
+func attend(ch ssh.Channel, reqs <-chan *ssh.Request) (gone <-chan struct{}) {
+	over := make(chan struct{})
+	go func() { ssh.DiscardRequests(reqs); close(over) }()
+	go discard(ch.Stderr(), over) // no forward uses it, but what is sent on it is kept until it's read
+	return over
+}
+
+// discard throws away what still comes on a stream until gone. Closing a stream only asks the other end to close it:
+// until it does, up to 2 MB that it sent stays in memory unless it's read.
+func discard(r io.Reader, gone <-chan struct{}) {
+	for {
+		io.Copy(io.Discard, r)
+		select {
+		case <-gone:
+			return
+		case <-time.After(time.Second): // it said that it had no more, but it can send more all the same
+		}
+	}
 }
 
 // ErrOffline is Dial's error when nobody holds the port's route.
 var ErrOffline = errors.New("not connected")
+
+// ErrFull is Dial's error when the connection has as many streams as it may.
+var ErrFull = errors.New("too many streams are open")
 
 // Dial opens a stream to port through the connection that holds its route.
 func (g *Gateway) Dial(port int, m Meta) (net.Conn, error) { return g.dialAs(port, m, nil, m.Person) }
@@ -415,35 +473,44 @@ func (g *Gateway) dialAs(port int, m Meta, owner *conn, person string) (net.Conn
 	if c == nil {
 		return nil, ErrOffline
 	}
+	if !c.room.enter() {
+		return nil, ErrFull
+	}
 	type opened struct {
-		ch  ssh.Channel
-		err error
+		ch   ssh.Channel
+		gone <-chan struct{}
+		err  error
 	}
 	got := make(chan opened, 1)
 	go func() {
 		ch, reqs, err := c.sc.OpenChannel("forwarded-tcpip", ssh.Marshal(&forwardedPayload{
 			Addr: "localhost", Port: uint32(port), OriginAddr: "127.0.0.1", OriginPort: origin}))
-		if err == nil {
-			go ssh.DiscardRequests(reqs)
+		if err != nil {
+			c.room.leave()
+			got <- opened{err: err}
+			return
 		}
-		got <- opened{ch, err}
+		got <- opened{ch, attend(ch, reqs), nil}
 	}()
 	var ch ssh.Channel
+	var gone <-chan struct{}
 	select {
 	case o := <-got:
 		if o.err != nil {
 			return nil, o.err
 		}
-		ch = o.ch
+		ch, gone = o.ch, o.gone
 	case <-time.After(openTimeout):
 		go func() {
 			if o := <-got; o.ch != nil {
 				o.ch.Close()
+				discard(o.ch, o.gone)
+				c.room.leave()
 			}
 		}()
 		return nil, fmt.Errorf("port %d: no answer", port)
 	}
-	pc := pipeConn(ch)
+	pc := pipeConn(ch, gone, c.room.leave)
 	g.mu.Lock()
 	g.nextID = g.nextID%65535 + 1
 	for g.streams[g.nextID] != nil {
@@ -484,12 +551,28 @@ func (t *tracked) Close() error {
 }
 
 // pipeConn hands an SSH channel on as a net.Conn with working deadlines, which net/http and WebSocket code
-// rely on, through net.Pipe.
-func pipeConn(ch ssh.Channel) net.Conn {
+// rely on, through net.Pipe. leave is called when the stream is gone.
+func pipeConn(ch ssh.Channel, gone <-chan struct{}, leave func()) net.Conn {
 	ours, theirs := net.Pipe()
-	go func() { io.Copy(ours, ch); ours.Close() }()
+	go func() {
+		defer leave()
+		io.Copy(ours, ch)
+		ours.Close()
+		discard(ch, gone)
+	}()
 	go func() { io.Copy(ch, ours); ch.CloseWrite(); ch.Close() }()
-	return theirs
+	return &piped{theirs, ch}
+}
+
+type piped struct {
+	net.Conn
+	ch ssh.Channel
+}
+
+// Close closes the stream even if a write is stuck, because the other end stopped reading.
+func (p *piped) Close() error {
+	time.AfterFunc(closeGrace, func() { p.ch.Close() }) // usually it's closed by then, and this does nothing
+	return p.Conn.Close()
 }
 
 // Online says whether someone holds port's route.
@@ -698,7 +781,11 @@ func session(nc ssh.NewChannel, exec func(context.Context, string) ([]byte, int)
 	if err != nil {
 		return
 	}
-	defer ch.Close()
+	gone := make(chan struct{})
+	defer close(gone)
+	go discard(ch, gone) // no command reads what is sent to it
+	go discard(ch.Stderr(), gone)
+	defer func() { ch.Close(); ssh.DiscardRequests(reqs) }() // until the client has closed it too
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan struct{})
