@@ -59,12 +59,12 @@ func try() error {
 		return err
 	}
 	defer c.Close()
-	fmt.Printf("Connected through a relay on this Mac to %s\nThe permission is for a terminal, for one day, signed by one of two admins. Type exit to end.\n\n",
+	fmt.Printf("Connected through a relay on this Mac to %s\nThe permission is for a terminal, for one day, signed by an admin whom the owner named. Type exit to end.\n\n",
 		permit.MacName(w.Mac.PublicKey()))
 	if err := terminal(c); err != nil {
 		return err
 	}
-	fmt.Printf("\nThe relay carried %d bytes. It could read the start of the SSH handshake,\nwhich includes the Mac's public key and who signed it, and could see how much was sent and when. Not what was typed or shown.\n", len(w.Carried()))
+	fmt.Printf("\nThe relay carried %d bytes. It could read the start of the SSH handshake,\nwhich includes the Mac's public key, and could see how much was sent and when. Not what was typed or shown.\n", len(w.Carried()))
 	return nil
 }
 

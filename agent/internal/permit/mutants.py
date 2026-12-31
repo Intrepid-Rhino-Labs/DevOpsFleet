@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Takes each check out of a Go package in turn, and expects its tests to fail: mutants.py FILE... [--run REGEX]
 
-A check is an `if` whose first line inside returns an error, refuses or logs a refusal. Nothing in the repo is changed: each try is a build overlay.
+A check is any `if`, as if what it asks were never so. Nothing in the repo is changed: each try is a build overlay.
 Exits 1 if the tests still pass without some check, unless that `if` line ends in `// backstop: why`.
 """
 import concurrent.futures as cf, json, os, re, subprocess, sys, tempfile
@@ -9,7 +9,7 @@ import concurrent.futures as cf, json, os, re, subprocess, sys, tempfile
 args = sys.argv[1:]
 run = args.pop(args.index("--run") + 1) if "--run" in args else "."
 files = [os.path.abspath(a) for a in args if a != "--run"]
-IF = re.compile(r"^(\s*(?:\} else )?if )(.*?)( \{)(\s*// backstop: .*)?$")
+IF = re.compile(r"^(\s*(?:\} else )?if )(.*?)( \{)(\s*// .*)?$")
 
 
 def mutants():
@@ -17,12 +17,12 @@ def mutants():
         lines = open(path).read().split("\n")
         for i, line in enumerate(lines[:-1]):
             m = IF.match(line)
-            if not m or not re.match(r"\s*(return\b.*(refuse\(|err\b)|\w+\.Reject\(|s\.logf\()", lines[i + 1]):
+            if not m:
                 continue
             init, sep, cond = m.group(2).rpartition("; ")
             new = lines[:]
             new[i] = m.group(1) + init + sep + "false && (" + cond + ")" + m.group(3)
-            yield path, i + 1, line.strip(), "\n".join(new), bool(m.group(4))
+            yield path, i + 1, line.strip(), "\n".join(new), "// backstop: " in line
 
 
 def attempt(m):
@@ -31,7 +31,7 @@ def attempt(m):
         src, over = os.path.join(d, "m.go"), os.path.join(d, "o.json")
         open(src, "w").write(text)
         json.dump({"Replace": {path: src}}, open(over, "w"))
-        r = subprocess.run(["go", "test", "-overlay", over, "-count=1", "-timeout=60s", "-run", run, "."],
+        r = subprocess.run(["go", "test", "-overlay", over, "-short", "-vet=off", "-count=1", "-timeout=120s", "-run", run, "."],
                            cwd=os.path.dirname(path), capture_output=True, text=True)
     built = "[build failed]" not in r.stdout + r.stderr
     return "%s:%d" % (os.path.basename(path), n), line, r.returncode != 0, built, backstop

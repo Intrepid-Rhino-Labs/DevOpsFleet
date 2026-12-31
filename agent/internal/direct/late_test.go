@@ -19,39 +19,19 @@ func TestNeitherEndWaitsForeverForTheOther(t *testing.T) {
 	was := handshakeTime
 	handshakeTime = 100 * time.Millisecond
 	defer func() { handshakeTime = was }()
-	k, mac := testKey(t), testKey(t)
-	raw, id, err := permit.NewCompany([]ssh.Signer{k, testKey(t)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	trust, err := permit.Found(raw, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, err := permit.Grant(k, k.PublicKey(), mac.PublicKey(), "ada", []permit.Use{permit.Terminal}, time.Now(), time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv := &Server{Key: mac, Trust: trust}
-	cert, err := permit.SignMac(k, mac.PublicKey(), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := srv.UseCertificate(cert); err != nil {
-		t.Fatal(err)
-	}
+	f := newFleet(t, permit.Terminal)
 	done := make(chan string, 2)
 	a, b := net.Pipe()
 	go io.Copy(io.Discard, b)
 	go func() {
-		if _, err := Connect(a, trust, permit.MacName(mac.PublicKey()), k, p); err == nil {
+		if _, err := Connect(a, f.onDevice, f.choice, f.device, f.grant); err == nil {
 			t.Error("connected to nothing")
 		}
 		done <- "device"
 	}()
 	c, d := net.Pipe()
 	go io.Copy(io.Discard, d)
-	go func() { srv.serve(c); done <- "Mac" }()
+	go func() { f.srv.serve(c); done <- "Mac" }()
 	for range 2 {
 		select {
 		case <-done:

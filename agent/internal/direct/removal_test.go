@@ -4,6 +4,7 @@ package direct_test
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,7 +28,7 @@ func remove(t *testing.T, w *proving.World, k ssh.PublicKey) permit.News {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.OnAdmin.Remove(r); err != nil {
+	if err := w.OnAdmin.Take(permit.News{Removals: [][]byte{r}}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	return permit.News{Removals: [][]byte{r}}
@@ -57,11 +58,18 @@ func eventually(t *testing.T, what string, ok func() bool) {
 func colleague(t *testing.T, w *proving.World, uses ...permit.Use) *ssh.Client {
 	t.Helper()
 	dev := proving.NewKey()
-	trust, _, err := w.Join(permit.JoinDevice, dev, "Cy's laptop")
+	trust, err := w.Join(permit.JoinDevice, dev, "Cy's laptop")
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := permit.Grant(w.Admins[1], dev.PublicKey(), w.Mac.PublicKey(), "cy", uses, time.Now(), time.Now().Add(time.Hour))
+	if err := trust.Take(w.Service.News(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	mac, err := trust.Choose("Studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := w.GrantBy(w.Admins[1], dev.PublicKey(), uses...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +77,7 @@ func colleague(t *testing.T, w *proving.World, uses ...permit.Use) *ssh.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c, err := direct.Connect(nc, trust, permit.MacName(w.Mac.PublicKey()), dev, p)
+	c, err := direct.Connect(nc, trust, mac, dev, p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,12 +193,12 @@ func TestARelayCanKeepARemovalBackButNotHideThatItDoes(t *testing.T) {
 	}
 	ends(t, c)
 	r, err := w.OnAdmin.CheckReceipt(receipt, w.Mac.PublicKey())
-	if err != nil || !r.Removed(w.Device.PublicKey()) {
+	if err != nil || !r.Waiting(w.Device.PublicKey()) {
 		t.Fatal(r, err)
 	}
 }
 
-// Ann leaves. The list and new certificates go out together, and no Mac is lost.
+// Ann leaves and Cat comes, in one change. Every Mac hears of it, and what Bob and Cat permit works.
 func TestTheServiceCarriesAChangeOfAdmins(t *testing.T) {
 	w := world(t, never)
 	mini, err := w.AddMac("Mini")
@@ -201,57 +209,60 @@ func TestTheServiceCarriesAChangeOfAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := connect(t, w, permit.Terminal) // Ann's permission
-	bob, cat := w.Admins[1], proving.NewKey()
-	next, err := w.OnAdmin.Propose([]ssh.PublicKey{bob.PublicKey(), cat.PublicKey()}, w.Admins[:])
-	if err != nil {
+	cat := proving.NewKey()
+	if err := w.Change(func(d *permit.Draft) error {
+		return errors.Join(d.Remove(w.Admins[0].PublicKey()), d.AddAdmin(cat.PublicKey(), "Cat"))
+	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.OnAdmin.Advance(next); err != nil {
-		t.Fatal(err)
-	}
-	certs := map[*proving.Mac]*ssh.Certificate{}
+	ends(t, c)
 	for _, m := range []*proving.Mac{w.Studio, mini} {
-		if certs[m], err = permit.SignMac(cat, m.Key, time.Now()); err != nil { // new on the same list
+		eventually(t, m.Name+" confirms it", func() bool { return confirmed(t, w, m) })
+	}
+	if err := w.OnDevice.Take(w.Service.News(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for _, by := range []ssh.Signer{w.Admins[1], cat} {
+		p, err := w.GrantBy(by, w.Device.PublicKey(), permit.Terminal)
+		if err != nil {
 			t.Fatal(err)
 		}
-		w.Service.PublishCertificate(m, certs[m])
+		again, err := w.Connect(p) // confirmed, so it has to work the first time
+		if err != nil {
+			t.Fatal(err)
+		}
+		again.Close()
 	}
-	time.Sleep(100 * time.Millisecond) // the certificates arrive first, and are refused: nobody knows Cat yet
-	w.Service.Publish(permit.News{Lists: [][]byte{next}})
-	ends(t, c)
-	for m, cert := range certs {
-		eventually(t, m.Name+" confirms both", func() bool {
-			r, err := w.OnAdmin.CheckReceipt(w.Service.Receipt(m), m.Key)
-			return err == nil && w.OnAdmin.UpToDate(r) && r.Shows(cert)
-		})
-	}
-	if err := w.OnDevice.Take(w.Service.News()); err != nil {
-		t.Fatal(err)
-	}
-	p, err := permit.Grant(bob, w.Device.PublicKey(), w.Mac.PublicKey(), "ada", []permit.Use{permit.Terminal}, time.Now(), time.Now().Add(time.Hour))
-	if err != nil {
-		t.Fatal(err)
-	}
-	again, err := w.Connect(p) // confirmed, so it has to work the first time
-	if err != nil {
-		t.Fatal(err)
-	}
-	again.Close()
 }
 
-// A stolen Mac is removed. Devices then refuse it, though it still shows a certificate an admin signed.
-func TestADeviceRefusesAMacThatWasRemoved(t *testing.T) {
+// A stolen Mac is removed. A device that hears of it leaves, and doesn't go back.
+func TestADeviceLeavesAMacThatWasRemoved(t *testing.T) {
 	w := world(t, never)
+	c := connect(t, w, permit.Terminal)
 	p, err := w.Grant(permit.Terminal)
 	if err != nil {
 		t.Fatal(err)
 	}
-	w.Service.Withhold() // the Mac doesn't matter here
-	w.Service.Publish(remove(t, w, w.Mac.PublicKey()))
-	if err := w.OnDevice.Take(w.Service.News()); err != nil {
+	w.Service.Withhold() // the Mac itself never hears
+	if err := w.Change(func(d *permit.Draft) error { return d.Remove(w.Mac.PublicKey()) }); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := w.Connect(p); err == nil || !strings.Contains(err.Error(), "access was removed") {
+	mac, err := w.OnDevice.Choose("Studio")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.OnDevice.Take(w.Service.News(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	ends(t, c)
+	nc, err := direct.Through(w.Relay, proving.Ports.SSH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := direct.Connect(nc, w.OnDevice, mac, w.Device, p); err == nil || !strings.Contains(err.Error(), "this Mac was removed") {
+		t.Fatal(err)
+	}
+	if _, err := w.Connect(p); err == nil || !strings.Contains(err.Error(), "0 Macs named Studio") {
 		t.Fatal(err)
 	}
 }
@@ -278,38 +289,26 @@ func TestNewsTheMacDoesntTake(t *testing.T) {
 		t.Error(r.Code)
 	}
 	for _, bad := range []string{"", "{", `{"more":1}`, strings.Repeat(" ", permit.MaxNews+1)} {
-		if r := ask("POST", bad); r.Code != http.StatusBadRequest || strings.Contains(r.Body.String(), "sigs") {
+		if r := ask("POST", bad); r.Code != http.StatusBadRequest || strings.Contains(r.Body.String(), "sig") {
 			t.Error(r.Code, r.Body)
 		}
-	}
-	// A bad certificate is left out, and what came with it still counts.
-	eve := proving.NewKey()
-	forged, err := permit.SignMac(eve, w.Mac.PublicKey(), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p, _ := w.Grant(permit.Terminal)
-	for _, cert := range [][]byte{[]byte("x"), eve.PublicKey().Marshal(), forged.Marshal(), p.Marshal()} {
-		if r := ask("POST", string(permit.News{Cert: cert}.Bytes())); r.Code != http.StatusOK {
-			t.Error(r.Code, r.Body)
-		}
-		says("left out a certificate")
 	}
 	if r := ask("POST", string(permit.News{Removals: [][]byte{[]byte("x")}}.Bytes())); r.Code != http.StatusOK {
 		t.Error(r.Code, r.Body)
 	}
 	says("left out some news")
+	eve := proving.NewKey()
 	news := remove(t, w, eve.PublicKey())
-	news.Cert = forged.Marshal()
+	news.List, news.Ask = []byte("x"), []byte("question") // what is good still counts
 	r, err := w.OnAdmin.CheckReceipt(ask("POST", string(news.Bytes())).Body.Bytes(), w.Mac.PublicKey())
-	if err != nil || !r.Removed(eve.PublicKey()) {
+	if err != nil || !r.Waiting(eve.PublicKey()) || !r.Answers([]byte("question")) {
 		t.Fatal(r, err)
 	}
 	w.Server.Logf = nil
 	if err := w.Studio.Online(); err != nil {
 		t.Fatal(err)
 	}
-	connect(t, w, permit.Terminal) // with the certificate it had
+	connect(t, w, permit.Terminal)
 }
 
 func TestOneConnectionBringsNewsOneAtATime(t *testing.T) {
@@ -330,6 +329,6 @@ func TestOneConnectionBringsNewsOneAtATime(t *testing.T) {
 	}
 	eventually(t, "the next one is read", func() bool {
 		r, err := direct.Bring(c, permit.News{})
-		return err == nil && bytes.Contains(r, []byte("sigs"))
+		return err == nil && bytes.Contains(r, []byte("sig"))
 	})
 }

@@ -1,6 +1,6 @@
 // Package direct is the prototype's connection from a person's device to a Mac: SSH from end to end, inside whatever
-// the relay carries. The Mac lets in only a device its company's admins permit, and the device goes on only with the
-// Mac it meant. Nothing here is part of a Fleet release.
+// the relay carries. The Mac lets in only a device that its owner or an admin permits, and the device goes on
+// only with the Mac it meant. Nothing here is part of a Fleet release.
 package direct
 
 import (
@@ -16,33 +16,42 @@ import (
 
 var handshakeTime = 20 * time.Second
 
+const recheck = 5 * time.Second
+
 // Through opens a stream to port through a relay's SSH gateway. What comes back is not trusted: Connect checks it.
 func Through(relay *ssh.Client, port int) (net.Conn, error) {
 	return relay.Dial("tcp", fmt.Sprintf("localhost:%d", port))
 }
 
-// Connect signs in to the Mac named mac (permit.MacName) over nc, showing permission. nc is closed if it fails.
-func Connect(nc net.Conn, trust *permit.Trust, mac string, device ssh.Signer, permission *ssh.Certificate) (*ssh.Client, error) {
-	me, err := ssh.NewCertSigner(permission, device)
+// Connect signs in to mac over nc, showing permission. The permission is checked here first, on the device: a false Mac
+// would accept any. The connection ends when the permission does, or when this device learns that the Mac was removed. nc
+// is closed if it fails.
+func Connect(nc net.Conn, trust *permit.Trust, mac permit.Choice, device ssh.Signer, permission *ssh.Certificate) (*ssh.Client, error) {
+	fail := func(err error) (*ssh.Client, error) { nc.Close(); return nil, err }
+	pass, err := trust.Accompany(permission, device.PublicKey(), mac.Key, time.Now, recheck, func(error) { go nc.Close() })
 	if err != nil {
-		nc.Close()
-		return nil, err
+		return fail(err)
+	}
+	me, err := ssh.NewCertSigner(permission, device)
+	if err != nil { // backstop: Accompany has compared the key
+		pass.Close()
+		return fail(err)
 	}
 	// The check of the Mac comes before anything is sent about the device, the permission included.
 	cfg := &ssh.ClientConfig{User: "fleet", Auth: []ssh.AuthMethod{ssh.PublicKeys(me)},
-		HostKeyAlgorithms: []string{ssh.CertAlgoED25519v01, ssh.CertAlgoECDSA256v01},
-		HostKeyCallback:   func(_ string, _ net.Addr, k ssh.PublicKey) error { return trust.CheckMac(k, mac, time.Now()) }}
+		HostKeyAlgorithms: []string{mac.Key.Type()}, HostKeyCallback: ssh.FixedHostKey(mac.Key)}
 	// A stream through the relay has no deadlines of its own, and the relay could leave it hanging.
 	late := time.AfterFunc(handshakeTime, func() { nc.Close() })
-	conn, chans, reqs, err := ssh.NewClientConn(nc, mac, cfg)
+	conn, chans, reqs, err := ssh.NewClientConn(nc, "", cfg)
 	if !late.Stop() && err == nil {
 		conn.Close()
-		return nil, fmt.Errorf("the Mac took too long to answer")
+		err = errors.New("the Mac took too long to answer")
 	}
 	if err != nil {
-		nc.Close()
-		return nil, err
+		pass.Close()
+		return fail(err)
 	}
+	go func() { conn.Wait(); pass.Close() }()
 	return ssh.NewClient(conn, chans, reqs), nil
 }
 
@@ -50,8 +59,6 @@ const (
 	newsChannel   = "news@fleet"
 	screenChannel = "screen@fleet"
 )
-
-var errNoCertificate = errors.New("that isn't a certificate")
 
 // Bring gives the Mac news inside c, and gets its receipt.
 func Bring(c *ssh.Client, n permit.News) (receipt []byte, err error) {

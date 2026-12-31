@@ -16,6 +16,7 @@ import (
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/direct"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/direct/proving"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/permit"
+	"golang.org/x/crypto/ssh"
 )
 
 // standIn takes the place of a Mac's Screen Sharing. It greets as that does and then answers each 8-byte request with as
@@ -131,8 +132,11 @@ func TestAScreenThatIsntOpened(t *testing.T) {
 		}
 		greeting(t, s)
 	}
-	if _, err := direct.Screen(c); err == nil || !strings.Contains(err.Error(), "too many screens") {
-		t.Error(err)
+	again := connect(t, w, permit.Screen) // connecting again doesn't give a device more
+	for _, c := range []*ssh.Client{c, again} {
+		if _, err := direct.Screen(c); err == nil || !strings.Contains(err.Error(), "too many") {
+			t.Error(err)
+		}
 	}
 	c.Close()
 	eventually(t, "the Mac lets go of all of them", func() bool { return mac.open.Load() == 0 })

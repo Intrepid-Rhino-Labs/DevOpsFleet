@@ -1,10 +1,8 @@
 package permit
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
+	"bytes"
+	"maps"
 	"slices"
 	"time"
 
@@ -12,20 +10,20 @@ import (
 )
 
 const (
-	receiptKind = "fleet receipt v1\n"
-
 	// MaxNews is the longest News that is read.
-	MaxNews  = 8 << 20
-	maxLists = 1000
-	maxBad   = 8 // admin lists that are no good, before the rest are left unread: each takes time to check
+	MaxNews     = 8 << 20
+	maxRemovals = 4000 // in one News; more come in the next
+	maxAsk      = 64
 )
 
-// News is what the service passes on from admins to Macs and devices. It needs no trust in whoever carries it: each
-// part is signed, and one that isn't good is left out. All that a carrier can do is keep some of it back.
+// News is what the service passes on. It needs no trust in whoever carries it: each part is signed, and one that isn't
+// good is left out. All that a carrier can do is keep some of it back.
 type News struct {
-	Lists    [][]byte `json:"lists,omitempty"`    // admin lists, oldest first
-	Removals [][]byte `json:"removals,omitempty"` // in any order
-	Cert     []byte   `json:"cert,omitempty"`     // for one Mac: the certificate an admin signed for it
+	Record   []byte   `json:"record,omitempty"`   // the newest owner record; the list carries its own
+	List     []byte   `json:"list,omitempty"`     // the newest owner's list
+	Removals [][]byte `json:"removals,omitempty"` // from admins, not on the list yet
+	Macs     [][]byte `json:"macs,omitempty"`     // new ones, for the owner to approve; a Mac leaves these unread
+	Ask      []byte   `json:"ask,omitempty"`      // comes back in the receipt, which shows that it's fresh
 }
 
 // ReadNews reads News from someone who isn't trusted.
@@ -33,177 +31,187 @@ func ReadNews(raw []byte) (n News, err error) {
 	if len(raw) > MaxNews {
 		return n, refuse("it's too long")
 	}
-	if strict(raw, &n) != nil {
+	if exact(raw, &n) != nil {
 		return News{}, refuse("it can't be read")
 	}
-	if len(n.Lists) > maxLists || len(n.Removals) > maxRemoved {
+	if len(n.Removals) > maxRemovals || len(n.Ask) > maxAsk {
 		return News{}, refuse("there's too much of it")
 	}
 	return n, nil
 }
 
-// peek reads what a signed message says without checking who signed it. Nothing may be believed because of it.
-func peek(raw []byte, v any) bool {
-	var s signed
-	return strict(raw, &s) == nil && strict(s.Body, v) == nil
-}
+// Bytes is n as ReadNews reads it.
+func (n News) Bytes() []byte { return marshal(n) }
 
-// Take takes in all of n that is good, and says what wasn't. One bad part doesn't keep out the rest.
-func (t *Trust) Take(n News) error {
-	type opened struct {
-		r  removal
-		by []string
-	}
-	var rs []opened
-	var bad []error
-	for _, raw := range n.Removals {
-		r, by, err := openRemoval(raw)
-		if err != nil {
-			bad = append(bad, err)
-			continue
-		}
-		rs = append(rs, opened{r, by})
-	}
+// News is what t knows, for a device to bring to a Mac inside its own session, where the relay can't see it.
+func (t *Trust) News() (n News) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	// Removals are tried under every list on the way. An admin's removal counts on a Mac that was away even if that
-	// admin has left since, and so does one from an admin who has only just come.
-	why := make([]error, len(rs))
-	try := func() {
-		for i, o := range rs {
-			why[i] = t.remove(o.r, o.by)
-		}
+	if t.owner != nil {
+		n.Record = t.owner.raw
 	}
-	try()
-	wrong := 0
-	for _, raw := range n.Lists {
-		var l adminList
-		if peek(raw, &l) && l.Version <= t.list.Version {
-			continue // had already, or it's no good: either way it changes nothing
-		}
-		if err := t.advance(raw); err != nil {
-			bad = append(bad, err)
-			if wrong++; wrong >= maxBad {
-				break
-			}
-			continue
-		}
-		try()
+	if t.list != nil {
+		n.List = t.list.raw
 	}
-	return errors.Join(append(append(bad, why...), t.keep())...)
+	if n.Removals = t.removals(); len(n.Removals) > maxRemovals {
+		n.Removals = n.Removals[:maxRemovals]
+	}
+	return n
 }
 
-// receipt is what a Mac says it knows. Removals are never forgotten, so an old receipt is still true about them.
+// receipt is what a Mac says it knows and has saved.
 type receipt struct {
 	Company string   `json:"company"`
-	Version uint64   `json:"version"`
-	Removed []string `json:"removed"`
-	Cert    string   `json:"cert"` // the hash of the certificate it shows, or ""
+	Owner   uint64   `json:"owner"`
+	List    uint64   `json:"list"`
+	Hashes  []string `json:"hashes"` // of the owner record and the list
+	Clash   bool     `json:"clash"`
+	Waiting []string `json:"waiting"` // keys removed by admins and not on the list yet
+	More    bool     `json:"more"`    // an admin sent more than it could keep
+	Ask     []byte   `json:"ask"`
 	At      int64    `json:"at"`
 }
 
-// Receipt says what this Mac knows, signed with its key, for the service to pass on to the admins. The service can't
-// make one up, so it can't say that a removal arrived which it kept back. shows is the certificate the Mac shows, or nil.
-func (t *Trust) Receipt(mac ssh.Signer, shows *ssh.Certificate, now time.Time) ([]byte, error) {
+func (t *Trust) receipt() receipt {
+	r := receipt{Company: t.company, Hashes: []string{"", ""}, Clash: t.clash, Waiting: []string{}, More: t.more, Ask: []byte{}}
+	r.Owner, r.List = t.numbers()
+	if t.owner != nil {
+		r.Hashes[0] = t.owner.hash
+	}
+	if t.list != nil {
+		r.Hashes[1] = t.list.hash
+	}
+	all := map[string]bool{}
+	for _, of := range t.waiting {
+		for k := range of {
+			all[k] = true
+		}
+	}
+	r.Waiting = append(r.Waiting, slices.Sorted(maps.Keys(all))...)
+	return r
+}
+
+// Receipt says what this Mac knows, all of it read at one moment, and signed with the Mac's key. The service can't make one
+// up. There is none for what isn't saved.
+func (t *Trust) Receipt(mac ssh.Signer, ask []byte, now time.Time) ([]byte, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := t.keep(); err != nil {
 		return nil, err
 	}
-	r := receipt{Company: t.company, Version: t.list.Version, Removed: []string{}, At: now.Unix()}
-	if shows != nil {
-		r.Cert = certHash(shows.Marshal())
-	}
-	for k := range t.removed {
-		r.Removed = append(r.Removed, k)
-	}
-	slices.Sort(r.Removed)
-	return seal(receiptKind, r, []ssh.Signer{mac})
+	r := t.receipt()
+	r.At = now.Unix()
+	r.Ask = append(r.Ask, ask...)
+	return receiptKind.seal(r, mac)
 }
 
-// Receipt is what a Mac has confirmed.
+// Receipt is what a Mac has confirmed. An old one says what it knew then, and not what it does now.
 type Receipt struct {
-	Version uint64
-	At      time.Time
-	removed map[string]bool
-	cert    string
+	At          time.Time
+	Owner, List uint64
+	Clash, More bool
+	r           receipt
 }
 
-func certHash(raw []byte) string {
-	h := sha256.Sum256(raw)
-	return hex.EncodeToString(h[:])
-}
+// Waiting says whether the Mac had an admin's removal of k that wasn't on its list.
+func (r *Receipt) Waiting(k ssh.PublicKey) bool { return slices.Contains(r.r.Waiting, fingerprint(k)) }
 
-// Shows says whether the Mac shows c to those who connect. After an admin leaves, a Mac they had signed can't be reached
-// until this is true of its new certificate.
-func (r *Receipt) Shows(c *ssh.Certificate) bool { return r.cert == certHash(c.Marshal()) }
-
-// Removed says whether the Mac refuses k for good.
-func (r *Receipt) Removed(k ssh.PublicKey) bool { return r.removed[ssh.FingerprintSHA256(k)] }
+// Answers says whether the receipt was made after ask was.
+func (r *Receipt) Answers(ask []byte) bool { return len(ask) > 0 && bytes.Equal(ask, r.r.Ask) }
 
 // CheckReceipt reads a receipt that should be from mac.
 func (t *Trust) CheckReceipt(raw []byte, mac ssh.PublicKey) (*Receipt, error) {
 	var r receipt
-	_, by, err := open(receiptKind, raw, &r)
+	_, by, err := receiptKind.open(raw, &r)
 	if err != nil {
 		return nil, err
 	}
 	if r.Company != t.company {
 		return nil, refuse("that's another company's receipt")
 	}
-	if len(by) != 1 || by[0] != keyText(mac) {
+	if !same(by, mac) {
 		return nil, refuse("that Mac didn't sign it")
 	}
-	out := &Receipt{r.Version, time.Unix(r.At, 0), map[string]bool{}, r.Cert}
-	for _, k := range r.Removed {
-		out.removed[k] = true
+	if len(r.Hashes) != 2 {
+		return nil, refuse("it can't be read")
 	}
-	return out, nil
+	return &Receipt{time.Unix(r.At, 0), r.Owner, r.List, r.Clash, r.More, r}, nil
 }
 
-// UpToDate says whether the Mac knew all that t does when it signed r.
+// UpToDate says whether the Mac knew exactly this owner and list, and every removal that t has, when it signed r.
 func (t *Trust) UpToDate(r *Receipt) bool {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	for k := range t.removed {
-		if !r.removed[k] {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	mine := t.receipt()
+	for _, k := range mine.Waiting {
+		if !slices.Contains(r.r.Waiting, k) {
 			return false
 		}
 	}
-	return r.Version >= t.list.Version
+	return !r.Clash && slices.Equal(mine.Hashes, r.r.Hashes)
 }
 
-// Missing is the part of n that a Mac which signed raw doesn't have. It's the service's, which can't tell whether raw is
-// genuine and needn't: raw only decides what it sends. With no receipt it's all of n.
-func (n News) Missing(raw []byte) News {
-	var r receipt
-	if !peek(raw, &r) {
-		return n
+// What follows is the service's. It can't tell whether anything is genuine and needn't: it only decides what to send.
+
+func recordNumber(raw []byte) uint64 { var r record; peek(raw, &r); return r.Number }
+
+func listNumbers(raw []byte) (owner, list uint64) {
+	var b body
+	peek(raw, &b)
+	return recordNumber(b.Record), b.Number
+}
+
+// Merge adds what someone published to what the service keeps: the newest record and list, and removals until they're
+// on it.
+func (n News) Merge(more News) News {
+	out := News{Record: n.Record, List: n.List, Macs: slices.Concat(n.Macs, more.Macs)}
+	if len(more.Record) > 0 && (len(n.Record) == 0 || recordNumber(more.Record) > recordNumber(n.Record)) {
+		out.Record = more.Record
 	}
-	out, has := News{}, map[string]bool{}
-	if len(n.Cert) > 0 && certHash(n.Cert) != r.Cert {
-		out.Cert = n.Cert // also when it was sent before: the Mac may have refused it until a list came
-	}
-	for _, k := range r.Removed {
-		has[k] = true
-	}
-	for _, l := range n.Lists {
-		var list adminList
-		if peek(l, &list) && list.Version > r.Version {
-			out.Lists = append(out.Lists, l)
+	if len(more.List) > 0 {
+		o1, l1 := listNumbers(n.List)
+		o2, l2 := listNumbers(more.List)
+		if len(n.List) == 0 || o2 > o1 || (o2 == o1 && l2 > l1) {
+			out.List = more.List
 		}
 	}
-	for _, x := range n.Removals {
-		var gone removal
-		if peek(x, &gone) && !has[gone.Key] {
-			out.Removals = append(out.Removals, x)
+	var b body
+	peek(out.List, &b)
+	for _, raw := range slices.Concat(n.Removals, more.Removals) {
+		var r removal
+		if _, ok := peek(raw, &r); !ok || slices.Contains(b.Removed, r.Key) || slices.ContainsFunc(out.Removals, func(x []byte) bool { return bytes.Equal(x, raw) }) {
+			continue
 		}
+		out.Removals = append(out.Removals, raw)
 	}
 	return out
 }
 
-// Bytes is n as ReadNews reads it.
-func (n News) Bytes() []byte {
-	b, _ := json.Marshal(n) // these types always marshal
-	return b
+// Missing is the part of n that a Mac which signed raw doesn't have. The list goes along with any removal. With no receipt
+// it's all of n.
+func (n News) Missing(raw []byte) News {
+	n.Macs = nil
+	var r receipt
+	if _, ok := peek(raw, &r); !ok || len(r.Hashes) != 2 {
+		return n
+	}
+	out := News{}
+	var rec record
+	if b, ok := peek(n.Record, &rec); ok && rec.Number >= r.Owner && recordKind.hash(b) != r.Hashes[0] {
+		out.Record = n.Record
+	}
+	for _, x := range n.Removals {
+		var gone removal
+		if _, ok := peek(x, &gone); ok && !slices.Contains(r.Waiting, gone.Key) && len(out.Removals) < maxRemovals {
+			out.Removals = append(out.Removals, x)
+		}
+	}
+	var l body
+	if b, ok := peek(n.List, &l); ok && (listKind.hash(b) != r.Hashes[1] || r.Clash || len(out.Removals) > 0) {
+		out.List = n.List
+	}
+	return out
 }
+
+// Empty says whether there is nothing to send.
+func (n News) Empty() bool { return len(n.Record)+len(n.List)+len(n.Removals) == 0 }

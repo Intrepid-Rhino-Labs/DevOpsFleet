@@ -22,7 +22,7 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// Service is the honest hosted service's part: it keeps what admins publish, and passes it on to every Mac until the
+// Service is the honest hosted service's part: it keeps what the owner and the admins publish, and passes it on to every Mac until the
 // Mac's receipt shows that it has it. It holds no key that a Mac or a device believes.
 type Service struct {
 	gw *sshgw.Gateway
@@ -43,7 +43,6 @@ type Mac struct {
 	ports   config.Ports
 	cancel  context.CancelFunc
 	ended   chan struct{}
-	cert    []byte // the newest an admin signed for it
 	receipt []byte // the newest
 }
 
@@ -54,26 +53,18 @@ func (s *Service) Withhold() {
 	s.withhold = true
 }
 
-// Publish takes what an admin made.
+// Publish takes what the owner or an admin made.
 func (s *Service) Publish(n permit.News) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.news.Lists = append(s.news.Lists, n.Lists...)
-	s.news.Removals = append(s.news.Removals, n.Removals...)
-}
-
-// PublishCertificate takes a certificate that an admin signed for one Mac.
-func (s *Service) PublishCertificate(m *Mac, c *ssh.Certificate) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	m.cert = c.Marshal()
+	s.news = s.news.Merge(n)
 }
 
 // News is all that was published, for a device or an admin that asks.
 func (s *Service) News() permit.News {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return permit.News{Lists: slices.Clone(s.news.Lists), Removals: slices.Clone(s.news.Removals)}
+	return s.news
 }
 
 // Receipt is the newest receipt from m, for an admin to check. It's nil if there's none.
@@ -85,9 +76,7 @@ func (s *Service) Receipt(m *Mac) []byte {
 
 // missing is what m still needs, going by a receipt. s.mu is held.
 func (s *Service) missing(m *Mac, receipt []byte) permit.News {
-	n := s.news
-	n.Cert = m.cert
-	return n.Missing(receipt)
+	return s.news.Missing(receipt)
 }
 
 func (s *Service) all() []*Mac {
@@ -131,7 +120,7 @@ func (s *Service) deliver(ctx context.Context) {
 			n := s.missing(m, m.receipt)
 			keep := s.withhold
 			s.mu.Unlock()
-			if keep || len(n.Lists)+len(n.Removals)+len(n.Cert) == 0 || !s.gw.Online(m.ports.Web) {
+			if keep || n.Empty() || !s.gw.Online(m.ports.Web) {
 				continue
 			}
 			done := make(chan struct{})
@@ -147,7 +136,7 @@ func (s *Service) deliver(ctx context.Context) {
 				m.receipt = r
 				left := s.missing(m, r)
 				s.mu.Unlock()
-				if len(left.Lists)+len(left.Removals)+len(left.Cert) > 0 {
+				if !left.Empty() {
 					time.Sleep(200 * time.Millisecond) // something the Mac won't take, or that came just now
 				}
 			}()
@@ -182,14 +171,11 @@ func (w *World) plug(name string, srv *direct.Server, ports config.Ports) *Mac {
 // only one place for those in a process.
 func (w *World) AddMac(name string) (*Mac, error) {
 	key := NewKey()
-	trust, cert, err := w.Join(permit.JoinMac, key, name)
+	trust, err := w.Join(permit.JoinMac, key, name)
 	if err != nil {
 		return nil, err
 	}
 	srv := &direct.Server{Key: key, Trust: trust, Logf: w.Server.Logf}
-	if err := srv.UseCertificate(cert); err != nil {
-		return nil, err
-	}
 	n := 10 * len(w.Service.all())
 	return w.plug(name, srv, config.Ports{SSH: Ports.SSH + n, Web: Ports.Web + n}), nil
 }

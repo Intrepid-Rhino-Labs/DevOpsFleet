@@ -1,18 +1,10 @@
-// Package permit is the prototype's one set of rules for who may use a Mac. A Mac and a person's client both use it,
-// and neither takes the relay's word for anything.
-//
-// A company is a signed list of admins. Any one admin can let a device use a Mac (an SSH certificate) or take a device's
-// access away for good. Changing the list takes two of the admins on it. Nothing here is part of a Fleet release.
 package permit
 
 import (
-	"bytes"
 	"crypto/rand"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 
 	"golang.org/x/crypto/ssh"
 )
@@ -30,49 +22,24 @@ const (
 var allUses = []Use{Offload, Screen, Slots, Terminal}
 
 const (
-	// MaxLife is the longest a permission may last. A relay that hides a removal from a Mac gains at most this.
-	MaxLife = 30 * 24 * time.Hour
-	// Backdate is how far before now Grant starts a permission, for a Mac whose clock is a little behind.
-	Backdate = 5 * time.Minute
-
-	usesOption = "uses@fleet"
-	maxPerson  = 64
+	usesOption    = "uses@fleet"
+	companyOption = "company@fleet"
 )
-
-// Refusal is why something wasn't accepted.
-type Refusal struct{ Why string }
-
-func (r *Refusal) Error() string { return r.Why }
-
-func refuse(format string, args ...any) error { return &Refusal{fmt.Sprintf(format, args...)} }
 
 // Permission is what a checked certificate allows.
 type Permission struct {
 	Device ssh.PublicKey
-	Person string // what the admin called its holder, for logs: nothing is decided by it
+	Person string // what its signer called its holder, for logs: nothing is decided by it
 	Uses   []Use
 	Ends   time.Time
+	Kept   bool // the owner keeps this device: no admin can remove it, and it has room set aside for it
 }
 
 // May says whether the permission allows use.
 func (p *Permission) May(use Use) bool { return p != nil && slices.Contains(p.Uses, use) }
 
 // MacName is how certificates name a Mac: by its key, so no one else can take its name.
-func MacName(mac ssh.PublicKey) string { return "mac:" + ssh.FingerprintSHA256(mac) }
-
-// plainKey refuses anything but the two kinds of key Fleet makes. A certificate is never a key here.
-func plainKey(k ssh.PublicKey) error {
-	if k == nil || (k.Type() != ssh.KeyAlgoED25519 && k.Type() != ssh.KeyAlgoECDSA256) {
-		return refuse("only Ed25519 and P-256 keys are used")
-	}
-	return nil
-}
-
-func same(a, b ssh.PublicKey) bool { return bytes.Equal(a.Marshal(), b.Marshal()) }
-
-func plainName(s string) bool {
-	return s != "" && len(s) <= maxPerson && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
-}
+func MacName(mac ssh.PublicKey) string { return "mac:" + fingerprint(mac) }
 
 func usesText(uses []Use) (string, error) {
 	if len(uses) == 0 {
@@ -102,16 +69,19 @@ func parseUses(text string) ([]Use, error) {
 	return uses, nil
 }
 
-// Grant signs a permission for device to use mac until ends.
-func Grant(admin ssh.Signer, device, mac ssh.PublicKey, person string, uses []Use, now, ends time.Time) (*ssh.Certificate, error) {
+// Grant signs a permission for device to use mac until ends. by is the owner or an admin of company.
+func Grant(by ssh.Signer, company string, device, mac ssh.PublicKey, person string, uses []Use, now, ends time.Time) (*ssh.Certificate, error) {
 	text, err := usesText(uses)
 	if err != nil {
 		return nil, err
 	}
-	for _, k := range []ssh.PublicKey{admin.PublicKey(), device, mac} {
+	for _, k := range []ssh.PublicKey{by.PublicKey(), device, mac} {
 		if err := plainKey(k); err != nil {
 			return nil, err
 		}
+	}
+	if same(device, by.PublicKey()) || same(device, mac) {
+		return nil, refuse("each key has one job")
 	}
 	if !plainName(person) {
 		return nil, refuse("a person's name must be short printable text")
@@ -122,95 +92,149 @@ func Grant(admin ssh.Signer, device, mac ssh.PublicKey, person string, uses []Us
 	}
 	c := &ssh.Certificate{Key: device, CertType: ssh.UserCert, KeyId: person, ValidPrincipals: []string{MacName(mac)},
 		ValidAfter: uint64(from.Unix()), ValidBefore: uint64(ends.Unix()),
-		Permissions: ssh.Permissions{CriticalOptions: map[string]string{usesOption: text}}}
-	return c, c.SignCert(rand.Reader, admin)
+		Permissions: ssh.Permissions{CriticalOptions: map[string]string{usesOption: text, companyOption: company}}}
+	return c, c.SignCert(rand.Reader, by)
 }
 
-// SignMac signs a Mac's key as one of the company's. It has no end date: it stops counting when the admin who signed it
-// leaves the list, or the Mac's key is removed.
-func SignMac(admin ssh.Signer, mac ssh.PublicKey, now time.Time) (*ssh.Certificate, error) {
-	for _, k := range []ssh.PublicKey{admin.PublicKey(), mac} {
-		if err := plainKey(k); err != nil {
-			return nil, err
-		}
+// permission is every rule for a permission. A Mac asks it about a device that signs in, and a device about its own
+// permission before it connects. t.mu is held.
+func (t *Trust) permission(key, mac ssh.PublicKey, clock time.Time) (*Permission, *ssh.Certificate, error) {
+	now, err := t.current(clock)
+	if err != nil {
+		return nil, nil, err
 	}
-	c := &ssh.Certificate{Key: mac, CertType: ssh.HostCert, KeyId: "mac", ValidPrincipals: []string{MacName(mac)},
-		ValidAfter: uint64(now.Add(-Backdate).Unix()), ValidBefore: ssh.CertTimeInfinity}
-	return c, c.SignCert(rand.Reader, admin)
-}
-
-// CheckPermission is the Mac's check of the key a device signs in with.
-func (t *Trust) CheckPermission(key, mac ssh.PublicKey, now time.Time) (*Permission, error) {
+	l := t.list
 	c, ok := key.(*ssh.Certificate)
 	if !ok {
-		return nil, refuse("this device has no permission for this Mac")
+		return nil, nil, refuse("this device has no permission for this Mac")
 	}
 	if c.CertType != ssh.UserCert {
-		return nil, refuse("that certificate isn't a permission")
+		return nil, nil, refuse("that certificate isn't a permission")
 	}
-	if err := t.checkSigned(c, MacName(mac), now); err != nil {
-		return nil, err
+	if err := plainKey(c.Key); err != nil {
+		return nil, nil, err
+	}
+	if l.removed[fingerprint(mac)] {
+		return nil, nil, refuse("this Mac was removed")
+	}
+	signer, device := keyText(c.SignatureKey), keyText(c.Key)
+	if signer != l.owner.Owner && !has(l.Admins, signer) {
+		return nil, nil, refuse("it isn't signed by the owner or an admin")
+	}
+	if l.removed[fingerprint(c.Key)] {
+		return nil, nil, refuse("that key was removed")
+	}
+	if device == l.owner.Owner || has(l.Admins, device) || has(l.Macs, device) || same(c.Key, mac) || CompanyOf(c.Key) == t.company {
+		return nil, nil, refuse("each key has one job, and that one's isn't to open a session")
+	}
+	kept := l.kept[fingerprint(c.Key)]
+	if !kept && t.removedByAdmin(fingerprint(c.Key)) {
+		return nil, nil, refuse("an admin removed that device")
+	}
+	if c.CriticalOptions[companyOption] != t.company {
+		return nil, nil, refuse("the permission is for another company")
+	}
+	if len(c.ValidPrincipals) != 1 {
+		return nil, nil, refuse("the permission must name one Mac")
 	}
 	if len(c.Extensions) != 0 {
-		return nil, refuse("the permission has parts this Fleet doesn't know")
+		return nil, nil, refuse("the permission has parts this Fleet doesn't know")
 	}
-	// Both are real dates by now: checkSigned refused one that hasn't started or has ended, and "never ends" is caught here.
-	if c.ValidBefore-c.ValidAfter > uint64(MaxLife/time.Second) {
-		return nil, refuse("the permission lasts too long")
+	if c.ValidBefore <= c.ValidAfter || c.ValidBefore-c.ValidAfter > uint64(MaxLife/time.Second) {
+		return nil, nil, refuse("the permission lasts too long")
 	}
 	if !plainName(c.KeyId) {
-		return nil, refuse("the permission's name can't be read")
+		return nil, nil, refuse("the permission's name can't be read")
 	}
 	uses, err := parseUses(c.CriticalOptions[usesOption])
 	if err != nil {
+		return nil, nil, err
+	}
+	// The Mac, unknown critical options and the signature. The dates come after it, since an end that has passed is
+	// remembered, and that mustn't be for something nobody signed.
+	check := ssh.CertChecker{SupportedCriticalOptions: []string{usesOption, companyOption}, Clock: func() time.Time { return time.Unix(int64(c.ValidAfter), 0) }}
+	if err := check.CheckCert(MacName(mac), c); err != nil {
+		return nil, nil, refuse("%s", strings.TrimPrefix(err.Error(), "ssh: "))
+	}
+	ends := time.Unix(int64(c.ValidBefore), 0)
+	if now.Before(time.Unix(int64(c.ValidAfter), 0)) {
+		return nil, nil, refuse("the permission hasn't started")
+	}
+	if !now.Before(ends) {
+		t.notBefore(ends)
+		return nil, nil, refuse("the permission has ended")
+	}
+	return &Permission{Device: c.Key, Person: c.KeyId, Uses: uses, Ends: ends, Kept: kept}, c, nil
+}
+
+// onMac is permission as a Mac asks it, with the Mac's own rule about whose permissions it takes. t.mu is held.
+func (t *Trust) onMac(key, mac ssh.PublicKey, clock time.Time) (*Permission, error) {
+	p, c, err := t.permission(key, mac, clock)
+	if err != nil {
 		return nil, err
 	}
-	return &Permission{Device: c.Key, Person: c.KeyId, Uses: uses, Ends: time.Unix(int64(c.ValidBefore), 0)}, nil
+	if by := keyText(c.SignatureKey); t.guarded && by != t.list.owner.Owner && by != t.guard {
+		return nil, refuse("this Mac holds a key that signs for the company, so only the owner lets people in")
+	}
+	return p, nil
 }
 
-// CheckMac is the client's check that it reached the Mac named want (a MacName), and no other Mac of the company.
-func (t *Trust) CheckMac(key ssh.PublicKey, want string, now time.Time) error {
-	c, ok := key.(*ssh.Certificate)
-	if !ok {
-		return refuse("this Mac isn't signed by the company")
+// onDevice is permission as a person's device asks it about its own. t.mu is held.
+func (t *Trust) onDevice(p *ssh.Certificate, device, mac ssh.PublicKey, clock time.Time) (*Permission, error) {
+	if p == nil || !same(p.Key, device) {
+		return nil, refuse("that permission is for another device")
 	}
-	if c.CertType != ssh.HostCert {
-		return refuse("that certificate isn't a Mac's")
-	}
-	if err := t.checkSigned(c, want, now); err != nil {
-		return err
-	}
-	if MacName(c.Key) != want {
-		return refuse("the certificate names a different Mac")
-	}
-	if len(c.CriticalOptions) != 0 || len(c.Extensions) != 0 {
-		return refuse("the Mac's certificate has parts this Fleet doesn't know")
-	}
-	return nil
+	out, _, err := t.permission(p, mac, clock)
+	return out, err
 }
 
-// checkSigned is what both kinds of certificate share: a current admin's signature, for exactly name, now, about a key
-// nobody has removed.
-func (t *Trust) checkSigned(c *ssh.Certificate, name string, now time.Time) error {
-	if err := plainKey(c.Key); err != nil {
-		return err
+// CheckPermission is the Mac's check of the key a device signs in with. It lets nothing start: see Admit.
+func (t *Trust) CheckPermission(key, mac ssh.PublicKey, now time.Time) (*Permission, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.onMac(key, mac, now)
+}
+
+// Choice is the Mac that a person means to reach.
+type Choice struct {
+	Key       ssh.PublicKey
+	Name      string
+	Confirmed bool // it's on the owner's list, under this name
+}
+
+// Macs are those on the owner's list, for a person to choose from.
+func (t *Trust) Macs() (out []Choice) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.list != nil {
+		for _, m := range t.list.Macs {
+			out = append(out, Choice{m.Public(), m.Name, true})
+		}
 	}
-	t.mu.RLock()
-	admin, removed := t.isAdmin(c.SignatureKey), t.removed[ssh.FingerprintSHA256(c.Key)]
-	t.mu.RUnlock()
-	if !admin {
-		return refuse("it isn't signed by one of the company's admins")
+	return out
+}
+
+// Choose finds a Mac by its name on the owner's list, never by what the relay calls it.
+func (t *Trust) Choose(name string) (Choice, error) {
+	var found []Choice
+	for _, m := range t.Macs() {
+		if m.Name == name {
+			found = append(found, m)
+		}
 	}
-	if removed {
-		return refuse("that key's access was removed")
+	if len(found) != 1 {
+		return Choice{}, refuse("there are %d Macs named %s on the owner's list", len(found), name)
 	}
-	if len(c.ValidPrincipals) != 1 {
-		return refuse("the certificate must name one Mac")
+	return found[0], nil
+}
+
+// ChooseNew is for a Mac that isn't on the owner's list yet. compared is the code that the person read at the Mac itself.
+func ChooseNew(mac ssh.PublicKey, name, compared string) (Choice, error) {
+	if err := plainKey(mac); err != nil {
+		return Choice{}, err
 	}
-	// The Mac, the dates, unknown critical options and the signature.
-	check := ssh.CertChecker{SupportedCriticalOptions: []string{usesOption}, Clock: func() time.Time { return now }}
-	if err := check.CheckCert(name, c); err != nil {
-		return refuse("%s", strings.TrimPrefix(err.Error(), "ssh: "))
+	if compared != Compare(mac) {
+		return Choice{}, refuse("the codes are different: this isn't the Mac you mean")
 	}
-	return nil
+	return Choice{Key: mac, Name: name}, nil
 }

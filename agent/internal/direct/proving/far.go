@@ -18,15 +18,13 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-// farAnswer is what a device on another machine gets for its request to join. It doesn't believe the relay about it: the
-// approval is tied to the invitation, and the Mac has to prove itself with what the admins signed.
+// farAnswer is what a device on another machine gets for its request to join. It doesn't believe the relay about it:
+// the owner signed the list with the Mac on it, and an admin the permission.
 type farAnswer struct {
-	Approval   []byte   `json:"approval"`
-	Lists      [][]byte `json:"lists"`
-	Permission []byte   `json:"permission"`
-	Mac        []byte   `json:"mac"`
-	Relay      []byte   `json:"relay"` // its key
-	Port       int      `json:"port"`
+	News       permit.News `json:"news"`
+	Permission []byte      `json:"permission"`
+	Relay      []byte      `json:"relay"` // its key
+	Port       int         `json:"port"`
 }
 
 // Expect invites one person's device on another machine, for the screen and for an hour. It gives back the address and the
@@ -56,18 +54,17 @@ func (w *World) Expect(slow time.Duration) (at, code string, left <-chan struct{
 		if err != nil {
 			return nil, err
 		}
-		ok, err := inv.Approve(w.OnAdmin, w.Admins[0], who.Compare, now)
-		if err != nil {
+		if who, err = inv.Approve(who.Compare, now); err != nil {
 			return nil, err
 		}
-		p, err := permit.Grant(w.Admins[0], who.Key, w.Mac.PublicKey(), "ada", []permit.Use{permit.Screen}, now, now.Add(time.Hour))
+		p, err := permit.Grant(w.Admins[0], w.OnAdmin.Company(), who.Key, w.Mac.PublicKey(), "ada", []permit.Use{permit.Screen}, now, now.Add(time.Hour))
 		if err != nil {
 			return nil, err
 		}
 		w.mu.Lock()
 		w.viewers = append(w.viewers, who.Key)
 		w.mu.Unlock()
-		return &farAnswer{ok, w.Service.News().Lists, p.Marshal(), w.Mac.PublicKey().Marshal(), w.relayKey.PublicKey().Marshal(), way.Addr().(*net.TCPAddr).Port}, nil
+		return &farAnswer{w.Service.News(), p.Marshal(), w.relayKey.PublicKey().Marshal(), way.Addr().(*net.TCPAddr).Port}, nil
 	}
 	gone := make(chan struct{})
 	mux := http.NewServeMux()
@@ -114,7 +111,7 @@ type View struct {
 // ViewFrom joins with a key that is made here and kept only in memory, and connects.
 func ViewFrom(at, code string) (*View, error) {
 	key := NewKey()
-	j, err := permit.Answer(code, key, "viewer")
+	j, err := permit.Answer(code, key, "viewer", time.Now())
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +131,14 @@ func ViewFrom(at, code string) (*View, error) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, permit.MaxNews)).Decode(&a); err != nil {
 		return nil, err
 	}
-	trust, _, err := j.Finish(a.Approval, a.Lists, time.Now())
+	trust, err := j.Accept(j.Company()) // for measuring only: a person compares it with the owner's
+	if err != nil {
+		return nil, err
+	}
+	if err := trust.Take(a.News, time.Now()); err != nil {
+		return nil, err
+	}
+	mac, err := trust.Choose("Studio")
 	if err != nil {
 		return nil, err
 	}
@@ -145,10 +149,6 @@ func ViewFrom(at, code string) (*View, error) {
 	permission, ok := pk.(*ssh.Certificate)
 	if !ok {
 		return nil, errors.New("that isn't a permission")
-	}
-	mac, err := ssh.ParsePublicKey(a.Mac)
-	if err != nil {
-		return nil, err
 	}
 	relayKey, err := ssh.ParsePublicKey(a.Relay)
 	if err != nil {
@@ -168,7 +168,7 @@ func ViewFrom(at, code string) (*View, error) {
 		relay.Close()
 		return nil, err
 	}
-	s, err := direct.Connect(nc, trust, permit.MacName(mac), key, permission)
+	s, err := direct.Connect(nc, trust, mac, key, permission)
 	if err != nil {
 		relay.Close()
 		return nil, err

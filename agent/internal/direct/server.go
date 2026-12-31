@@ -21,10 +21,10 @@ import (
 )
 
 const (
-	maxTerminals = 16 // on one connection
 	maxStrangers = 32 // connections that haven't signed in yet, so that a relay can't fill the Mac's memory with them
 	maxPosts     = 4  // of news at once
-	maxScreens   = 4  // on one connection
+	pieceIn      = 1 << 10
+	pieceOut     = 32 << 10
 )
 
 // Server is the Mac's end. The relay's stream leads to it in place of the Mac's own SSH server.
@@ -39,26 +39,11 @@ type Server struct {
 	Now     func() time.Time // time.Now, unless a test says otherwise
 	Recheck time.Duration    // how often an open connection's permission is checked again; 5 s if 0
 
-	posts atomic.Int32
+	room  room
+	posts line
 
 	mu        sync.Mutex
 	strangers []net.Conn // not signed in yet, oldest first
-
-	host atomic.Pointer[ssh.Signer] // Key, showing the certificate an admin signed for it
-}
-
-// UseCertificate takes the certificate the Mac shows from now on: its first, or a new one after the admin who signed the
-// last left. The Mac takes only one that the people it lets in would accept.
-func (s *Server) UseCertificate(c *ssh.Certificate) error {
-	if err := s.Trust.CheckMac(c, permit.MacName(s.Key.PublicKey()), s.now()); err != nil {
-		return err
-	}
-	h, err := ssh.NewCertSigner(c, s.Key)
-	if err != nil { // backstop: CheckMac has compared the key
-		return err
-	}
-	s.host.Store(&h)
-	return nil
 }
 
 func (s *Server) now() time.Time {
@@ -85,13 +70,62 @@ func (s *Server) Serve(ln net.Listener) error {
 	}
 }
 
+// guest is one device's connection.
+type guest struct {
+	s      *Server
+	pass   *permit.Pass
+	device string
+
+	mu   sync.Mutex
+	over bool
+	ends map[int]func() // cuts off each terminal and screen, without waiting
+	n    int
+}
+
+// during has cut called when the connection ends, or at once if it has. Forget is for one that is over by itself.
+func (g *guest) during(cut func()) (forget func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.over {
+		cut()
+		return func() {}
+	}
+	if g.ends == nil {
+		g.ends = map[int]func(){}
+	}
+	g.n++
+	n := g.n
+	g.ends[n] = cut
+	return func() { g.mu.Lock(); delete(g.ends, n); g.mu.Unlock() }
+}
+
+func (g *guest) end() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.over = true
+	for _, cut := range g.ends {
+		cut()
+	}
+	g.ends = nil
+}
+
+// passOn passes on what goes in to or comes out of a terminal or a screen, a piece at a time, and only while the
+// connection is permitted. What is still waiting when it ends is thrown away.
+func (g *guest) passOn(to io.Writer, from io.Reader, piece int) {
+	b := make([]byte, piece)
+	for {
+		n, err := from.Read(b)
+		if !g.pass.Live() {
+			return
+		}
+		if _, werr := to.Write(b[:n]); err != nil || werr != nil {
+			return
+		}
+	}
+}
+
 func (s *Server) serve(nc net.Conn) {
 	defer nc.Close()
-	host := s.host.Load()
-	if host == nil {
-		s.logf("direct: this Mac has no certificate yet")
-		return
-	}
 	mac := s.Key.PublicKey()
 	type shown struct{}
 	cfg := &ssh.ServerConfig{MaxAuthTries: 3, ServerVersion: "SSH-2.0-fleet",
@@ -102,7 +136,7 @@ func (s *Server) serve(nc net.Conn) {
 			}
 			return &ssh.Permissions{ExtraData: map[any]any{shown{}: k}}, nil
 		}}
-	cfg.AddHostKey(*host)
+	cfg.AddHostKey(s.Key)
 	s.greet(nc)
 	nc.SetDeadline(time.Now().Add(handshakeTime))
 	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
@@ -113,27 +147,43 @@ func (s *Server) serve(nc net.Conn) {
 	defer sc.Close()
 	nc.SetDeadline(time.Time{})
 	key := sc.Permissions.ExtraData[shown{}].(ssh.PublicKey)
-	// Asked again each time, so that an end date, a removal or a new admin list counts from then on.
-	check := func() (*permit.Permission, error) { return s.Trust.CheckPermission(key, mac, s.now()) }
-
-	done := make(chan struct{})
-	defer close(done)
-	go s.watch(sc, check, done)
+	g := &guest{s: s, device: ssh.FingerprintSHA256(key.(*ssh.Certificate).Key)}
+	defer g.end()
+	every := s.Recheck
+	if every == 0 {
+		every = 5 * time.Second
+	}
+	// Whatever ends the permission also cuts off what runs under it, before anything else can happen.
+	g.pass, err = s.Trust.Admit(key, mac, s.now, every, func(why error) {
+		s.logf("direct: ended a connection: %v", why)
+		g.end()
+		go nc.Close() // it may wait for a relay that has stopped reading, and nothing else may wait for that
+	})
+	if err != nil { // it was good a moment ago, when the device signed in
+		s.logf("direct: refused a device: %v", err)
+		return
+	}
+	defer g.pass.Close()
+	var leave func()
+	err = g.pass.Start(func(p *permit.Permission) error {
+		leave, err = s.room.take(connections, g.device, p.Kept)
+		return err
+	})
+	if err != nil {
+		s.logf("direct: refused a device: %v", err)
+		return
+	}
+	defer leave()
 	go ssh.DiscardRequests(reqs)
 
-	var open, screens atomic.Int32
 	var reading atomic.Bool
 	for c := range chans {
-		if t := c.ChannelType(); t != "session" && t != newsChannel && t != screenChannel {
-			c.Reject(ssh.Prohibited, "this Mac opens only terminals and its screen")
-			continue
-		}
-		p, err := check()
-		if err != nil {
-			c.Reject(ssh.Prohibited, err.Error())
-			continue
-		}
-		if c.ChannelType() == newsChannel { // whatever the device may use: what it brings is signed
+		switch c.ChannelType() {
+		case newsChannel: // whatever the device may use: what it brings is signed
+			if !g.pass.Live() {
+				c.Reject(ssh.Prohibited, "the permission has ended")
+				continue
+			}
 			if !reading.CompareAndSwap(false, true) {
 				c.Reject(ssh.ResourceShortage, "one at a time")
 				continue
@@ -142,64 +192,34 @@ func (s *Server) serve(nc net.Conn) {
 				defer reading.Store(false)
 				s.hear(c)
 			}()
-			continue
-		}
-		if c.ChannelType() == screenChannel {
-			if !p.May(permit.Screen) {
-				c.Reject(ssh.Prohibited, "this permission doesn't include the screen")
-				continue
+		case screenChannel:
+			if leave := g.place(c, permit.Screen, screens, "the screen"); leave != nil {
+				go func() { defer leave(); g.screen(c) }()
 			}
-			if screens.Load() >= maxScreens {
-				c.Reject(ssh.ResourceShortage, "too many screens")
-				continue
+		case "session":
+			if leave := g.place(c, permit.Terminal, terminals, "a terminal"); leave != nil {
+				go func() { defer leave(); g.terminal(c) }()
 			}
-			screens.Add(1)
-			go func() {
-				defer screens.Add(-1)
-				s.screen(c)
-			}()
-			continue
+		default:
+			c.Reject(ssh.Prohibited, "this Mac opens only terminals and its screen")
 		}
-		if !p.May(permit.Terminal) {
-			c.Reject(ssh.Prohibited, "this permission doesn't include a terminal")
-			continue
-		}
-		if open.Load() >= maxTerminals {
-			c.Reject(ssh.ResourceShortage, "too many terminals")
-			continue
-		}
-		open.Add(1)
-		go func() {
-			defer open.Add(-1)
-			s.terminal(c)
-		}()
 	}
 }
 
-// watch ends a connection whose permission stops being good: at once when the Mac learns something new, and otherwise
-// at the next look at the clock. That is looked at each time instead of setting one timer, because timers stand still
-// while a Mac sleeps.
-func (s *Server) watch(sc *ssh.ServerConn, check func() (*permit.Permission, error), done <-chan struct{}) {
-	every := s.Recheck
-	if every == 0 {
-		every = 5 * time.Second
-	}
-	t := time.NewTicker(every)
-	defer t.Stop()
-	for {
-		changed := s.Trust.Changed() // before the check, so that a change during it isn't missed
-		if _, err := check(); err != nil {
-			s.logf("direct: ended a connection: %v", err)
-			sc.Close()
-			return
+// place finds room for one terminal or screen, or says why not and gives back nil.
+func (g *guest) place(c ssh.NewChannel, use permit.Use, what int, name string) (leave func()) {
+	err := g.pass.Start(func(p *permit.Permission) (err error) {
+		if !p.May(use) {
+			return errors.New("this permission doesn't include " + name)
 		}
-		select {
-		case <-done:
-			return
-		case <-t.C:
-		case <-changed:
-		}
+		leave, err = g.s.room.take(what, g.device, p.Kept)
+		return err
+	})
+	if err != nil {
+		c.Reject(ssh.Prohibited, err.Error())
+		return nil
 	}
+	return leave
 }
 
 // greet counts a connection that hasn't signed in. When there are too many the oldest goes, not the new one: a flood
@@ -208,7 +228,7 @@ func (s *Server) greet(nc net.Conn) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.strangers = append(s.strangers, nc); len(s.strangers) > maxStrangers {
-		s.strangers[0].Close()
+		go s.strangers[0].Close()
 		s.strangers = slices.Delete(s.strangers, 0, 1)
 	}
 }
@@ -227,7 +247,7 @@ func (z size) win() *pty.Winsize {
 
 // terminal runs one login shell on c. It takes the requests a terminal needs and no others: no commands, no
 // environment, no subsystems and no forwarding.
-func (s *Server) terminal(nc ssh.NewChannel) {
+func (g *guest) terminal(nc ssh.NewChannel) {
 	c, reqs, err := nc.Accept()
 	if err != nil {
 		return
@@ -237,6 +257,7 @@ func (s *Server) terminal(nc ssh.NewChannel) {
 	var tty *os.File
 	var ended chan struct{}
 	var cmd *exec.Cmd
+	forget := func() {}
 	for r := range reqs {
 		ok := false
 		switch r.Type {
@@ -253,14 +274,28 @@ func (s *Server) terminal(nc ssh.NewChannel) {
 			if z == nil || tty != nil {
 				break
 			}
-			cmd = term.LoginShell("direct")
-			if tty, err = pty.StartWithSize(cmd, z.win()); err != nil {
-				s.logf("direct: no shell: %v", err)
+			sh := term.LoginShell("direct")
+			// Checked and started in one go: the permission may have ended since the terminal was opened.
+			err := g.pass.Start(func(*permit.Permission) (err error) {
+				if tty, err = pty.StartWithSize(sh, z.win()); err != nil {
+					return err
+				}
+				cmd, ended = sh, make(chan struct{})
+				// When the permission ends the shell gets no time of its own, or it could still read what was typed before.
+				// With its shell gone macOS takes the terminal away from everything in it, and hangs up on what runs there.
+				forget = g.during(func() {
+					hangUp(sh.Process.Pid, ended, syscall.SIGHUP)
+					hangUp(sh.Process.Pid, ended, syscall.SIGKILL)
+				})
+				return nil
+			})
+			if err != nil {
+				g.s.logf("direct: no shell: %v", err)
 				r.Reply(false, nil)
 				return
 			}
-			ok, ended = true, make(chan struct{})
-			go run(c, cmd, tty, ended)
+			ok = true
+			go g.run(c, cmd, tty, ended)
 		}
 		if r.WantReply {
 			r.Reply(ok, nil)
@@ -268,7 +303,8 @@ func (s *Server) terminal(nc ssh.NewChannel) {
 	}
 	// The other side is gone, or the shell ended and run closed c.
 	if cmd != nil {
-		hangUp(cmd.Process.Pid, ended)
+		endShell(cmd.Process.Pid, ended)
+		forget()
 		tty.Close() // only here, after the last resize: a resize must never reach a file number used again
 	}
 }
@@ -286,9 +322,9 @@ func ptySize(payload []byte) (size, error) {
 }
 
 // run carries the shell's input and output until it ends, then says how it ended. A slow reader slows the shell down.
-func run(c ssh.Channel, cmd *exec.Cmd, tty *os.File, ended chan struct{}) {
-	go io.Copy(tty, c)
-	io.Copy(c, tty)
+func (g *guest) run(c ssh.Channel, cmd *exec.Cmd, tty *os.File, ended chan struct{}) {
+	go g.passOn(tty, c, pieceIn)
+	g.passOn(c, tty, pieceOut)
 	cmd.Wait()
 	close(ended)
 	code := cmd.ProcessState.ExitCode()
@@ -299,15 +335,19 @@ func run(c ssh.Channel, cmd *exec.Cmd, tty *os.File, ended chan struct{}) {
 	c.Close()
 }
 
-// hangUp ends the shell and what it runs, as closing a terminal window does.
-func hangUp(pid int, ended <-chan struct{}) {
+// hangUp signals the shell and what it runs, unless it has ended.
+func hangUp(pid int, ended <-chan struct{}, sig syscall.Signal) {
+	select {
+	case <-ended:
+	default:
+		syscall.Kill(-pid, sig)
+	}
+}
+
+// endShell ends the shell and what it runs, as closing a terminal window does.
+func endShell(pid int, ended <-chan struct{}) {
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGKILL} {
-		select {
-		case <-ended:
-			return
-		default:
-			syscall.Kill(-pid, sig)
-		}
+		hangUp(pid, ended, sig)
 		select {
 		case <-ended:
 			return

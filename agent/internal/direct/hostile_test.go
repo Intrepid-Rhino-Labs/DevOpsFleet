@@ -32,7 +32,7 @@ import (
 
 func TestHostileRelayHasNoSecretThatOpensTheMac(t *testing.T) {
 	w := world(t, never)
-	own, dev, mac, now := w.RelayKey(), w.Device.PublicKey(), w.Mac.PublicKey(), time.Now()
+	own, other, dev, mac, now := w.RelayKey(), proving.NewKey(), w.Device.PublicKey(), w.Mac.PublicKey(), time.Now()
 	good, err := w.Grant(permit.Terminal)
 	if err != nil {
 		t.Fatal(err)
@@ -41,22 +41,18 @@ func TestHostileRelayHasNoSecretThatOpensTheMac(t *testing.T) {
 		t.Fatal("the device, tried the same way:", err)
 	}
 	forged := func(for_ ssh.PublicKey) ssh.PublicKey {
-		c, err := permit.Grant(own, for_, mac, "ada", []permit.Use{permit.Terminal}, now, now.Add(time.Hour))
+		c, err := permit.Grant(own, w.OnMac.Company(), for_, mac, "ada", []permit.Use{permit.Terminal}, now, now.Add(time.Hour))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return c
 	}
-	macs, err := permit.SignMac(own, mac, now)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for name, s := range map[string]ssh.Signer{
 		"its own key":                            own,
-		"a permission that it signed for itself": showing{own, forged(own.PublicKey())},
+		"a permission that it signed for itself": showing{other, forged(other.PublicKey())},
 		"a permission that it signed for Ada":    showing{own, forged(dev)},
 		"Ada's real permission, without her key": showing{own, good},
-		"a Mac's certificate":                    showing{own, macs},
+		"the Mac's public key":                   showing{own, mac},
 		"an admin's public key":                  showing{own, w.Admins[0].PublicKey()},
 	} {
 		if err := signIn(w, s); err == nil {
@@ -112,7 +108,7 @@ func TestHostileRelayCantUseASignatureAgain(t *testing.T) {
 	for name, as := range map[string]ssh.PublicKey{"to this Mac before": good, "to the relay": w.Device.PublicKey()} {
 		k := &keeper{Signer: w.Device}
 		if name == "to the relay" {
-			nc, err := net.Dial("tcp", falseMac(t, w.RelayKey()))
+			nc, err := net.Dial("tcp", falseMac(t, w.RelayKey(), func() {}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -421,7 +417,7 @@ func TestHostileRelayCantDeliverLateWhatARemovedPersonTyped(t *testing.T) {
 	hold.Store(true)
 	io.WriteString(x.in, "touch "+ran+"\n")
 	time.Sleep(50 * time.Millisecond)
-	if err := w.OnMac.Take(remove(t, w, w.Device.PublicKey())); err != nil {
+	if err := w.OnMac.Take(remove(t, w, w.Device.PublicKey()), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	gone(t, pid)
@@ -432,53 +428,40 @@ func TestHostileRelayCantDeliverLateWhatARemovedPersonTyped(t *testing.T) {
 	}
 }
 
-// ---- Older lists, old removals, too few signatures ----
+// ---- Older lists, old removals, signatures of its own ----
 
 func TestHostileRelayCantChangeWhatTheMacKnows(t *testing.T) {
+	theirs := world(t, nil) // a company of its own; first, since a process has one place for terminals, the last one's
 	w := world(t, never)
-	ann, bob, own, cat := w.Admins[0], w.Admins[1], w.RelayKey(), proving.NewKey()
+	own := w.RelayKey()
 	lost := proving.NewKey().PublicKey() // a device that was removed
+	first := w.Service.News()
 	news := remove(t, w, lost)
-	first := w.Service.News().Lists[0]
-	two, err := w.OnAdmin.Propose([]ssh.PublicKey{ann.PublicKey(), bob.PublicKey(), cat.PublicKey()}, []ssh.Signer{ann, bob})
-	if err != nil {
+	if err := w.Change(func(d *permit.Draft) error { return d.AddAdmin(proving.NewKey().PublicKey(), "Cat") }); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.OnAdmin.Advance(two); err != nil {
-		t.Fatal(err)
-	}
-	news.Lists = [][]byte{two}
 	w.Service.Publish(news)
 	eventually(t, "the Mac has it all", func() bool { return confirmed(t, w, w.Studio) })
 	w.Service.Withhold() // from here on only this test speaks for the relay
+	newest := w.Service.News()
+	_, number := w.OnMac.Known()
 
-	propose := func(by ...ssh.Signer) []byte {
-		b, err := w.OnAdmin.Propose([]ssh.PublicKey{ann.PublicKey(), own.PublicKey()}, by)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return b
-	}
 	forged, err := w.OnAdmin.SignRemoval(w.Device.PublicKey(), own, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	theirs, _, err := permit.NewCompany([]ssh.Signer{own, proving.NewKey()})
-	if err != nil {
-		t.Fatal(err)
-	}
+	changed := bytes.Clone(newest.List)
+	changed[len(changed)/2] ^= 1
 	c := connect(t, w, permit.Terminal)
 	for name, n := range map[string]permit.News{
-		"an older admin list":               {Lists: [][]byte{first}},
-		"the same admin list":               {Lists: [][]byte{two, two}},
-		"an old removal":                    {Removals: news.Removals},
-		"a new admin, signed by one":        {Lists: [][]byte{propose(ann)}},
-		"a new admin, signed by itself":     {Lists: [][]byte{propose(own)}},
-		"one admin's signature and its own": {Lists: [][]byte{propose(ann, own)}},
-		"one admin's signature, twice":      {Lists: [][]byte{propose(ann, ann)}},
-		"a company of its own":              {Lists: [][]byte{theirs}},
-		"a removal it signed":               {Removals: [][]byte{forged}},
-		"a list as a removal":               {Lists: news.Removals, Removals: [][]byte{first, two}},
+		"an older list":             first,
+		"the same list":             {List: newest.List},
+		"an old removal":            {Removals: news.Removals},
+		"a list with a changed bit": {List: changed},
+		"a company of its own":      theirs.Service.News(),
+		"its list, our record":      {Record: newest.Record, List: theirs.Service.News().List},
+		"a removal it signed":       {Removals: [][]byte{forged}},
+		"each in another's place":   {Record: newest.List, List: newest.Record, Removals: [][]byte{newest.List, newest.Record}},
 	} {
 		raw, err := w.Service.Post(w.Studio, n)
 		if err != nil {
@@ -488,7 +471,7 @@ func TestHostileRelayCantChangeWhatTheMacKnows(t *testing.T) {
 		if err != nil {
 			t.Fatal(name, err)
 		}
-		if r.Version != 2 || w.OnMac.Version() != 2 || !r.Removed(lost) || r.Removed(w.Device.PublicKey()) || !w.OnAdmin.UpToDate(r) {
+		if _, now := w.OnMac.Known(); now != number || r.List != number || !r.Waiting(lost) || r.Waiting(w.Device.PublicKey()) || !w.OnAdmin.UpToDate(r) {
 			t.Errorf("%s changed what the Mac knows: %+v", name, r)
 		}
 	}
@@ -497,18 +480,14 @@ func TestHostileRelayCantChangeWhatTheMacKnows(t *testing.T) {
 	}
 }
 
-// Bad admin lists take time to check. The relay can't use that to hold up a removal that comes another way.
+// Bad removals take time to check. The relay can't use that to hold up a removal that comes another way.
 func TestHostileRelayCantKeepTheMacBusy(t *testing.T) {
 	w := world(t, never)
-	many := make([]ssh.Signer, 32)
-	for i := range many {
-		many[i] = proving.NewKey()
-	}
-	bad, err := w.OnAdmin.Propose([]ssh.PublicKey{many[0].PublicKey(), many[1].PublicKey()}, many)
+	bad, err := w.OnAdmin.SignRemoval(w.Device.PublicKey(), w.RelayKey(), time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	n := permit.News{Lists: slices.Repeat([][]byte{bad}, 500)}
+	n := permit.News{Removals: slices.Repeat([][]byte{bad}, 4000)}
 	from := time.Now()
 	if _, err := w.Service.Post(w.Studio, n); err != nil {
 		t.Fatal(err)
@@ -531,7 +510,7 @@ func TestHostileRelayCantKeepTheMacBusy(t *testing.T) {
 	}
 	ends(t, c)
 	took := time.Since(from)
-	t.Logf("500 bad lists took %v; a removal during a flood of them took %v", alone.Round(time.Millisecond), took.Round(time.Millisecond))
+	t.Logf("4000 bad removals took %v; a good one during a flood of them took %v", alone.Round(time.Millisecond), took.Round(time.Millisecond))
 	if took > 3*time.Second {
 		t.Fatal("too long")
 	}
@@ -579,14 +558,14 @@ func TestHostileRelayCantFillTheMacWithConnections(t *testing.T) {
 	x.until(t, "untouched")
 	connect(t, w, permit.Terminal) // and others still get in
 
-	// The same for news: uploads that never end.
+	// The same for news: uploads that never end don't keep out one that does.
 	var posts []net.Conn
 	defer func() {
 		for _, nc := range posts {
 			nc.Close()
 		}
 	}()
-	for range direct.MaxPosts {
+	for range 3 * direct.MaxPosts {
 		nc, err := w.Service.Dial(w.Studio, proving.Ports.Web)
 		if err != nil {
 			t.Fatal(err)
@@ -594,10 +573,10 @@ func TestHostileRelayCantFillTheMacWithConnections(t *testing.T) {
 		posts = append(posts, nc)
 		io.WriteString(nc, "POST / HTTP/1.1\r\nHost: mac\r\nContent-Length: 1000\r\n\r\n{")
 	}
-	eventually(t, "one more is refused", func() bool {
-		_, err := w.Service.Post(w.Studio, permit.News{})
-		return err != nil && strings.Contains(err.Error(), "503")
-	})
+	time.Sleep(100 * time.Millisecond)
+	if _, err := w.Service.Post(w.Studio, permit.News{}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := direct.Bring(c, permit.News{}); err != nil {
 		t.Fatal("the relay kept out news from inside a session:", err)
 	}
@@ -606,97 +585,33 @@ func TestHostileRelayCantFillTheMacWithConnections(t *testing.T) {
 // ---- Swap keys while a Mac is joining ----
 
 func TestHostileRelayCantComeBetweenWhileSomeoneJoins(t *testing.T) {
+	theirs := world(t, nil) // a company of its own; first, since a process has one place for terminals, the last one's
 	w := world(t, never)
-	own := w.RelayKey()
-	theirs, theirID, err := permit.NewCompany([]ssh.Signer{own, proving.NewKey()})
-	if err != nil {
+	var request, seen []byte
+	theirs.MeddleWithJoining(func(b []byte) []byte { request = b; return b })
+	if _, err := theirs.Join(permit.JoinMac, w.RelayKey(), "Mini"); err != nil {
 		t.Fatal(err)
 	}
-	they, err := permit.Found(theirs, theirID)
-	if err != nil {
+	w.MeddleWithJoining(func(b []byte) []byte { seen = b; return b })
+	if _, err := w.Join(permit.JoinMac, proving.NewKey(), "Mini"); err != nil {
 		t.Fatal(err)
 	}
-	// What the relay can make itself, with an invitation to a company of its own.
-	inv, err := they.Invite(permit.JoinMac, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	j, err := permit.Answer(inv.Code(), own, "Studio")
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := j.Request()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := inv.Receive(request, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	approval, err := inv.Approve(they, own, j.Compare(), time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	seen := map[string][]byte{} // and what it saw when another Mac joined
-	w.MeddleWithJoining(func(what string, b []byte) []byte { seen[what] = b; return b })
-	if _, _, err := w.Join(permit.JoinMac, proving.NewKey(), "Mini"); err != nil {
-		t.Fatal(err)
-	}
-	put := func(which string, in []byte) func(string, []byte) []byte {
-		return func(what string, b []byte) []byte {
-			if what == which {
-				return in
-			}
-			return b
-		}
-	}
-	for name, f := range map[string]func(string, []byte) []byte{
-		"its own key in the request": put("request", request),
-		"another Mac's request":      put("request", seen["request"]),
-		"an approval it made":        put("approval", approval),
-		"another Mac's approval":     put("approval", seen["approval"]),
-		"its own company's list":     put("list", theirs),
-		"its own company, all through": func(what string, _ []byte) []byte {
-			return map[string][]byte{"request": request, "approval": approval, "list": theirs}[what]
-		},
-		"nothing for an approval": put("approval", nil),
-		"the request as the approval": func() func(string, []byte) []byte {
-			var was []byte
-			return func(what string, b []byte) []byte {
-				if what == "request" {
-					was = b
-				}
-				if what == "approval" {
-					return was
-				}
-				return b
-			}
-		}(),
-	} {
-		w.MeddleWithJoining(f)
-		if _, _, err := w.Join(permit.JoinMac, proving.NewKey(), "Laptop"); err == nil {
+	for name, in := range map[string][]byte{"a request it made": request, "another Mac's request": seen, "nothing": nil} {
+		w.MeddleWithJoining(func([]byte) []byte { return in })
+		if _, err := w.Join(permit.JoinMac, proving.NewKey(), "Laptop"); err == nil {
 			t.Errorf("%s: it joined", name)
 		}
 	}
-	// One byte at a time. Where it makes no difference, such as the unused bits at the end of a text, the outcome is the same.
 	tried := 0
-	for _, which := range []string{"request", "approval", "list"} {
-		for at := 0; at < len(seen[which]); at += 13 {
-			w.MeddleWithJoining(func(what string, b []byte) []byte {
-				if what == which && at < len(b) {
-					b[at] ^= 1
-				}
-				return b
-			})
-			tried++
-			key := proving.NewKey()
-			trust, cert, err := w.Join(permit.JoinMac, key, "Laptop")
-			if err == nil && (trust.Company() != w.OnAdmin.Company() || w.OnAdmin.CheckMac(cert, permit.MacName(key.PublicKey()), time.Now()) != nil) {
-				t.Fatalf("byte %d of the %s changed who joined what", at, which)
-			}
+	for at := 0; at < len(seen); at += 13 { // one byte at a time
+		w.MeddleWithJoining(func(b []byte) []byte { b[min(at, len(b)-1)] ^= 1; return b })
+		tried++
+		if _, err := w.Join(permit.JoinMac, proving.NewKey(), "Laptop"); err == nil {
+			t.Fatalf("joined with byte %d changed", at)
 		}
 	}
 	w.MeddleWithJoining(nil)
-	if _, _, err := w.Join(permit.JoinMac, proving.NewKey(), "Laptop"); err != nil || tried < 50 {
+	if _, err := w.Join(permit.JoinMac, proving.NewKey(), "Laptop"); err != nil || tried < 30 {
 		t.Fatal("left alone:", tried, err)
 	}
 }
@@ -843,7 +758,7 @@ func TestHostileRelayGetsNoOtherPort(t *testing.T) {
 func TestHostileRelayCanHideARemovalOnlyUntilThePermissionEnds(t *testing.T) {
 	w := world(t, func(w *proving.World) { w.Server.Recheck = 50 * time.Millisecond })
 	until := time.Now().Add(3 * time.Second)
-	p, err := permit.Grant(w.Admins[0], w.Device.PublicKey(), w.Mac.PublicKey(), "ada", []permit.Use{permit.Terminal}, time.Now(), until)
+	p, err := permit.Grant(w.Admins[0], w.OnAdmin.Company(), w.Device.PublicKey(), w.Mac.PublicKey(), "ada", []permit.Use{permit.Terminal}, time.Now(), until)
 	if err != nil {
 		t.Fatal(err)
 	}
