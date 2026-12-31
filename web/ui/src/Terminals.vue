@@ -23,7 +23,7 @@ const sharing = useTemplateRef('sharing');
 const shared = ref(null); // the Mac whose sharing is open
 let timer, stopped = false;
 
-const mine = computed(() => macs.value.filter(m => m.mine));
+const mine = computed(() => (macs.value ?? []).filter(m => m.mine));
 const others = computed(() => macs.value.filter(m => !m.mine && m.may));
 const rest = computed(() => macs.value.filter(m => !m.mine && !m.may)); // only an admin is told of these
 const groups = computed(() => [
@@ -105,14 +105,14 @@ const remove = m => async () => {
                 <h3 :id="`mac-${m.id}`" class="m-0 truncate text-base font-semibold">{{ visible(m.label) }}</h3>
                 <p class="m-0 text-xs text-(--color-muted)">
                   <span class="inline-flex items-center gap-1.5" data-test="status"><span class="dot" :class="{ on: m.open }" aria-hidden="true" />{{ status(m) }}</span><span
-                    v-if="!m.mine && m.owner"> from {{ visible(m.owner.name) }}</span><span
+                    v-if="!m.mine && m.owner">, from {{ visible(m.owner.name) }}</span><span
                     v-if="m.shared?.length" data-test="shared-with">, shared with {{ visible(m.shared.join(', ')) }}</span>
                 </p>
               </div>
-              <template v-if="m.open">
+              <div v-if="m.open" class="flex gap-2">
                 <a :href="terminalsAt(m.id)" class="btn" data-test="open">Open</a>
                 <a :href="newSessionAt(m.id)" class="btn btn-primary" data-test="new">New session</a>
-              </template>
+              </div>
             </div>
             <ul v-if="m.open && sessions[m.id]?.length" class="m-0 list-none border-t border-(--color-border) p-1.5" :aria-label="`Sessions on ${visible(m.label)}`">
               <li v-for="s in sessions[m.id]" :key="s.id">
@@ -154,7 +154,7 @@ const remove = m => async () => {
       </template>
       <p v-else-if="!problem" class="text-(--color-muted)">Looking for your Macs…</p>
     </main>
-    <AddMac ref="adding" @added="look" />
+    <AddMac ref="adding" :online="mine.filter(m => m.online).map(m => m.id)" @added="look" />
     <ShareMac v-if="shared" :key="shared.id" ref="sharing" :mac="shared" @changed="look" />
     <VersionFooter />
   </div>

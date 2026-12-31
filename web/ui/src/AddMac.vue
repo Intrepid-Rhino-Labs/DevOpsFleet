@@ -4,6 +4,8 @@ import { approveEnrollment, findEnrollment } from './api.js';
 import { visible } from './visible.js';
 
 // Adding a Mac by the code it shows. The code alone finds it: the relay lists nobody's waiting Macs.
+// online: your Macs that are connected now. One of those isn't the Mac being added, even if both have the same name.
+const props = defineProps({ online: { type: Array, default: () => [] } });
 const emit = defineEmits(['added']);
 const box = useTemplateRef('box'), codeField = useTemplateRef('codeField'), nameField = useTemplateRef('nameField');
 const code = ref(''), found = ref(null), label = ref(''), replace = ref(false), busy = ref(false), error = ref('');
@@ -33,7 +35,7 @@ const find = () => run(async () => {
   const f = await findEnrollment(code.value.trim());
   found.value = f;
   label.value = f.hostname;
-  replace.value = !!f.mine;
+  replace.value = !!f.mine && !props.online.includes(f.mine.id);
   await nextTick();
   nameField.value?.focus();
 });

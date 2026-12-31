@@ -46,6 +46,10 @@ func runTerminals(dir string, cfg *config.Config, signer ssh.Signer) error {
 func terminalsHandler(home string, system func() any) http.Handler {
 	srv := term.NewServer()
 	srv.System, srv.Version = system, version
-	srv.Fterm = &term.Fterm{Sock: filepath.Join(home, term.FtermSock)}
+	sock := os.Getenv(term.FtermSockEnv)
+	if sock == "" {
+		sock = filepath.Join(home, term.FtermSock)
+	}
+	srv.Fterm = &term.Fterm{Sock: sock}
 	return term.FtermOnly(srv)
 }

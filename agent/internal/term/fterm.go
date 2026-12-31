@@ -22,6 +22,10 @@ type Fterm struct{ Sock string }
 // FtermSock is where the app listens, under the user's home folder.
 const FtermSock = "Library/Application Support/Fleet Terminal/fleet.sock"
 
+// FtermSockEnv names another socket, for the agent that Fleet Terminal runs itself: its user can let browsers in through
+// that one and not through Fleet's own app, or the other way round.
+const FtermSockEnv = "FLEET_FTERM_SOCK"
+
 func (f *Fterm) dial(ctx context.Context, _, _ string) (net.Conn, error) {
 	return (&net.Dialer{Timeout: 2 * time.Second}).DialContext(ctx, "unix", f.Sock)
 }

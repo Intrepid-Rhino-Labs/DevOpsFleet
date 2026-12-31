@@ -49,7 +49,7 @@ describe('the home of a relay for Fleet Terminal', () => {
     expect(second.find('[data-test="state"]').exists()).toBe(false);
     expect(mac.find('[data-test="shared-with"]').text()).toContain('Ben');
     const other = w.find('[data-test="group-shared"] [data-mac="mini"]');
-    expect(other.text()).toContain('Offline from Ben');
+    expect(other.text()).toContain('Offline, from Ben');
     expect(other.find('[data-test="open"]').exists()).toBe(false);
     expect(other.find('[data-test="share"]').exists()).toBe(false);
     expect(w.find('[data-test="rest"]').exists()).toBe(false);
@@ -98,6 +98,17 @@ describe('the home of a relay for Fleet Terminal', () => {
     await flushPromises();
     expect(w.find('[data-test="error"]').text()).toContain('no Mac is waiting');
     api.findEnrollment.mockResolvedValue({ request: 'r', hostname: 'Studio', model: 'Mac16,9', os: 'macOS 26', mac_user: 'ann', suggested_id: 'studio-2', mine: { id: 'studio', label: 'Old Studio' } });
+    for (const online of [false, true]) { // two Macs can have the same name: one that is connected isn't replaced unasked
+      w.unmount();
+      await home([{ ...studio, online, open: online }]);
+      await w.find('[data-test="add"]').trigger('click');
+      await w.find('[data-test="code"]').setValue('abc-def');
+      w.find('[data-test="code"]').element.form.dispatchEvent(new Event('submit'));
+      await flushPromises();
+      expect(w.find('[data-test="replace"]').element.checked).toBe(!online);
+    }
+    w.unmount();
+    await home([studio]);
     for (const [again, id] of [[true, 'studio'], [false, 'studio-2']]) {
       if (!w.find('[data-test="code"]').exists()) await w.find('[data-test="add"]').trigger('click');
       await w.find('[data-test="code"]').setValue('abc-def');
