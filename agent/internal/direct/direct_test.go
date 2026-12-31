@@ -383,16 +383,6 @@ func TestAPermissionOpensOnlyWhatItNames(t *testing.T) {
 	}
 }
 
-func TestTheRelaysOtherRoutesLeadNowhere(t *testing.T) {
-	w := world(t, nil)
-	if c, err := direct.Through(w.Relay, proving.Ports.VNC); err == nil {
-		c.SetReadDeadline(time.Now().Add(5 * time.Second))
-		if n, _ := io.ReadFull(c, make([]byte, 1)); n > 0 {
-			t.Fatal("something answered for screen sharing")
-		}
-	}
-}
-
 func TestAConnectionEndsWhenItsPermissionDoes(t *testing.T) {
 	for name, end := range map[string]func(*testing.T, *proving.World, *atomic.Int64){
 		"its end date passes": func(_ *testing.T, _ *proving.World, ahead *atomic.Int64) { ahead.Store(int64(25 * time.Hour)) },

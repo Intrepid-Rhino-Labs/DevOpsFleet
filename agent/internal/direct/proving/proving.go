@@ -24,7 +24,8 @@ import (
 )
 
 // Ports are the Mac's routes in the relay. They aren't listened on.
-var Ports = config.Ports{SSH: 2223, Web: 7682, VNC: 5902}
+// The Mac offers no screen sharing port: a screen would go inside the sessions, as terminals do.
+var Ports = config.Ports{SSH: 2223, Web: 7682}
 
 // NewKey makes a key that is kept only in memory.
 func NewKey() ssh.Signer {
@@ -54,6 +55,8 @@ type World struct {
 
 	mu      sync.Mutex
 	carried []byte
+	meddle  func(toMac bool) Meddler
+	mail    func(what string, b []byte) []byte
 	stop    []func()
 }
 
@@ -116,8 +119,7 @@ func Start(o Options) (w *World, err error) {
 		return w, err
 	}
 	go w.tap(tap, inner.Addr().String())
-	// What the relay's streams lead to on the Mac: the server above, and nothing for screen sharing.
-	tunnel.LocalSSH, tunnel.LocalVNC = tap.Addr().String(), "127.0.0.1:1"
+	tunnel.LocalSSH = tap.Addr().String() // what the relay's streams lead to on the Mac: the server above
 
 	gwL, err := w.listen()
 	if err != nil {
@@ -126,11 +128,11 @@ func Start(o Options) (w *World, err error) {
 	isKey := func(k ssh.PublicKey, s ssh.Signer) bool { return slices.Equal(k.Marshal(), s.PublicKey().Marshal()) }
 	gw := &sshgw.Gateway{HostKey: w.relayKey, Logf: logf, Authorize: func(user string, key ssh.PublicKey) (*sshgw.Grant, error) {
 		if user == "admin" && isKey(key, w.Device) {
-			return &sshgw.Grant{Who: "device", Open: sshgw.PortSet(Ports.SSH, Ports.Web, Ports.VNC)}, nil
+			return &sshgw.Grant{Who: "device", Open: sshgw.PortSet(Ports.SSH, Ports.Web)}, nil
 		}
 		for _, m := range w.Service.all() {
 			if user == "tunnel" && isKey(key, m.tunKey) {
-				return &sshgw.Grant{Who: m.Name, Listen: sshgw.PortSet(m.ports.SSH, m.ports.Web, m.ports.VNC)}, nil
+				return &sshgw.Grant{Who: m.Name, Listen: sshgw.PortSet(m.ports.SSH, m.ports.Web)}, nil
 			}
 		}
 		return nil, errors.New("not known here")
@@ -169,7 +171,7 @@ func (w *World) Join(what permit.Joiner, key ssh.Signer, name string) (*permit.T
 	if err != nil {
 		return nil, nil, err
 	}
-	who, err := inv.Receive(req, now)
+	who, err := inv.Receive(w.post("request", req), now)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -180,7 +182,11 @@ func (w *World) Join(what permit.Joiner, key ssh.Signer, name string) (*permit.T
 	if err != nil {
 		return nil, nil, err
 	}
-	return j.Finish(ok, w.Service.News().Lists, now)
+	lists := [][]byte{}
+	for _, l := range w.Service.News().Lists {
+		lists = append(lists, w.post("list", l))
+	}
+	return j.Finish(w.post("approval", ok), lists, now)
 }
 
 func (w *World) listen() (net.Listener, error) {
@@ -190,6 +196,37 @@ func (w *World) listen() (net.Listener, error) {
 	}
 	return ln, err
 }
+
+// Meddler is what a hostile relay does to one direction of one stream. It gets each piece as it comes, and what it gives
+// back is sent on in its place. It cuts the stream by giving back false.
+type Meddler func(piece []byte) ([]byte, bool)
+
+// Meddle has the relay treat each stream from now on as f says. A nil Meddler leaves that direction alone.
+func (w *World) Meddle(f func(toMac bool) Meddler) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.meddle = f
+}
+
+// MeddleWithJoining has the relay replace what it carries while someone joins: "request", "approval" or "list".
+func (w *World) MeddleWithJoining(f func(what string, b []byte) []byte) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.mail = f
+}
+
+func (w *World) post(what string, b []byte) []byte {
+	w.mu.Lock()
+	f := w.mail
+	w.mu.Unlock()
+	if f == nil {
+		return b
+	}
+	return f(what, slices.Clone(b))
+}
+
+// RelayKey is the relay's own key, which a hostile one can use as it likes.
+func (w *World) RelayKey() ssh.Signer { return w.relayKey }
 
 // tap passes streams on to addr and keeps a copy of both directions: all that the relay ever has of them.
 func (w *World) tap(ln net.Listener, addr string) {
@@ -205,20 +242,31 @@ func (w *World) tap(ln net.Listener, addr string) {
 				return
 			}
 			defer to.Close()
-			go func() { w.copy(to, c); to.Close() }()
-			w.copy(c, to)
+			w.mu.Lock()
+			f := w.meddle
+			w.mu.Unlock()
+			var in, out Meddler
+			if f != nil {
+				in, out = f(true), f(false)
+			}
+			go func() { w.copy(to, c, in); to.Close(); c.Close() }()
+			w.copy(c, to, out)
 		}()
 	}
 }
 
-func (w *World) copy(to, from net.Conn) {
+func (w *World) copy(to, from net.Conn, meddle Meddler) {
 	buf := make([]byte, 32<<10)
 	for {
 		n, err := from.Read(buf)
 		w.mu.Lock()
 		w.carried = append(w.carried, buf[:n]...)
 		w.mu.Unlock()
-		if _, werr := to.Write(buf[:n]); err != nil || werr != nil {
+		piece, more := buf[:n], true
+		if meddle != nil && n > 0 {
+			piece, more = meddle(slices.Clone(piece))
+		}
+		if _, werr := to.Write(piece); err != nil || werr != nil || !more {
 			return
 		}
 	}

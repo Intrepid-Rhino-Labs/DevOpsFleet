@@ -48,6 +48,11 @@ func (s *Server) News() http.Handler {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
+		defer s.posts.Add(-1)
+		if s.posts.Add(1) > maxPosts {
+			http.Error(w, "too many at once", http.StatusServiceUnavailable)
+			return
+		}
 		receipt, err := s.read(http.MaxBytesReader(w, r.Body, permit.MaxNews))
 		if err != nil {
 			s.logf("direct: no receipt: %v", err)

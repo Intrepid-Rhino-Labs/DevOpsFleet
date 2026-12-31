@@ -17,6 +17,7 @@ const (
 	// MaxNews is the longest News that is read.
 	MaxNews  = 8 << 20
 	maxLists = 1000
+	maxBad   = 8 // admin lists that are no good, before the rest are left unread: each takes time to check
 )
 
 // News is what the service passes on from admins to Macs and devices. It needs no trust in whoever carries it: each
@@ -39,6 +40,12 @@ func ReadNews(raw []byte) (n News, err error) {
 		return News{}, refuse("there's too much of it")
 	}
 	return n, nil
+}
+
+// peek reads what a signed message says without checking who signed it. Nothing may be believed because of it.
+func peek(raw []byte, v any) bool {
+	var s signed
+	return strict(raw, &s) == nil && strict(s.Body, v) == nil
 }
 
 // Take takes in all of n that is good, and says what wasn't. One bad part doesn't keep out the rest.
@@ -68,13 +75,17 @@ func (t *Trust) Take(n News) error {
 		}
 	}
 	try()
+	wrong := 0
 	for _, raw := range n.Lists {
 		var l adminList
-		if _, _, err := open(listKind, raw, &l); err == nil && l.Version <= t.list.Version {
-			continue // had already
+		if peek(raw, &l) && l.Version <= t.list.Version {
+			continue // had already, or it's no good: either way it changes nothing
 		}
 		if err := t.advance(raw); err != nil {
 			bad = append(bad, err)
+			if wrong++; wrong >= maxBad {
+				break
+			}
 			continue
 		}
 		try()
@@ -165,9 +176,8 @@ func (t *Trust) UpToDate(r *Receipt) bool {
 // Missing is the part of n that a Mac which signed raw doesn't have. It's the service's, which can't tell whether raw is
 // genuine and needn't: raw only decides what it sends. With no receipt it's all of n.
 func (n News) Missing(raw []byte) News {
-	var s signed
 	var r receipt
-	if strict(raw, &s) != nil || strict(s.Body, &r) != nil {
+	if !peek(raw, &r) {
 		return n
 	}
 	out, has := News{}, map[string]bool{}
@@ -178,16 +188,14 @@ func (n News) Missing(raw []byte) News {
 		has[k] = true
 	}
 	for _, l := range n.Lists {
-		var one signed
 		var list adminList
-		if strict(l, &one) == nil && strict(one.Body, &list) == nil && list.Version > r.Version {
+		if peek(l, &list) && list.Version > r.Version {
 			out.Lists = append(out.Lists, l)
 		}
 	}
 	for _, x := range n.Removals {
-		var one signed
 		var gone removal
-		if strict(x, &one) == nil && strict(one.Body, &gone) == nil && !has[gone.Key] {
+		if peek(x, &gone) && !has[gone.Key] {
 			out.Removals = append(out.Removals, x)
 		}
 	}

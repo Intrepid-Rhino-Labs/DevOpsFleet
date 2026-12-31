@@ -96,6 +96,12 @@ func (s *Service) all() []*Mac {
 	return slices.Clone(s.macs)
 }
 
+// Dial opens a stream to one of m's ports, as only the relay can.
+func (s *Service) Dial(m *Mac, port int) (net.Conn, error) { return s.gw.Dial(port, sshgw.Meta{}) }
+
+// Post sends m any news at all, as a hostile relay could, and gives back m's receipt.
+func (s *Service) Post(m *Mac, n permit.News) ([]byte, error) { return s.post(m, n) }
+
 // deliver looks after every Mac on its own, so that one that hangs can't delay the others.
 func (s *Service) deliver(ctx context.Context) {
 	busy := map[*Mac]chan struct{}{}
@@ -172,7 +178,7 @@ func (w *World) AddMac(name string) (*Mac, error) {
 		return nil, err
 	}
 	n := 10 * len(w.Service.all())
-	return w.plug(name, srv, config.Ports{SSH: Ports.SSH + n, Web: Ports.Web + n, VNC: Ports.VNC + n}), nil
+	return w.plug(name, srv, config.Ports{SSH: Ports.SSH + n, Web: Ports.Web + n}), nil
 }
 
 // Online connects the Mac's tunnel to the relay.

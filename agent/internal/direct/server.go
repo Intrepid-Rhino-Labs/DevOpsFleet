@@ -8,6 +8,8 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -18,7 +20,11 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
-const maxTerminals = 16 // on one connection
+const (
+	maxTerminals = 16 // on one connection
+	maxStrangers = 32 // connections that haven't signed in yet, so that a relay can't fill the Mac's memory with them
+	maxPosts     = 4  // of news at once
+)
 
 // Server is the Mac's end. The relay's stream leads to it in place of the Mac's own SSH server.
 type Server struct {
@@ -28,6 +34,11 @@ type Server struct {
 
 	Now     func() time.Time // time.Now, unless a test says otherwise
 	Recheck time.Duration    // how often an open connection's permission is checked again; 5 s if 0
+
+	posts atomic.Int32
+
+	mu        sync.Mutex
+	strangers []net.Conn // not signed in yet, oldest first
 
 	host atomic.Pointer[ssh.Signer] // Key, showing the certificate an admin signed for it
 }
@@ -88,8 +99,10 @@ func (s *Server) serve(nc net.Conn) {
 			return &ssh.Permissions{ExtraData: map[any]any{shown{}: k}}, nil
 		}}
 	cfg.AddHostKey(*host)
+	s.greet(nc)
 	nc.SetDeadline(time.Now().Add(handshakeTime))
 	sc, chans, reqs, err := ssh.NewServerConn(nc, cfg)
+	s.known(nc)
 	if err != nil {
 		return
 	}
@@ -167,6 +180,23 @@ func (s *Server) watch(sc *ssh.ServerConn, check func() (*permit.Permission, err
 		case <-changed:
 		}
 	}
+}
+
+// greet counts a connection that hasn't signed in. When there are too many the oldest goes, not the new one: a flood
+// then can't keep out someone who signs in without delay.
+func (s *Server) greet(nc net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.strangers = append(s.strangers, nc); len(s.strangers) > maxStrangers {
+		s.strangers[0].Close()
+		s.strangers = slices.Delete(s.strangers, 0, 1)
+	}
+}
+
+func (s *Server) known(nc net.Conn) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.strangers = slices.DeleteFunc(s.strangers, func(c net.Conn) bool { return c == nc })
 }
 
 type size struct{ Cols, Rows, Width, Height uint32 }
