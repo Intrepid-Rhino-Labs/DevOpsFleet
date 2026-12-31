@@ -78,6 +78,13 @@ func TestANewcomerRefusesAListFromBeforeItsInvitation(t *testing.T) {
 	refused(t, tr.Take(News{List: x.first}, now), "older than when")
 	old := must[[]byte](t)(recordKind.seal(record{x.Company(), 5, keyText(x.dev.PublicKey())}, must[ssh.Signer](t)(readPaper(x.paper))))
 	refused(t, tr.Take(News{Record: old}, now), "replaced before")
+	// The same for a whole list from that owner, by itself.
+	l := x.app.List().body
+	l.Record, l.Admins, l.Number = old, []Named{}, l.Number+1000
+	refused(t, tr.Take(News{List: must[[]byte](t)(listKind.sealBody(marshal(l), x.dev))}, now), "replaced before")
+	if tr.list != nil {
+		t.Fatal("it was taken")
+	}
 	ok(t, tr.Take(x.News(), now))
 	_, err := x.joins(t).Invite(JoinMac, now) // and nobody invites who doesn't know the list
 	refused(t, err, "hasn't come yet")

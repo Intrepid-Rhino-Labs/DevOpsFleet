@@ -2,6 +2,9 @@ package permit
 
 import (
 	"bytes"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -42,6 +45,9 @@ func TestTheRecoveryKeyOnPaper(t *testing.T) {
 	owner := key(t)
 	_, _, err = s.Finish(last, owner, owner.PublicKey(), path, now) // the owner's key can't be their device's too
 	refused(t, err, "only a device")
+	bad := must[ssh.Signer](t)(ssh.NewSignerFromKey(must[*rsa.PrivateKey](t)(rsa.GenerateKey(rand.Reader, 2048))))
+	_, _, err = s.Finish(last, bad, key(t).PublicKey(), path, now)
+	refused(t, err, "only Ed25519 and P-256")
 	o, _, err := s.Finish(last, owner, key(t).PublicKey(), path, now) // and that leaves nothing in the way
 	ok(t, err)
 	defer o.Close()
@@ -78,6 +84,7 @@ func TestTheOwnerApprovesWhatAdminsSend(t *testing.T) {
 	if len(c.waiting) != 0 {
 		t.Fatal("it's still kept apart")
 	}
+	c.change(t, now, func(d *Draft) error { return d.ApproveRemoval(r) }) // twice is once
 	bad := func(f func(*Draft) error, why string) {
 		t.Helper()
 		_, err := c.app.Change(now, f)
@@ -220,6 +227,18 @@ func TestAnOldCopyOfTheOwnersAppAsksFirst(t *testing.T) {
 		t.Fatal(o.Doubt())
 	}
 	c.app.Close()
+	var s ownerState
+	ok(t, json.Unmarshal(old, &s))
+	s.Record = []byte("x")
+	ok(t, os.WriteFile(c.path, marshal(s), 0o600))
+	_, err = OpenOwner(c.path, c.owner, News{}, now)
+	refused(t, err, "can't be read")
+	// If a doubt can't be saved, it could be forgotten.
+	ok(t, os.WriteFile(c.path, old, 0o600))
+	ok(t, os.Chmod(filepath.Dir(c.path), 0o500))
+	_, err = OpenOwner(c.path, c.owner, newest, now)
+	ok(t, os.Chmod(filepath.Dir(c.path), 0o700))
+	refused(t, err, "permission denied")
 	_, err = OpenOwner(c.path, c.ann, News{}, now)
 	refused(t, err, "isn't this owner's key")
 	ok(t, os.WriteFile(c.path, old[:50], 0o600))
@@ -256,9 +275,29 @@ func TestRecovery(t *testing.T) {
 		_, err := Recover(c.paper, k, c.News(), path, now)
 		refused(t, err, why)
 	}
+	_, err := Recover("x", next, c.News(), path, now)
+	refused(t, err, "isn't a whole")
+	// Nothing leaves that isn't saved, and no second copy may be at work.
+	ok(t, os.Mkdir(path+".lock", 0o700))
+	_, err = Recover(c.paper, next, c.News(), path, now)
+	refused(t, err, "is a directory")
+	ok(t, os.Remove(path+".lock"))
+	ok(t, os.WriteFile(path+".lock", nil, 0o600))
+	ok(t, os.Chmod(filepath.Dir(path), 0o500))
+	_, err = Recover(c.paper, next, c.News(), path, now)
+	ok(t, os.Chmod(filepath.Dir(path), 0o700))
+	refused(t, err, "permission denied")
+	// This computer's clock is behind, and the record's number goes up all the same.
+	for _, n := range []News{{Record: c.app.Record()}, {List: thief}} {
+		early := must[*Owner](t)(Recover(c.paper, next, n, filepath.Join(t.TempDir(), "o"), now.Add(-day)))
+		if r := must[*ownerRecord](t)(readRecord(early.Record(), c.Company())); r.compare(c.Trust.owner) <= 0 {
+			t.Fatal("the new owner doesn't count")
+		}
+		early.Close()
+	}
 	o := must[*Owner](t)(Recover(c.paper, next, c.News(), path, now))
 	defer func() { o.Close() }()
-	_, err := Recover(c.paper, next, c.News(), path, now)
+	_, err = Recover(c.paper, next, c.News(), path, now)
 	refused(t, err, "already there")
 	// Interrupted here, it goes on with the same record.
 	rec := o.Record()

@@ -105,6 +105,20 @@ func TestTheServiceSendsOnlyWhatIsMissing(t *testing.T) {
 	if m := n.Missing(receipt()); !m.Empty() {
 		t.Fatalf("%+v", m)
 	}
+	next := must[*Owner](t)(Recover(c.paper, key(t), n, filepath.Join(t.TempDir(), "o"), now.Add(time.Hour)))
+	defer next.Close()
+	with := n.Merge(News{Record: next.Record()})
+	if m := with.Missing(receipt()); !bytes.Equal(m.Record, next.Record()) {
+		t.Fatal("a new owner isn't sent")
+	}
+	other := c.joins(t)
+	ok(t, other.Take(News{Record: next.Record()}, now))
+	if m := other.News(); !bytes.Equal(m.Record, next.Record()) || m.List != nil {
+		t.Fatal("a device doesn't pass on a new owner")
+	}
+	if m := with.Missing(must[[]byte](t)(other.Receipt(c.mac, nil, now))); m.Record != nil {
+		t.Fatal("it's sent again")
+	}
 	// Once it's on the owner's list the service keeps the list only.
 	n = n.Merge(News{List: must[[]byte](t)(c.app.Change(now, func(d *Draft) error { return d.ApproveRemoval(r) }))})
 	if m := n.Missing(receipt()); len(n.Removals) != 0 || m.List == nil || m.Empty() {
@@ -170,6 +184,12 @@ func TestAsMuchAsThereCanBe(t *testing.T) {
 	r := must[*Receipt](t)(c.CheckReceipt(must[[]byte](t)(c.Receipt(c.mac, nil, now)), c.mac.PublicKey()))
 	if !c.UpToDate(r) || len(r.r.Waiting) != MaxWaiting {
 		t.Fatal(len(r.r.Waiting))
+	}
+	for range 5 {
+		c.waiting[keyText(key(t).PublicKey())] = c.waiting[keyText(c.ann.PublicKey())]
+	}
+	if n := must[News](t)(ReadNews(c.News().Bytes())); len(n.Removals) != maxRemovals { // the rest comes another time
+		t.Fatal(len(n.Removals))
 	}
 	from := time.Now()
 	must[*Trust](t)(Load(path))

@@ -260,6 +260,7 @@ func TestOneAdminsRemovalsHaveALimit(t *testing.T) {
 		ok(t, m.Take(News{List: must[[]byte](t)(c.app.Current())}, now))
 		mrand.New(mrand.NewPCG(uint64(i), 1)).Shuffle(len(raws), func(a, b int) { raws[a], raws[b] = raws[b], raws[a] })
 		m.Take(News{Removals: raws}, now)
+		refused(t, m.Take(News{Removals: raws}, now), "more removals than there is room for") // those it left out
 		r := m.receipt()
 		if len(r.Waiting) != MaxWaiting || !r.More {
 			t.Fatal(len(r.Waiting), r.More)
@@ -312,6 +313,19 @@ func TestWhatIsKnownSurvivesARestart(t *testing.T) {
 	_, err = Load(path + "x")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
+	}
+}
+
+func TestRecordsThatAreRefused(t *testing.T) {
+	c := start(t)
+	recovery := must[ssh.Signer](t)(readPaper(c.paper))
+	for why, k := range map[string]string{"a key can't be read": "x", "can't be the owner's": keyText(recovery.PublicKey())} {
+		refused(t, c.Take(News{Record: must[[]byte](t)(recordKind.seal(record{c.Company(), 1 << 50, k}, recovery))}, now), why)
+	}
+	refused(t, c.Take(News{Record: []byte("{")}, now), "can't be read")
+	ok(t, c.ask(c.grantBy(t, c.ann, now, nil), now))
+	if write(t.TempDir(), nil) == nil {
+		t.Fatal("wrote a file where there's a folder")
 	}
 }
 

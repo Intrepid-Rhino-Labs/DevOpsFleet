@@ -247,8 +247,8 @@ func (t *Trust) SignRemoval(device ssh.PublicKey, by ssh.Signer, now time.Time) 
 
 func marshal(v any) []byte {
 	b, err := json.Marshal(v)
-	if err != nil {
-		panic(err) // these types always marshal
+	if err != nil { // backstop: these types always marshal
+		panic(err)
 	}
 	return b
 }

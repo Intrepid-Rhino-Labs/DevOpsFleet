@@ -131,15 +131,12 @@ func newBody() body {
 }
 
 func name(recovery, key ssh.Signer, path string, number uint64, b *body, doubt string) (*Owner, error) {
-	if err := plainKey(key.PublicKey()); err != nil {
-		return nil, err
-	}
 	company := CompanyOf(recovery.PublicKey())
 	rec, err := recordKind.seal(record{company, number, keyText(key.PublicKey())}, recovery)
 	if err != nil { // backstop: a key in memory always signs
 		return nil, err
 	}
-	if _, err := readRecord(rec, company); err != nil {
+	if _, err := readRecord(rec, company); err != nil { // such as another kind of key
 		return nil, err
 	}
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
@@ -264,8 +261,8 @@ func (o *Owner) List() *Draft {
 
 func (o *Owner) draft() *Draft {
 	d := &Draft{company: o.s.Company, owner: keyText(o.key.PublicKey())}
-	if err := exact(o.s.Body, &d.body); err != nil {
-		panic(err) // it was read or written here
+	if err := exact(o.s.Body, &d.body); err != nil { // backstop: it was read or written here
+		panic(err)
 	}
 	return d
 }
