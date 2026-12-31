@@ -27,6 +27,9 @@ import (
 // The Mac offers no screen sharing port: a screen would go inside the sessions, as terminals do.
 var Ports = config.Ports{SSH: 2223, Web: 7682}
 
+// RawPort is where Options.Raw is.
+const RawPort = 5902
+
 // NewKey makes a key that is kept only in memory.
 func NewKey() ssh.Signer {
 	_, k, err := ed25519.GenerateKey(rand.Reader)
@@ -65,6 +68,8 @@ type Options struct {
 	Logf   func(string, ...any)
 	NewKey func() (ssh.Signer, error) // for the admins and the device; in memory if nil
 	Change func(*World)               // alters the Mac's end before it starts
+	Listen string                     // where the relay listens; this machine only if ""
+	Raw    string                     // also offers this address the way screens go today, to compare with
 }
 
 // Start sets everything up. The Mac and the person's device both join by invitation.
@@ -121,18 +126,18 @@ func Start(o Options) (w *World, err error) {
 	go w.tap(tap, inner.Addr().String())
 	tunnel.LocalSSH = tap.Addr().String() // what the relay's streams lead to on the Mac: the server above
 
-	gwL, err := w.listen()
+	gwL, err := w.listenAt(o.Listen)
 	if err != nil {
 		return w, err
 	}
 	isKey := func(k ssh.PublicKey, s ssh.Signer) bool { return slices.Equal(k.Marshal(), s.PublicKey().Marshal()) }
 	gw := &sshgw.Gateway{HostKey: w.relayKey, Logf: logf, Authorize: func(user string, key ssh.PublicKey) (*sshgw.Grant, error) {
 		if user == "admin" && isKey(key, w.Device) {
-			return &sshgw.Grant{Who: "device", Open: sshgw.PortSet(Ports.SSH, Ports.Web)}, nil
+			return &sshgw.Grant{Who: "device", Open: w.Service.ports()}, nil
 		}
 		for _, m := range w.Service.all() {
 			if user == "tunnel" && isKey(key, m.tunKey) {
-				return &sshgw.Grant{Who: m.Name, Listen: sshgw.PortSet(m.ports.SSH, m.ports.Web)}, nil
+				return &sshgw.Grant{Who: m.Name, Listen: sshgw.PortSet(m.ports.SSH, m.ports.Web, m.ports.VNC)}, nil
 			}
 		}
 		return nil, errors.New("not known here")
@@ -144,7 +149,11 @@ func Start(o Options) (w *World, err error) {
 	w.stop = append(w.stop, stop)
 	go w.Service.deliver(delivering)
 
-	w.Studio = w.plug("Studio", w.Server, Ports)
+	ports := Ports
+	if o.Raw != "" {
+		tunnel.LocalVNC, ports.VNC = o.Raw, RawPort
+	}
+	w.Studio = w.plug("Studio", w.Server, ports)
 	if err = w.Studio.Online(); err != nil {
 		return w, err
 	}
@@ -189,8 +198,13 @@ func (w *World) Join(what permit.Joiner, key ssh.Signer, name string) (*permit.T
 	return j.Finish(w.post("approval", ok), lists, now)
 }
 
-func (w *World) listen() (net.Listener, error) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+func (w *World) listen() (net.Listener, error) { return w.listenAt("") }
+
+func (w *World) listenAt(host string) (net.Listener, error) {
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err == nil {
 		w.stop = append(w.stop, func() { ln.Close() })
 	}

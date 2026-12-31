@@ -486,7 +486,16 @@ func TestOneConnectionHasALimitOnTerminals(t *testing.T) {
 
 // How long a key press takes to show, through the relay with and without this connection inside it.
 func BenchmarkKeyPress(b *testing.B) {
-	w := world(b, nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer ln.Close()
+	w, err := proving.Start(proving.Options{Raw: ln.Addr().String()})
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer w.Close()
 	b.Run("inside the relay's stream", func(b *testing.B) {
 		x := open(b, connect(b, w, permit.Terminal))
 		io.WriteString(x.in, "stty raw -echo; ec''ho rea''dy; cat\n")
@@ -501,14 +510,11 @@ func BenchmarkKeyPress(b *testing.B) {
 		}
 	})
 	b.Run("only the relay's stream", func(b *testing.B) {
-		ln, _ := net.Listen("tcp", "127.0.0.1:0")
-		defer ln.Close()
 		go func() {
 			c, _ := ln.Accept()
 			io.Copy(c, c)
 		}()
-		pointAt(b, ln.Addr().String())
-		c, err := direct.Through(w.Relay, proving.Ports.VNC)
+		c, err := direct.Through(w.Relay, proving.RawPort)
 		if err != nil {
 			b.Fatal(err)
 		}

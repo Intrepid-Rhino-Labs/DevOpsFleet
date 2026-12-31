@@ -46,7 +46,10 @@ func Connect(nc net.Conn, trust *permit.Trust, mac string, device ssh.Signer, pe
 	return ssh.NewClient(conn, chans, reqs), nil
 }
 
-const newsChannel = "news@fleet"
+const (
+	newsChannel   = "news@fleet"
+	screenChannel = "screen@fleet"
+)
 
 var errNoCertificate = errors.New("that isn't a certificate")
 
@@ -69,4 +72,46 @@ func Bring(c *ssh.Client, n permit.News) (receipt []byte, err error) {
 		err = errors.New("the Mac gave no receipt")
 	}
 	return receipt, err
+}
+
+// Screen opens the Mac's screen inside c.
+func Screen(c *ssh.Client) (io.ReadWriteCloser, error) {
+	ch, reqs, err := c.OpenChannel(screenChannel, nil)
+	if err != nil {
+		return nil, err
+	}
+	go ssh.DiscardRequests(reqs)
+	return ch, nil
+}
+
+// ServeScreen lets a screen sharing app on this device use c: each connection to ln is one screen. ln must be on this
+// device's own address, and is for as long as the person looks: any program here can use it, and then meets the
+// Mac's own sign-in.
+func ServeScreen(c *ssh.Client, ln net.Listener) error {
+	if a, ok := ln.Addr().(*net.TCPAddr); !ok || !a.IP.IsLoopback() {
+		return errors.New("the screen is only for this device")
+	}
+	for {
+		nc, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func() {
+			defer nc.Close()
+			s, err := Screen(c)
+			if err != nil {
+				return
+			}
+			defer s.Close()
+			join(s, nc)
+		}()
+	}
+}
+
+// join carries both ways until either side ends. A screen has no use for half a connection.
+func join(a, b io.ReadWriter) {
+	done := make(chan struct{}, 2)
+	go func() { io.Copy(a, b); done <- struct{}{} }()
+	go func() { io.Copy(b, a); done <- struct{}{} }()
+	<-done
 }

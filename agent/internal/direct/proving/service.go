@@ -96,6 +96,19 @@ func (s *Service) all() []*Mac {
 	return slices.Clone(s.macs)
 }
 
+// ports are those of every Mac, for the device to open.
+func (s *Service) ports() map[int]bool {
+	all := map[int]bool{}
+	for _, m := range s.all() {
+		for _, p := range []int{m.ports.SSH, m.ports.Web, m.ports.VNC} {
+			if p > 0 {
+				all[p] = true
+			}
+		}
+	}
+	return all
+}
+
 // Dial opens a stream to one of m's ports, as only the relay can.
 func (s *Service) Dial(m *Mac, port int) (net.Conn, error) { return s.gw.Dial(port, sshgw.Meta{}) }
 
@@ -188,7 +201,7 @@ func (m *Mac) Online() error {
 	go func() {
 		defer close(m.ended)
 		tunnel.Run(ctx, &config.Config{ID: "proving", Mode: config.ModeNative, Ports: m.ports, AgentKey: "unused",
-			Relay: config.Relay{Host: "127.0.0.1", Port: m.w.at.Port, User: "tunnel", HostKey: string(ssh.MarshalAuthorizedKey(m.w.relayKey.PublicKey()))}},
+			Relay: config.Relay{Host: m.w.at.IP.String(), Port: m.w.at.Port, User: "tunnel", HostKey: string(ssh.MarshalAuthorizedKey(m.w.relayKey.PublicKey()))}},
 			m.tunKey, m.Server.News(), func(tunnel.State) {})
 	}()
 	return m.until(true)

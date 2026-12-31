@@ -24,6 +24,7 @@ const (
 	maxTerminals = 16 // on one connection
 	maxStrangers = 32 // connections that haven't signed in yet, so that a relay can't fill the Mac's memory with them
 	maxPosts     = 4  // of news at once
+	maxScreens   = 4  // on one connection
 )
 
 // Server is the Mac's end. The relay's stream leads to it in place of the Mac's own SSH server.
@@ -31,6 +32,9 @@ type Server struct {
 	Key   ssh.Signer // the Mac's
 	Trust *permit.Trust
 	Logf  func(format string, args ...any)
+
+	// Screen opens this Mac's own Screen Sharing, which then asks for a sign-in of its own. Without it no screen is offered.
+	Screen func() (net.Conn, error)
 
 	Now     func() time.Time // time.Now, unless a test says otherwise
 	Recheck time.Duration    // how often an open connection's permission is checked again; 5 s if 0
@@ -117,11 +121,11 @@ func (s *Server) serve(nc net.Conn) {
 	go s.watch(sc, check, done)
 	go ssh.DiscardRequests(reqs)
 
-	var open atomic.Int32
+	var open, screens atomic.Int32
 	var reading atomic.Bool
 	for c := range chans {
-		if t := c.ChannelType(); t != "session" && t != newsChannel {
-			c.Reject(ssh.Prohibited, "this Mac opens only terminals")
+		if t := c.ChannelType(); t != "session" && t != newsChannel && t != screenChannel {
+			c.Reject(ssh.Prohibited, "this Mac opens only terminals and its screen")
 			continue
 		}
 		p, err := check()
@@ -137,6 +141,22 @@ func (s *Server) serve(nc net.Conn) {
 			go func() {
 				defer reading.Store(false)
 				s.hear(c)
+			}()
+			continue
+		}
+		if c.ChannelType() == screenChannel {
+			if !p.May(permit.Screen) {
+				c.Reject(ssh.Prohibited, "this permission doesn't include the screen")
+				continue
+			}
+			if screens.Load() >= maxScreens {
+				c.Reject(ssh.ResourceShortage, "too many screens")
+				continue
+			}
+			screens.Add(1)
+			go func() {
+				defer screens.Add(-1)
+				s.screen(c)
 			}()
 			continue
 		}
