@@ -65,8 +65,12 @@ export function level(p) {
   return p >= 90 ? 'danger' : p >= 70 ? 'warn' : 'ok';
 }
 
-// One line about a container-mode Mac's VM, from the compute block its /status reports.
+// One line about a Mac that isn't native: its VM, from the compute block its /status reports, or that it shares only its
+// terminals, and to its owner whether they can be opened now.
 export function computeLine(m) {
+  if (m.mode === 'terminals') {
+    return m.mine && m.online && !m.fterm ? 'Fleet Terminal only · turned off on the Mac' : 'Fleet Terminal only';
+  }
   const what = m.mode === 'both' ? 'also runs containers' : 'runs containers';
   const c = m.compute;
   if (!m.online) return what;

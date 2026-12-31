@@ -3,7 +3,7 @@ import { computed, inject, onMounted, ref, watch } from 'vue';
 import { bytes, duration } from './format.js';
 import { autoUpdateFleet, fetchJobs } from './api.js';
 import { historyLine, jobLine, NO_PAIR, offloadRole } from './offloadJobs.js';
-import { askWhom, manages, mayAny } from './rights.js';
+import { askWhom, manages, mayAny, onlyTerminals, usable } from './rights.js';
 import MachineAccess from './MachineAccess.vue';
 import OffloadLimits from './OffloadLimits.vue';
 import { updateLine } from './updateLine.js';
@@ -105,7 +105,10 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
           </template>
         </section>
 
-        <p v-if="!mayAny(machine)" class="m-0 text-xs text-(--color-muted)" data-test="not-allowed">
+        <p v-if="onlyTerminals(machine) && usable(machine)" class="m-0 text-xs text-(--color-muted)" data-test="only-terminals">
+          This Mac shares only the terminals open in Fleet Terminal, and only with you. Fleet Terminal updates itself, and turns this off on the Mac.
+        </p>
+        <p v-else-if="!mayAny(machine)" class="m-0 text-xs text-(--color-muted)" data-test="not-allowed">
           You aren't allowed to use this Mac, so you see only how busy it is, not its sessions, screens or jobs. {{ askWhom(machine) }}.
         </p>
         <section v-else class="min-w-0">
@@ -148,8 +151,8 @@ const TONE = { ok: 'text-(--color-ok)', danger: 'text-(--color-danger)', muted: 
             <button type="button" class="btn" :disabled="page >= pages - 1" data-test="older" @click="page++">Older</button>
           </nav>
         </section>
-        <MachineAccess v-if="machine.mine" :machine="machine" @changed="emit('changed')" />
-        <OffloadLimits v-if="machine.mine && machine.mode !== 'container'" :machine="machine" @changed="emit('changed')" />
+        <MachineAccess v-if="machine.mine && !onlyTerminals(machine)" :machine="machine" @changed="emit('changed')" />
+        <OffloadLimits v-if="machine.mine && machine.mode !== 'container' && !onlyTerminals(machine)" :machine="machine" @changed="emit('changed')" />
       </div>
     </component>
   </component>

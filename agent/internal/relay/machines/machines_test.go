@@ -292,7 +292,7 @@ func TestContainerModesNeedAnAgentsServer(t *testing.T) {
 	f := newFixture(t)
 	set := false
 	f.r.AgentsKeySet = func() bool { return set }
-	if got := f.r.ModesOffered(); len(got) != 1 {
+	if got := f.r.ModesOffered(); len(got) != 2 || got[1] != ModeTerminals {
 		t.Fatalf("modes = %v", got)
 	}
 	if _, err := f.join(1, "203.0.113.1", func(r *JoinRequest) { r.Mode = ModeContainer }); code(err) != 400 {

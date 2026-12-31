@@ -2,7 +2,7 @@
 import { computed, reactive } from 'vue';
 import { jobLeader, leadersOf, offloadNotes } from './offloadNotes.js';
 import { sentBy } from './offloadJobs.js';
-import { askWhom, may, mayAny, ownerName } from './rights.js';
+import { askWhom, may, mayAny, onlyTerminals, ownerName, usable } from './rights.js';
 import { computeLine, duration, loadRatios, pct, percent } from './format.js';
 import SessionRows from './SessionRows.vue';
 import ScreenRows from './ScreenRows.vue';
@@ -56,7 +56,7 @@ function stats(m) {
 
       <div class="mt-2 flex flex-col gap-0.5 text-xs">
         <div v-if="m.owner !== undefined" class="text-(--color-muted)" data-test="owner">
-          {{ m.mine ? 'Yours' : m.owner ? `Owner: ${ownerName(m)}` : 'No owner' }}<template v-if="!mayAny(m)"> · you can't use it</template>
+          {{ m.mine ? 'Yours' : m.owner ? `Owner: ${ownerName(m)}` : 'No owner' }}<template v-if="!usable(m)"> · you can't use it</template>
         </div>
         <div v-if="stats(m)" class="font-mono text-(--color-muted)" data-test="stats">{{ stats(m) }}</div>
         <div v-if="m.mode && m.mode !== 'native'" class="font-mono text-(--color-accent)" data-test="compute">{{ computeLine(m) }}</div>
@@ -66,7 +66,8 @@ function stats(m) {
         <UpdateLine :machine="m" @changed="emit('changed')" />
       </div>
 
-      <div v-if="m.mode !== 'container'" class="mt-3 grid grid-cols-2 gap-2">
+      <a v-if="onlyTerminals(m) && m.online && m.fterm" class="btn btn-primary mt-3 flex min-h-11 justify-center" :href="`/${m.id}/ft/`" data-test="open-fterm">Fleet Terminal</a>
+      <div v-if="m.mode !== 'container' && !onlyTerminals(m)" class="mt-3 grid grid-cols-2 gap-2">
         <a class="btn btn-primary min-h-11 justify-center" :href="may(m, 'terminal') ? `/${m.id}/` : undefined"
            :aria-disabled="!m.online || !may(m, 'terminal') || undefined"
            :title="may(m, 'terminal') ? 'Open a terminal on this Mac' : `You aren't allowed a terminal here. ${askWhom(m)}.`" data-test="open-terminal">Terminal</a>

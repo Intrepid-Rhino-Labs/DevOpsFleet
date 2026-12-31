@@ -24,6 +24,11 @@ describe('PendingMachines', () => {
     expect(rows[1].find('[data-test="mode"]').text()).toContain('can read everything');
   });
 
+  it('says when a Mac will share only its terminals', () => {
+    const w = mount(PendingMachines, { props: { enrollments: [{ ...E, mode: 'terminals' }], machines: [] } });
+    expect(w.find('[data-test="mode"]').text()).toBe('Shares only its Fleet Terminal, and only with whoever adds it.');
+  });
+
   it('never shows the code, which is on the Mac, and approves with the edited id and name', async () => {
     const w = mount(PendingMachines, { props: { enrollments: [E], machines: [] } });
     expect(w.text()).toContain('type the code it shows');

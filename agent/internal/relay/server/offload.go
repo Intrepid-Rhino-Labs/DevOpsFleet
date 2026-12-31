@@ -202,7 +202,7 @@ func (o *Offload) limited(id string, now time.Time) bool {
 func (s *Server) offloadPort(ms []*machines.Machine) func(string) int {
 	return func(id string) int {
 		for _, m := range ms {
-			if m.ID == id && m.ModeOf() != machines.ModeContainer {
+			if m.ID == id && machines.WholeMac(m.ModeOf()) {
 				return m.Ports().SSH
 			}
 		}
@@ -716,8 +716,8 @@ func (s *Server) offloadAgent(w http.ResponseWriter, r *http.Request) {
 	if m == nil {
 		return
 	}
-	if m.ModeOf() == machines.ModeContainer {
-		httpx.Error(w, httpx.Fail(403, "a Mac that only runs containers can't be linked for offloading"))
+	if !machines.WholeMac(m.ModeOf()) {
+		httpx.Error(w, httpx.Fail(403, "a Mac that only runs containers, or only shares its terminals, can't be linked for offloading"))
 		return
 	}
 	if s.Offload.limited(m.ID, time.Now()) {
@@ -920,6 +920,10 @@ func (s *Server) claudeAccounts(ctx context.Context, m *machines.Machine) (list 
 func (s *Server) machineAccounts(w http.ResponseWriter, r *http.Request) {
 	m, _ := s.ownMachine(w, r)
 	if m == nil {
+		return
+	}
+	if !machines.WholeMac(m.ModeOf()) {
+		httpx.Reply(w, 200, map[string]any{"accounts": []ClaudeAccount{}, "available": false})
 		return
 	}
 	list, known := s.claudeAccounts(r.Context(), m)

@@ -41,6 +41,24 @@ describe('MachineCards', () => {
     expect(links.map(l => l.attributes('href'))).toEqual(['/mbp/ft/']);
   });
 
+  it('offers only Fleet Terminal on a Mac that shares only that, to its owner', () => {
+    const mac = { id: 'air', label: 'Air', mode: 'terminals', online: true, mine: true, owner: { id: 'me', name: 'Me' }, may: [], sessions: [], screens: null, system: null };
+    const show = more => mount(MachineCards, { props: { machines: [{ ...mac, ...more }] } });
+    const on = show({ fterm: { interface: 2 } });
+    expect(on.find('[data-test="open-fterm"]').attributes('href')).toBe('/air/ft/');
+    expect(on.find('[data-test="open-terminal"]').exists()).toBe(false);
+    expect(on.text()).not.toContain('Screen');
+    expect(on.text()).not.toContain("you can't use it");
+    expect(on.find('[data-test="compute"]').text()).toBe('Fleet Terminal only');
+    const off = show({});
+    expect(off.find('[data-test="open-fterm"]').exists()).toBe(false);
+    expect(off.find('[data-test="compute"]').text()).toBe('Fleet Terminal only · turned off on the Mac');
+    const anns = show({ mine: false, owner: { id: 'a', name: 'Ann' } });
+    expect(anns.find('[data-test="open-fterm"]').exists()).toBe(false);
+    expect(anns.text()).toContain("you can't use it");
+    expect(anns.find('[data-test="compute"]').text()).toBe('Fleet Terminal only');
+  });
+
   it('is a list with one card per machine', () => {
     const w = mount(MachineCards, { props: { machines: machines() } });
     expect(w.find('ul[aria-label="Machines"]').exists()).toBe(true);

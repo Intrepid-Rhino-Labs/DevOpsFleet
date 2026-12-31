@@ -30,7 +30,7 @@ func (s *Server) computeHosts(w http.ResponseWriter, r *http.Request) {
 	}
 	hosts := []map[string]any{}
 	for _, m := range ms {
-		if m.ModeOf() == machines.ModeNative {
+		if !machines.RunsVM(m.ModeOf()) {
 			continue
 		}
 		var st map[string]any

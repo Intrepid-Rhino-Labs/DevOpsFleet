@@ -22,7 +22,7 @@ func TestComputeAgentsServerAndAContainerMac(t *testing.T) {
 	member := rl.member(owner)
 	agentsKey := newSigner(t)
 
-	if _, body := owner.do("GET", "/enroll", nil); string(body) != `{"modes":["native"]}` {
+	if _, body := owner.do("GET", "/enroll", nil); string(body) != `{"modes":["native","terminals"]}` {
 		t.Fatalf("modes without an agents server = %s", body)
 	}
 	if res, _ := member.do("POST", "/api/compute/key", map[string]string{"agents_pubkey": bare(agentsKey.PublicKey())}); res.StatusCode != 403 {

@@ -665,6 +665,7 @@ func (st *Setup) Create(machines map[string]Machine, leader, follower, folders, 
 		_, known := machines[s]
 		need(ok && known, 404, "unknown machine")
 		need(machines[s].Mode != "container", 409, fmt.Sprintf("%s only runs containers, so it can't be linked", s))
+		need(slices.Contains([]string{"", "native", "both"}, machines[s].Mode), 409, fmt.Sprintf("%s only shares its terminals, so it can't be linked", s))
 	}
 	l, f := leader.(string), follower.(string)
 	need(l != f, 400, "the leader and follower must be different Macs")

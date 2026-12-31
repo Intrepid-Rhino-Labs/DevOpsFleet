@@ -59,7 +59,7 @@ func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error)
 			// with the lease: a port handed to another lease ends the old one's route.
 			g.Tags = map[int]string{}
 			for port, r := range s.reachable() {
-				if r.MachineID == m.ID {
+				if r.MachineID == m.ID && machines.Managed(m.ModeOf()) {
 					g.Listen[port], g.Tags[port] = true, r.Lease
 				}
 			}
@@ -98,7 +98,7 @@ func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error)
 		}
 		g := &sshgw.Grant{Who: "agents", Listen: sshgw.PortSet(machines.AgentsAPIPort), Open: map[int]bool{}}
 		for _, m := range ms {
-			if m.ModeOf() != machines.ModeNative {
+			if machines.RunsVM(m.ModeOf()) {
 				g.Open[m.Ports().VMSSH] = true
 			}
 		}
@@ -118,7 +118,7 @@ func (s *Server) Authorize(user string, key ssh.PublicKey) (*sshgw.Grant, error)
 		g := &sshgw.Grant{Who: "person:" + k.Person + ":" + k.ID, Person: k.Person, Open: map[int]bool{}, Exec: s.adminExec(k.Person)}
 		o := s.owners()
 		for _, m := range ms {
-			if m.ModeOf() == machines.ModeContainer {
+			if !machines.WholeMac(m.ModeOf()) {
 				continue
 			}
 			if o.May(k.Person, m, machines.Terminal) {

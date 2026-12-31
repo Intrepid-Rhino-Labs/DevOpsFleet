@@ -65,7 +65,7 @@ func (s *Server) cliMachines(p *auth.Person) ([]byte, int) {
 	}
 	out, o := []map[string]any{}, s.owners()
 	for _, m := range ms {
-		if m.ModeOf() == machines.ModeContainer || !(o.May(p.ID, m, machines.Terminal) || o.May(p.ID, m, machines.Screen)) {
+		if !machines.WholeMac(m.ModeOf()) || !(o.May(p.ID, m, machines.Terminal) || o.May(p.ID, m, machines.Screen)) {
 			continue
 		}
 		user := m.MacUser
@@ -89,7 +89,7 @@ func (s *Server) cliComputeHosts(ctx context.Context, p *auth.Person) ([]byte, i
 	}
 	hosts := []map[string]any{}
 	for _, m := range ms {
-		if m.ModeOf() == machines.ModeNative {
+		if !machines.RunsVM(m.ModeOf()) {
 			continue
 		}
 		var st map[string]any

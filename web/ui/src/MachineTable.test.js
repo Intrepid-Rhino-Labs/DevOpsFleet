@@ -38,6 +38,19 @@ describe('MachineTable', () => {
     expect(links.map(l => l.attributes('href'))).toEqual(['/mbp/ft/']);
   });
 
+  it('offers only Fleet Terminal on a Mac that shares only that', async () => {
+    const mac = { id: 'air', label: 'Air', mode: 'terminals', online: true, mine: true, owner: { id: 'me', name: 'Me' }, may: [], sessions: [], screens: null, system: null, fterm: { interface: 2 } };
+    const w = mount(MachineTable, { props: { machines: [mac] } });
+    expect(w.findAll('[data-test="open-fterm"]').map(a => a.attributes('href'))).toEqual(['/air/ft/']);
+    expect(w.find('[data-test="open-terminal"]').exists()).toBe(false);
+    expect(w.find('[data-test="toggle-sessions"]').attributes('disabled')).toBeDefined();
+    await w.find('[data-test="toggle-details"]').trigger('click');
+    const details = w.find('[data-test="machine-details"]').text();
+    expect(details).toContain('only with you');
+    expect(details).not.toContain('Offload');
+    expect(w.find('[data-test="auto-update-fleet"]').exists()).toBe(false);
+  });
+
   it('a container-only Mac shows its VM and no terminal or screen actions', () => {
     const w = mount(MachineTable, { props: { machines: machines() } });
     const row = w.find('[data-machine="lender"]');

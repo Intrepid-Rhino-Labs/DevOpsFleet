@@ -21,7 +21,7 @@ import (
 // key, replacing any the browser sent, and never the browser's cookies. Each needs the Mac owner's permission.
 // Fleet Terminal, under ft/, is the owner's alone.
 func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machines.Machine, tail string, bare bool) {
-	if m.ModeOf() == machines.ModeContainer {
+	if !machines.HasFterm(m.ModeOf()) {
 		http.NotFound(w, r) // a container-only Mac serves the dashboard nothing; the relay reads its /status
 		return
 	}
@@ -31,6 +31,10 @@ func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machine
 	}
 	if tail == "ft" || strings.HasPrefix(tail, "ft/") {
 		s.fterm(w, r, m, strings.TrimPrefix(tail, "ft/"))
+		return
+	}
+	if !machines.WholeMac(m.ModeOf()) {
+		http.NotFound(w, r)
 		return
 	}
 	use := machines.Screen

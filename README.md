@@ -45,6 +45,10 @@ Fleet Terminal, a separate Mac app, can show its terminals here too, once its us
 Mac's owner can open them, whatever they let others do. Its page isn't part of Fleet: a relay serves the copy its
 operator puts in the data folder's `release/fterm/`, and the Mac only answers it with data.
 
+Fleet Terminal can also bring a Mac here without Fleet.app, with an agent of its own (`fleet-agent enroll --mode
+terminals`). Such a Mac shares those terminals with the person who added it and nothing else: no shell, screen, SSH,
+slots or offload, for anyone. Everyone on the fleet still sees its name, its owner and how busy it is, as with any Mac.
+
 Its owner can also limit when the Mac starts offload jobs, with separate limits for other people's jobs and for jobs
 from their own Macs: only while they're away, during set hours, on AC power, below a share of its CPU or memory, or one
 job at a time. A job that has started isn't stopped by them. Another person's link stays closed until both Macs run a

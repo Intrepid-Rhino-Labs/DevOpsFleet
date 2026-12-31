@@ -25,11 +25,12 @@ type Ports struct {
 }
 
 // Modes: native (terminal and screen sharing), container (a Linux VM runs agents' containers, no
-// Mac shell or screen), or both.
+// Mac shell or screen), both, or terminals (Fleet Terminal's own terminals and nothing else).
 const (
 	ModeNative    = "native"
 	ModeContainer = "container"
 	ModeBoth      = "both"
+	ModeTerminals = "terminals"
 )
 
 // Compute is set in container modes: the agents server's key, for the VM's authorized_keys, and
@@ -108,7 +109,10 @@ type Config struct {
 }
 
 // HasScreen: the Mac's own SSH, terminals and Screen Sharing are offered.
-func (c *Config) HasScreen() bool { return c.Mode != ModeContainer }
+func (c *Config) HasScreen() bool { return c.Mode == ModeNative || c.Mode == ModeBoth }
+
+// OnlyTerminals: Fleet Terminal is all of this Mac that the relay reaches.
+func (c *Config) OnlyTerminals() bool { return c.Mode == ModeTerminals }
 
 // HasVM: the Mac runs a VM for agents' containers.
 func (c *Config) HasVM() bool { return c.Mode == ModeContainer || c.Mode == ModeBoth }
@@ -147,12 +151,16 @@ func Load(dir string) (*Config, error) {
 		c.Mode = ModeNative // configs from before modes
 	}
 	switch {
-	case c.Mode != ModeNative && c.Mode != ModeContainer && c.Mode != ModeBoth:
+	case c.Mode != ModeNative && c.Mode != ModeContainer && c.Mode != ModeBoth && c.Mode != ModeTerminals:
 		return nil, fmt.Errorf("unknown mode %q", c.Mode)
 	case c.HasVM() && (c.Ports.VMSSH == 0 || c.Compute == nil || c.Compute.APIPort == 0):
 		return nil, errors.New("container mode config is incomplete: leave the fleet and join again")
 	case c.HasScreen() && (c.Ports.SSH == 0 || c.Ports.VNC == 0):
 		return nil, errors.New("config is incomplete")
+	}
+	// The relay names the ports. One it adds here would open this Mac's SSH or screen to it.
+	if c.OnlyTerminals() && (c.Ports.SSH != 0 || c.Ports.VNC != 0 || c.Ports.VMSSH != 0 || c.Compute != nil) {
+		return nil, errors.New("the relay asked for more of this Mac than its terminals")
 	}
 	if c.AgentKey == "" {
 		return nil, errors.New("config has no agent key (this Mac joined before the relay issued them): leave the fleet and join again")
