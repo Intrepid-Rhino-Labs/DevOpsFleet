@@ -21,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -43,9 +44,13 @@ var version = "dev"
 
 // Settings is relay.json, written by the install.
 type Settings struct {
-	Host    string `json:"host"`     // the relay's DNS name
-	SSHAddr string `json:"ssh_addr"` // where Macs tunnel to, e.g. ":22"
-	SSHPort int    `json:"ssh_port"` // the port Macs are told; from ssh_addr unless set
+	Host string `json:"host"` // the relay's DNS name
+	// OldHost is a DNS name the relay had before Host and still answers to, for the Macs, tools and passkeys that know it.
+	// RedirectOld sends people who open a page there on to Host.
+	OldHost     string `json:"old_host,omitempty"`
+	RedirectOld bool   `json:"redirect_old,omitempty"`
+	SSHAddr     string `json:"ssh_addr"` // where Macs tunnel to, e.g. ":22"
+	SSHPort     int    `json:"ssh_port"` // the port Macs are told; from ssh_addr unless set
 	// HTTPS on :443 with Let's Encrypt, and :80 for its challenge and the redirect. Off: Listen, plain HTTP,
 	// for a relay behind another TLS proxy or a test.
 	HTTPS  bool   `json:"https"`
@@ -125,6 +130,10 @@ func loadSettings(dir store.Dir) (*Settings, error) {
 		return nil, errors.New("relay.json has no host")
 	case !s.HTTPS && s.Listen == "":
 		return nil, errors.New("relay.json: without https, set listen")
+	case s.OldHost != "" && (!dnsName.MatchString(s.OldHost) || s.OldHost == auth.Hostname(s.Host)):
+		return nil, errors.New("relay.json: old_host must be another DNS name than host, in lowercase")
+	case s.RedirectOld && s.OldHost == "":
+		return nil, errors.New("relay.json: redirect_old needs old_host")
 	}
 	if s.SSHPort == 0 {
 		_, p, err := net.SplitHostPort(s.SSHAddr)
@@ -134,6 +143,34 @@ func loadSettings(dir store.Dir) (*Settings, error) {
 		fmt.Sscan(p, &s.SSHPort)
 	}
 	return s, nil
+}
+
+var dnsName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\.[a-z]([a-z0-9-]*[a-z0-9])?$`)
+
+// site is what signing in at host needs, one of the relay's names.
+func site(set *Settings, host string) (*auth.Site, error) {
+	at := &auth.Site{Host: auth.Hostname(host), Origin: "https://" + host}
+	if !set.HTTPS && !set.BehindTLS {
+		at.Origin = "http://" + host
+	}
+	if net.ParseIP(at.Host) == nil {
+		var err error
+		if at.WebAuthn, err = webauthn.New(&webauthn.Config{RPID: at.Host, RPDisplayName: "Fleet", RPOrigins: []string{at.Origin}}); err != nil {
+			return nil, fmt.Errorf("passkeys: %w", err)
+		}
+	}
+	if set.GitHubID != "" && set.GitHubSecret != "" {
+		at.GitHub = &oauth2.Config{ClientID: set.GitHubID, ClientSecret: set.GitHubSecret, Endpoint: github.Endpoint,
+			RedirectURL: at.Origin + "/auth/github/callback"}
+		if set.GitHubCallback == "/oauth2/callback" {
+			at.GitHub.RedirectURL = at.Origin + set.GitHubCallback
+		}
+	}
+	if set.GoogleID != "" && set.GoogleSecret != "" {
+		at.Google = &oauth2.Config{ClientID: set.GoogleID, ClientSecret: set.GoogleSecret, Endpoint: endpoints.Google,
+			Scopes: []string{"openid", "email"}, RedirectURL: at.Origin + "/auth/google/callback"}
+	}
+	return at, nil
 }
 
 // hostKey loads the SSH host key, creating it on first start. A relay moved from TunnelKit is given the
@@ -181,34 +218,22 @@ func serve(dir store.Dir) error {
 		return err
 	}
 	public := set.HTTPS || set.BehindTLS // browsers reach it over https
-	origin := "https://" + set.Host
-	if !public {
-		origin = "http://" + set.Host
+	own, err := site(set, set.Host)
+	if err != nil {
+		return err
 	}
-	name := set.Host
-	if h, _, err := net.SplitHostPort(set.Host); err == nil {
-		name = h
-	}
-	var wa *webauthn.WebAuthn
-	if net.ParseIP(name) == nil {
-		if wa, err = webauthn.New(&webauthn.Config{RPID: name, RPDisplayName: "Fleet", RPOrigins: []string{origin}}); err != nil {
-			return fmt.Errorf("passkeys: %w", err)
-		}
-	} else {
-		log.Printf("fleet-relay: %s is an IP address, so passkeys are off; give the relay a DNS name for them", name)
+	if own.WebAuthn == nil {
+		log.Printf("fleet-relay: %s is an IP address, so passkeys are off; give the relay a DNS name for them", own.Host)
 	}
 	people := &auth.People{Dir: dir}
-	svc := &auth.Service{People: people, WebAuthn: wa, Secure: public, Origin: origin, Version: version}
-	if set.GitHubID != "" && set.GitHubSecret != "" {
-		svc.GitHub = &oauth2.Config{ClientID: set.GitHubID, ClientSecret: set.GitHubSecret, Endpoint: github.Endpoint,
-			RedirectURL: origin + "/auth/github/callback"}
-		if set.GitHubCallback == "/oauth2/callback" {
-			svc.GitHub.RedirectURL = origin + set.GitHubCallback
+	svc := &auth.Service{People: people, WebAuthn: own.WebAuthn, GitHub: own.GitHub, Google: own.Google, Secure: public,
+		Origin: own.Origin, Version: version}
+	names := []string{set.Host}
+	if set.OldHost != "" {
+		if svc.Old, err = site(set, set.OldHost); err != nil {
+			return err
 		}
-	}
-	if set.GoogleID != "" && set.GoogleSecret != "" {
-		svc.Google = &oauth2.Config{ClientID: set.GoogleID, ClientSecret: set.GoogleSecret, Endpoint: endpoints.Google,
-			Scopes: []string{"openid", "email"}, RedirectURL: origin + "/auth/google/callback"}
+		names = append(names, set.OldHost)
 	}
 	if set.SMTPHost != "" {
 		port := set.SMTPPort
@@ -220,7 +245,7 @@ func serve(dir store.Dir) error {
 		}
 		svc.Mail = &auth.SMTP{Host: set.SMTPHost, Port: port, User: set.SMTPUser, Password: set.SMTPPassword, From: set.SMTPFrom}
 	}
-	s := &server.Server{Dir: dir, Host: set.Host, SSHPort: set.SSHPort,
+	s := &server.Server{Dir: dir, Host: set.Host, OldHost: set.OldHost, RedirectOld: set.RedirectOld, SSHPort: set.SSHPort,
 		HostKey:     strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))),
 		AdminPubkey: readText(dir.Path("admin_pubkey")), People: people, Auth: svc,
 		AdminKeys: &server.AdminKeys{Dir: dir}, Updates: &server.Updates{Dir: dir}, Vaults: &server.Vaults{Dir: dir}, Slots: &server.Slots{Dir: dir}, Offload: &server.Offload{Dir: dir}, Static: static, Plain: !public,
@@ -269,7 +294,7 @@ func serve(dir store.Dir) error {
 	h := s.Handler()
 	var servers []*http.Server
 	if set.HTTPS {
-		m := &autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(set.Host),
+		m := &autocert.Manager{Prompt: autocert.AcceptTOS, HostPolicy: autocert.HostWhitelist(names...),
 			Cache: autocert.DirCache(dir.Path("acme")), Email: set.Email}
 		tlsSrv := &http.Server{Addr: ":443", Handler: h, ReadHeaderTimeout: 10 * time.Second,
 			TLSConfig: &tls.Config{GetCertificate: m.GetCertificate, MinVersion: tls.VersionTLS12,
@@ -283,7 +308,7 @@ func serve(dir store.Dir) error {
 		servers = append(servers, srv)
 		go func() { errs <- srv.ListenAndServe() }()
 	}
-	log.Printf("fleet-relay %s: %s, SSH on %s", version, origin, set.SSHAddr)
+	log.Printf("fleet-relay %s: %s, SSH on %s", version, own.Origin, set.SSHAddr)
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)

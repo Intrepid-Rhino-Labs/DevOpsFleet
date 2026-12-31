@@ -71,8 +71,8 @@ func (s *Service) send(to, subject, body string) {
 	}()
 }
 
-func (s *Service) mailLink(token string) string {
-	return strings.TrimRight(s.Origin, "/") + "/signin/email#" + token
+func mailLink(origin, token string) string {
+	return strings.TrimRight(origin, "/") + "/signin/email#" + token
 }
 
 // emailStart sends a sign-in link to an address someone in the fleet confirmed. The answer is the same
@@ -105,7 +105,7 @@ func (s *Service) emailStart(w http.ResponseWriter, r *http.Request) {
 		}
 		if p != nil {
 			s.send(p.Email, "Sign in to your fleet", fmt.Sprintf("Hello %s,\n\nOpen this link to sign in to your fleet at %s:\n\n%s\n\n"+
-				"It works once, for 15 minutes. If you didn't ask for it, ignore this email.\n", p.Name, s.Origin, s.mailLink(token)))
+				"It works once, for 15 minutes. If you didn't ask for it, ignore this email.\n", p.Name, s.at(r).Origin, mailLink(s.at(r).Origin, token)))
 		}
 	}
 	httpx.Reply(w, 202, map[string]any{"sent": true})
@@ -204,7 +204,7 @@ func (s *Service) setEmail(w http.ResponseWriter, r *http.Request) {
 	}
 	if token != "" {
 		s.send(email, "Confirm your email address", fmt.Sprintf("Hello %s,\n\nOpen this link to confirm this address for your fleet at %s:\n\n%s\n\n"+
-			"It works once, for 15 minutes. If you didn't ask for it, ignore this email.\n", p.Name, s.Origin, s.mailLink(token)))
+			"It works once, for 15 minutes. If you didn't ask for it, ignore this email.\n", p.Name, s.at(r).Origin, mailLink(s.at(r).Origin, token)))
 	}
 	p, _ = s.People.Get(p.ID)
 	httpx.Reply(w, 200, map[string]any{"sent": token != "", "person": viewOf(p)})
@@ -316,8 +316,8 @@ func (s *Service) googleStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state := secret()
 	c.data.Challenge = state
-	s.remember(w, c)
-	http.Redirect(w, r, s.Google.AuthCodeURL(state, oauth2.S256ChallengeOption(c.verifier)), http.StatusFound)
+	s.remember(w, r, c)
+	http.Redirect(w, r, s.at(r).Google.AuthCodeURL(state, oauth2.S256ChallengeOption(c.verifier)), http.StatusFound)
 }
 
 func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
@@ -331,7 +331,7 @@ func (s *Service) googleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	tok, err := s.Google.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(c.verifier))
+	tok, err := s.at(r).Google.Exchange(ctx, r.URL.Query().Get("code"), oauth2.VerifierOption(c.verifier))
 	if err != nil {
 		back("Google didn't confirm the sign-in")
 		return

@@ -15,7 +15,7 @@ func confirmHarness(t *testing.T) *harness {
 	mux := http.NewServeMux()
 	h.s.Routes(mux)
 	mux.HandleFunc("POST /t/begin", func(w http.ResponseWriter, r *http.Request) {
-		opts, err := h.s.BeginConfirm(w, h.s.Person(r), "test", r.URL.Query().Get("what"))
+		opts, err := h.s.BeginConfirm(w, r, h.s.Person(r), "test", r.URL.Query().Get("what"))
 		if err != nil {
 			httpx.Error(w, err)
 			return
