@@ -132,8 +132,9 @@ func TestAPermittedDeviceGetsATerminalTheRelayCantRead(t *testing.T) {
 	x.until(t, "secret-42")
 	io.WriteString(x.in, "stty size\n")
 	x.until(t, "30 100")
-	if err := x.WindowChange(41, 132); err != nil {
-		t.Fatal(err)
+	// With an answer, which WindowChange doesn't ask for: what is typed goes another way and could get there first.
+	if ok, err := x.SendRequest("window-change", true, ssh.Marshal(struct{ Cols, Rows, Width, Height uint32 }{132, 41, 0, 0})); err != nil || !ok {
+		t.Fatal(ok, err)
 	}
 	io.WriteString(x.in, "stty size\n")
 	x.until(t, "41 132")
