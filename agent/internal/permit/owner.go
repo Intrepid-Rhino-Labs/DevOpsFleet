@@ -187,7 +187,7 @@ func OpenOwner(path string, key ssh.Signer, newest News, now time.Time) (*Owner,
 	}
 	o := &Owner{key: key, path: path, lock: lock}
 	fail := func(err error) (*Owner, error) { return nil, errors.Join(err, o.Close()) }
-	b, err := os.ReadFile(path)
+	b, err := read(path)
 	if err != nil {
 		return fail(err)
 	}

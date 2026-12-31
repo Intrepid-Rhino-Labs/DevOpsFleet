@@ -48,6 +48,8 @@ var (
 	requestKind = kind{"fleet join request v2\n", 4 << 10}
 )
 
+const maxSig = 128 // the longest of the kinds of key in use is about 105
+
 // signed is a body as it was signed, and who signed it.
 type signed struct {
 	Body []byte `json:"body"`
@@ -142,6 +144,11 @@ func (k kind) open(raw []byte, v any) (body []byte, by ssh.PublicKey, err error)
 	if by, err = parseKey(s.Key); err != nil {
 		return nil, nil, err
 	}
+	// SSH ignores what is added to a signature. Without a limit a carrier could make small messages large, until the rest
+	// of the news had no room.
+	if len(s.Sig) > maxSig {
+		return nil, nil, refuse("its signature is too long")
+	}
 	var sig ssh.Signature
 	if ssh.Unmarshal(s.Sig, &sig) != nil || by.Verify(append([]byte(k.label), s.Body...), &sig) != nil {
 		return nil, nil, refuse("its signature is wrong")
@@ -183,6 +190,22 @@ func hold(path string) (*os.File, error) {
 	return f, nil
 }
 
+// sum ends a file, to show damage that would otherwise change what it says.
+func sum(b []byte) string { return fmt.Sprintf("\n%x\n", sha256.Sum256(b)) }
+
+// read gives back what write saved.
+func read(path string) ([]byte, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	n := len(b) - len(sum(nil))
+	if n < 0 || string(b[n:]) != sum(b[:n]) {
+		return nil, refuse("%s is damaged, so it can't be read", path)
+	}
+	return b[:n], nil
+}
+
 // write replaces path with b so that a crash leaves either the old file or the new one, whole.
 func write(path string, b []byte) error {
 	dir := filepath.Dir(path)
@@ -191,7 +214,7 @@ func write(path string, b []byte) error {
 		return err
 	}
 	defer os.Remove(f.Name())
-	_, err = f.Write(b)
+	_, err = f.Write(append(b[:len(b):len(b)], sum(b)...))
 	if err = errors.Join(err, flush(f), f.Close()); err != nil { // backstop: needs a failing disk
 		return err
 	}

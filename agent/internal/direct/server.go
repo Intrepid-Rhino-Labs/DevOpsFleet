@@ -39,10 +39,10 @@ type Server struct {
 	Now     func() time.Time // time.Now, unless a test says otherwise
 	Recheck time.Duration    // how often an open connection's permission is checked again; 5 s if 0
 
-	room  room
-	posts line
-	work  chan struct{} // news being taken in and answered
-	once  sync.Once
+	room          room
+	posts         line
+	work, answers chan struct{} // news being taken in, and being answered
+	once          sync.Once
 
 	mu        sync.Mutex
 	strangers []net.Conn // not signed in yet, oldest first
@@ -134,7 +134,7 @@ var channelTime = 5 * time.Second
 // shut closes c and waits until the device has closed it too, which is when its memory is freed: gone is closed then. A
 // device that doesn't answer loses its connection.
 func (g *guest) shut(c ssh.Channel, gone <-chan struct{}) {
-	c.Close()
+	go c.Close() // a stalled relay can hold this up too
 	select {
 	case <-gone:
 	case <-time.After(channelTime):

@@ -158,7 +158,7 @@ func TestReviewOwnerDirectorySyncFailureCannotForgetChange(t *testing.T) {
 		t.Fatal("fault not observed")
 	}
 	var disk ownerState
-	ok(t, exact(must[[]byte](t)(os.ReadFile(c.path)), &disk))
+	ok(t, exact(must[[]byte](t)(read(c.path)), &disk))
 	var saved body
 	ok(t, exact(disk.Body, &saved))
 	if !slices.Contains(saved.Removed, fingerprint(c.ann.PublicKey())) {
@@ -214,12 +214,12 @@ func TestReviewGuardCannotDisappearFromDamagedFile(t *testing.T) {
 	ok(t, c.Guard(nil))
 	p := c.grantBy(t, c.ann, now, nil)
 	refused(t, c.ask(p, now), "only the owner")
-	saved := string(must[[]byte](t)(os.ReadFile(path)))
+	saved := string(must[[]byte](t)(read(path)))
 	damaged := strings.Replace(saved, `"guarded":true,`, "", 1)
 	if saved == damaged {
 		t.Fatal("fault not injected")
 	}
-	ok(t, os.WriteFile(path, []byte(damaged), 0o600))
+	ok(t, write(path, []byte(damaged)))
 	ok(t, c.Close())
 	again, err := Load(path)
 	if err != nil {

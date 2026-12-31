@@ -65,6 +65,9 @@ func (t *Trust) numbers() (owner, list uint64) {
 
 // current gives the time to go by, or why nobody gets in. t.mu is held.
 func (t *Trust) current(clock time.Time) (time.Time, error) {
+	for p := range t.passes {
+		p.recall() // what a connection has seen counts at once, not only when it's looked at next
+	}
 	if t.keep() != nil {
 		return clock, refuse("what this Mac knows can't be saved, so nobody gets in")
 	}
@@ -95,7 +98,9 @@ func (t *Trust) now(clock time.Time) time.Time {
 func (t *Trust) notBefore(x time.Time) {
 	if x.Unix() > t.floor {
 		t.floor, t.unsaved = x.Unix(), true
-		t.keep()
+		if t.keep() != nil {
+			t.lookAtAll()
+		}
 	}
 }
 
@@ -245,9 +250,17 @@ func (t *Trust) changed() {
 	}
 }
 
+// lookAtAll ends every connection that is no longer permitted. None of them passes anything on by the time the first is
+// cut off, which can take a moment. t.mu is held.
 func (t *Trust) lookAtAll() {
+	why := map[*Pass]error{}
 	for p := range t.passes {
-		p.look()
+		if err := p.judge(); err != nil && p.leave() {
+			why[p] = err
+		}
+	}
+	for p, err := range why {
+		p.end(err)
 	}
 }
 
@@ -376,7 +389,7 @@ func Load(path string) (*Trust, error) {
 }
 
 func load(path string) (*Trust, error) {
-	b, err := os.ReadFile(path)
+	b, err := read(path)
 	if err != nil {
 		return nil, err
 	}

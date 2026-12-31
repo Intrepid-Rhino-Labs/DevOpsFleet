@@ -145,6 +145,7 @@ func (j *Join) Company() string { return CompanyCode(j.company) }
 // gives back lets nobody in until the owner's list comes.
 func (j *Join) Accept(compared string, now time.Time) (*Trust, error) {
 	if !now.Before(j.ends) {
+		j.ends = time.Time{} // for good, even if the clock is set back
 		return nil, refuse("this invitation has ended")
 	}
 	if compared != j.Company() {

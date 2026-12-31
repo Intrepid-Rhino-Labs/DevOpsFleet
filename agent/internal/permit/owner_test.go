@@ -228,9 +228,9 @@ func TestAnOldCopyOfTheOwnersAppAsksFirst(t *testing.T) {
 	}
 	c.app.Close()
 	var s ownerState
-	ok(t, json.Unmarshal(old, &s))
+	ok(t, json.Unmarshal(must[[]byte](t)(read(c.path)), &s))
 	s.Record = []byte("x")
-	ok(t, os.WriteFile(c.path, marshal(s), 0o600))
+	ok(t, write(c.path, marshal(s)))
 	_, err = OpenOwner(c.path, c.owner, News{}, now)
 	refused(t, err, "can't be read")
 	// If a doubt can't be saved, it could be forgotten.

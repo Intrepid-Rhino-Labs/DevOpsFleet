@@ -86,11 +86,9 @@ func (s *Server) News() http.Handler {
 			in.err = errors.New("it took too long")
 		}
 		if in.err == nil {
-			s.once.Do(func() { s.work = make(chan struct{}, maxPosts) })
-			// It counts until its answer is sent, or a relay that reads no answers could have any number under way.
+			s.once.Do(func() { s.work, s.answers = make(chan struct{}, maxPosts), make(chan struct{}, maxPosts) })
 			select {
 			case s.work <- struct{}{}:
-				defer func() { <-s.work }()
 				leave()
 			case <-out:
 				in.err = errors.New("others came after it, while too many were being taken in")
@@ -110,12 +108,21 @@ func (s *Server) News() http.Handler {
 			return
 		}
 		receipt, err := s.TakeNews(in.n)
+		<-s.work
 		if err != nil {
 			s.logf("direct: no receipt: %v", err)
 			http.Error(w, "no receipt", http.StatusInternalServerError)
 			return
 		}
-		w.Write(receipt)
+		// The news counts even if there's no room for the answer: answers that nobody reads must neither pile up nor keep
+		// the next news out.
+		select {
+		case s.answers <- struct{}{}:
+			defer func() { <-s.answers }()
+			w.Write(receipt)
+		default:
+			http.Error(w, "too many receipts are waiting to be read: ask again", http.StatusServiceUnavailable)
+		}
 	})
 }
 

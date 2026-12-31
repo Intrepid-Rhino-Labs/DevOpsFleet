@@ -102,6 +102,9 @@ func Load(helper, path string) (ssh.Signer, error) {
 	if err := json.Unmarshal(b, &k); err != nil || k.Handle == "" {
 		return nil, fmt.Errorf("%s can't be read", path)
 	}
+	if _, err := base64.StdEncoding.DecodeString(k.Handle); err != nil {
+		return nil, fmt.Errorf("%s can't be read", path)
+	}
 	raw, err := base64.StdEncoding.DecodeString(k.Public)
 	if err != nil {
 		return nil, fmt.Errorf("%s can't be read", path)

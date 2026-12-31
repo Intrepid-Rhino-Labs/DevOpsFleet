@@ -95,24 +95,38 @@ func (p *Pass) look() error {
 	if p.over.Load() {
 		return refuse("this connection has ended")
 	}
-	err := p.see()
-	if at := p.past.Load(); err == nil && at != 0 {
-		p.t.notBefore(time.Unix(0, at))
-		err = refuse("the permission has ended")
-	}
-	if err != nil {
-		p.leave()
+	err := p.judge()
+	if err != nil && p.leave() {
 		p.end(err)
 	}
 	return err
 }
 
-// leave takes p out. t.mu is held.
-func (p *Pass) leave() {
-	if !p.over.Swap(true) {
-		delete(p.t.passes, p)
-		close(p.stop)
+// judge is see, with what Live saw. t.mu is held.
+func (p *Pass) judge() error {
+	if p.recall() {
+		return refuse("the permission has ended")
 	}
+	return p.see()
+}
+
+// recall has t remember the end that Live saw pass, if it did, for later connections too. t.mu is held.
+func (p *Pass) recall() bool {
+	at := p.past.Load()
+	if at != 0 {
+		p.t.notBefore(time.Unix(0, at))
+	}
+	return at != 0
+}
+
+// leave takes p out, and says whether it was still in. t.mu is held.
+func (p *Pass) leave() bool {
+	if p.over.Swap(true) {
+		return false
+	}
+	delete(p.t.passes, p)
+	close(p.stop)
+	return true
 }
 
 // Start checks once more and then runs start, with nothing able to change in between. start must be quick.
@@ -127,11 +141,11 @@ func (p *Pass) Start(start func(*Permission) error) error {
 
 // Live says whether what comes in may still be passed on. It's asked for every piece.
 func (p *Pass) Live() bool {
-	if end := p.until.Load(); p.clock().UnixNano() >= end {
+	if end := p.until.Load(); p.clock().UnixNano() >= end || !time.Now().Before(*p.left.Load()) {
 		p.past.Store(end) // not the clock's time, which could be years off
 	}
 	// Whether it's over comes last: it may have ended while the rest was looked at.
-	return p.past.Load() == 0 && time.Now().Before(*p.left.Load()) && !p.over.Load()
+	return p.past.Load() == 0 && !p.over.Load()
 }
 
 // Close is for a connection that ended by itself.
@@ -139,4 +153,5 @@ func (p *Pass) Close() {
 	p.t.mu.Lock()
 	defer p.t.mu.Unlock()
 	p.leave()
+	p.recall()
 }

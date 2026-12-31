@@ -295,7 +295,7 @@ func TestWhatIsKnownSurvivesARestart(t *testing.T) {
 	refused(t, c.joins(t).KeepIn(path), "already there")
 	good := must[[]byte](t)(os.ReadFile(path))
 	var k kept
-	ok(t, json.Unmarshal(good, &k))
+	ok(t, json.Unmarshal(must[[]byte](t)(read(path)), &k))
 	other := start(t)
 	for _, x := range map[string]struct {
 		change func(*kept)
@@ -309,7 +309,7 @@ func TestWhatIsKnownSurvivesARestart(t *testing.T) {
 	} {
 		bad := k
 		x.change(&bad)
-		ok(t, os.WriteFile(path, marshal(bad), 0o600))
+		ok(t, write(path, marshal(bad)))
 		_, err := Load(path)
 		refused(t, err, x.why)
 	}
