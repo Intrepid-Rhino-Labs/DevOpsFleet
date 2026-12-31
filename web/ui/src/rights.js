@@ -7,6 +7,12 @@ import { visible } from './visible.js';
 export const may = (m, use) => !m.may || m.may.includes(use);
 export const mayAny = m => !m.may || m.may.length > 0;
 
+// A Mac that shares Fleet Terminal's own terminals with its owner, and nothing else.
+export const onlyTerminals = m => m.mode === 'terminals';
+
+// Whether m can be used at all by the person looking.
+export const usable = m => mayAny(m) || (onlyTerminals(m) && m.mine === true);
+
 // Who updates a Mac and removes it: its owner, and admins.
 export const manages = (m, isAdmin) => isAdmin || m.mine === true;
 

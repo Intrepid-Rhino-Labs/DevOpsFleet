@@ -301,6 +301,15 @@ func (s *Server) updateFields(m *machines.Machine, st map[string]any) map[string
 	}
 }
 
+// managed answers 409 unless m's Fleet is updated from here. Fleet Terminal brings its own agent and updates it.
+func (s *Server) managed(w http.ResponseWriter, m *machines.Machine) bool {
+	ok := machines.Managed(m.ModeOf())
+	if !ok {
+		httpx.Error(w, httpx.Fail(409, "this Mac only shares its terminals: Fleet doesn't update it or use it for anything else"))
+	}
+	return ok
+}
+
 // askUpdate: a Mac's owner, or an admin, asks it to install the relay's release.
 func (s *Server) askUpdate(w http.ResponseWriter, r *http.Request) {
 	m := s.activeMachine(w, r.PathValue("id"))
@@ -308,7 +317,7 @@ func (s *Server) askUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	by := s.manages(w, r, m)
-	if by == nil {
+	if by == nil || !s.managed(w, m) {
 		return
 	}
 	latest := s.releaseVersion()
@@ -331,7 +340,7 @@ func (s *Server) setAutoUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	by := s.manages(w, r, m)
-	if by == nil {
+	if by == nil || !s.managed(w, m) {
 		return
 	}
 	var b struct {
@@ -366,7 +375,7 @@ func (s *Server) autoUpdateFleet(ms []*machines.Machine) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	for _, m := range ms {
-		if !on[m.ID] || !s.Gateway.Online(m.Ports().Web) {
+		if !on[m.ID] || !machines.Managed(m.ModeOf()) || !s.Gateway.Online(m.Ports().Web) {
 			continue
 		}
 		st := s.agentGet(ctx, m, "status")
@@ -399,7 +408,7 @@ func (s *Server) agentMachine(w http.ResponseWriter, r *http.Request) *machines.
 // agentUpdate: a Mac's agent, with its agent key, reads the update asked of it and says how its install went.
 func (s *Server) agentUpdate(w http.ResponseWriter, r *http.Request) {
 	m := s.agentMachine(w, r)
-	if m == nil {
+	if m == nil || !s.managed(w, m) {
 		return
 	}
 	if s.Updates.limited(m.ID, time.Now()) {

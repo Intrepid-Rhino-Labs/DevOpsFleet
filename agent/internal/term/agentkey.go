@@ -26,6 +26,19 @@ func RequireAgentKey(key string, next http.Handler) http.Handler {
 	})
 }
 
+// FtermOnly serves only GET /<id>/status and Fleet Terminal's own routes from next.
+func FtermOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, tail, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		status := tail == "status" && r.Method == http.MethodGet && !websocket.IsWebSocketUpgrade(r)
+		if !status && !strings.HasPrefix(tail, "ft/") {
+			http.NotFound(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // StatusOnly serves only GET .../status from next: a container-only Mac offers the relay no
 // terminals and no display control, whatever reaches its web port.
 func StatusOnly(next http.Handler) http.Handler {

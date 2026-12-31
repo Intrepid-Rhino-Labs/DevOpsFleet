@@ -16,8 +16,9 @@ import (
 // back is exactly what BeginConfirm was asked, whatever the browser sends with the passkey's answer.
 
 // BeginConfirm starts one; its answer is the options for navigator.credentials.get.
-func (s *Service) BeginConfirm(w http.ResponseWriter, p *Person, purpose, detail string) (any, error) {
-	if s.WebAuthn == nil {
+func (s *Service) BeginConfirm(w http.ResponseWriter, r *http.Request, p *Person, purpose, detail string) (any, error) {
+	wa := s.at(r).WebAuthn
+	if wa == nil {
 		return nil, fail(404, "passkeys need the relay reached by a DNS name, not an IP address")
 	}
 	if p == nil {
@@ -26,18 +27,19 @@ func (s *Service) BeginConfirm(w http.ResponseWriter, p *Person, purpose, detail
 	if len(p.WebAuthnCredentials()) == 0 {
 		return nil, fail(409, "this needs a passkey: add one under How you sign in")
 	}
-	opts, data, err := s.WebAuthn.BeginLogin(p, webauthn.WithUserVerification(protocol.VerificationRequired))
+	opts, data, err := wa.BeginLogin(p, webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, err
 	}
-	s.remember(w, ceremony{kind: "confirm:" + purpose, person: p.ID, data: *data, detail: detail})
+	s.remember(w, r, ceremony{kind: "confirm:" + purpose, person: p.ID, data: *data, detail: detail})
 	return opts, nil
 }
 
 // FinishConfirm checks the passkey's answer in r's body: one of p's passkeys, verified, for the ceremony
 // p began for purpose. It returns that ceremony's detail. A ceremony is used once.
 func (s *Service) FinishConfirm(w http.ResponseWriter, r *http.Request, p *Person, purpose string) (string, error) {
-	if s.WebAuthn == nil {
+	wa := s.at(r).WebAuthn
+	if wa == nil {
 		return "", fail(404, "passkeys need the relay reached by a DNS name, not an IP address")
 	}
 	c, ok := s.recall(w, r, "confirm:"+purpose)
@@ -45,7 +47,7 @@ func (s *Service) FinishConfirm(w http.ResponseWriter, r *http.Request, p *Perso
 		return "", fail(400, "start again")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, httpx.MaxBody)
-	cred, err := s.WebAuthn.FinishLogin(p, c.data, r)
+	cred, err := wa.FinishLogin(p, c.data, r)
 	if err != nil {
 		log.Printf("auth: %s: passkey check for %s refused: %v", purpose, p.ID, protocolDetail(err))
 		return "", fail(401, "that passkey didn't confirm it")

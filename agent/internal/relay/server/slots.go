@@ -6,6 +6,7 @@ import (
 	"log"
 	"maps"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -60,11 +61,17 @@ func (s *Server) activeIDs() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	ms = lending(ms)
 	ids := make([]string, len(ms))
 	for i, m := range ms {
 		ids[i] = m.ID
 	}
 	return ids, nil
+}
+
+// lending is the Macs that may lend slots. No other's report is taken for an offer or a lease.
+func lending(ms []*machines.Machine) []*machines.Machine {
+	return slices.DeleteFunc(slices.Clone(ms), func(m *machines.Machine) bool { return !machines.Managed(m.ModeOf()) })
 }
 
 // macStatus is a Mac's /status through its tunnel, or nil when it doesn't answer.
@@ -87,6 +94,7 @@ func (s *Server) refreshSlots(ctx context.Context) (*leases.State, error) {
 	if err != nil {
 		return nil, err
 	}
+	ms = lending(ms)
 	readAt := s.Slots.now()
 	stats := make([]map[string]any, len(ms))
 	var wg sync.WaitGroup
@@ -355,6 +363,9 @@ func (s *Server) leaseChange(renew bool) http.HandlerFunc {
 func (s *Server) agentLeases(w http.ResponseWriter, r *http.Request) {
 	m := s.agentMachine(w, r)
 	if m == nil {
+		return
+	}
+	if !s.managed(w, m) {
 		return
 	}
 	st, err := s.updateSlots(func(*leases.State, float64) error { return nil })

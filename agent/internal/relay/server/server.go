@@ -37,8 +37,12 @@ const (
 
 // Server holds what the routes need.
 type Server struct {
-	Dir         store.Dir
-	Host        string // the relay's DNS name, as browsers and Macs reach it
+	Dir  store.Dir
+	Host string // the relay's DNS name, as browsers and Macs reach it
+	// OldHost is the name the relay had before, which it still answers to: Macs, tools and passkeys carry on there. With
+	// RedirectOld, its pages send a browser on to Host.
+	OldHost     string
+	RedirectOld bool
 	SSHPort     int    // where Macs tunnel to
 	HostKey     string // the SSH host key, authorized_keys form, given to joining Macs
 	AdminPubkey string // the key joining Macs trust for SSH logins through their tunnel
@@ -125,7 +129,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/admin-access/{ip}", s.adminAccessRemove)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { httpx.Error(w, httpx.Fail(404, "not found")) })
 	mux.HandleFunc("/", s.rest)
-	return s.headers(s.gate(mux))
+	return s.named(s.headers(s.gate(mux)))
 }
 
 // public says whether a path is served without sign-in: a Mac joining, the join page and its files, the
@@ -186,12 +190,19 @@ func (s *Server) headers(next http.Handler) http.Handler {
 		scheme = "ws"
 	}
 	// As Caddy set it. data: images: noVNC draws the remote cursor as a data URL.
-	csp := "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-		"img-src 'self' data: https://github.com https://avatars.githubusercontent.com; connect-src 'self' " +
-		scheme + "://" + s.Host + "; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	csp := func(host string) string {
+		return "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+			"img-src 'self' data: https://github.com https://avatars.githubusercontent.com; connect-src 'self' " +
+			scheme + "://" + host + "; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	}
+	own, old := csp(s.Host), csp(s.OldHost)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", csp)
+		policy := own
+		if s.atOld(r) {
+			policy = old
+		}
+		h.Set("Content-Security-Policy", policy)
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		if !s.Plain {

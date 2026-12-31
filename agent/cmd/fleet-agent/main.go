@@ -1,8 +1,9 @@
 // fleet-agent: keeps this Mac in the fleet. Runs under launchd (installed by the Fleet app).
 //
-//	fleet-agent run [--log]               keep the tunnel up and serve terminals, status, display
-//	                                      (--log: write to ~/Library/Logs/Fleet/agent.log)
-//	fleet-agent enroll --relay URL [--allow-admin] [--mode native|container|both]
+//	fleet-agent run [--log] [--tied]      keep the tunnel up and serve terminals, status, display
+//	                                      (--log: write to ~/Library/Logs/Fleet/agent.log; --tied: end
+//	                                      when stdin closes, so with the program that started it)
+//	fleet-agent enroll --relay URL [--allow-admin] [--mode native|container|both|terminals]
 //	                   [--vm-cpus N --vm-memory GiB --vm-disk GiB]
 //	                                      ask to join; prints JSON lines (code, waiting, approved...)
 //	fleet-agent compute pause|resume      stop the container VM, or let it run again
@@ -28,6 +29,7 @@ import (
 	"flag"
 	"fmt"
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/compute"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -36,6 +38,7 @@ import (
 	"os/signal"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -73,8 +76,14 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "run":
-		if len(os.Args) > 2 && os.Args[2] == "--log" {
+		if slices.Contains(os.Args[2:], "--log") {
 			logToFile() // set by the app's launchd plist; from a terminal, logs stay on stderr
+		}
+		if slices.Contains(os.Args[2:], "--tied") {
+			go func() {
+				io.Copy(io.Discard, os.Stdin)
+				syscall.Kill(os.Getpid(), syscall.SIGTERM) // the way launchd ends it
+			}()
 		}
 		err = run(dir)
 	case "enroll":
@@ -180,6 +189,9 @@ func run(dir string) error {
 	signer, _, err := enroll.EnsureKey(config.KeyPath(dir))
 	if err != nil {
 		return err
+	}
+	if cfg.OnlyTerminals() {
+		return runTerminals(dir, cfg, signer)
 	}
 	if err := awake.Hold(); err != nil {
 		log.Print(err)
@@ -434,7 +446,7 @@ func enrollCmd(dir string, args []string) error {
 	fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 	relay := fs.String("relay", "", "fleet URL, e.g. https://fleet.example.com")
 	allowAdmin := fs.Bool("allow-admin", false, "let the fleet admin key log in over SSH")
-	mode := fs.String("mode", config.ModeNative, "native (terminal and screen), container (runs agents' containers in a VM), or both")
+	mode := fs.String("mode", config.ModeNative, "native (terminal and screen), container (runs agents' containers in a VM), both, or terminals (Fleet Terminal's only)")
 	vmCPUs := fs.Int("vm-cpus", 0, "container mode: VM CPUs (default 4)")
 	vmMemory := fs.Int("vm-memory", 0, "container mode: VM memory in GiB (default 8)")
 	vmDisk := fs.Int("vm-disk", 0, "container mode: VM disk in GiB (default 60)")
@@ -442,8 +454,11 @@ func enrollCmd(dir string, args []string) error {
 	if *relay == "" {
 		return errors.New("--relay is required")
 	}
-	if *mode != config.ModeNative && *mode != config.ModeContainer && *mode != config.ModeBoth {
-		return fmt.Errorf("--mode must be native, container or both")
+	if *mode != config.ModeNative && *mode != config.ModeContainer && *mode != config.ModeBoth && *mode != config.ModeTerminals {
+		return fmt.Errorf("--mode must be native, container, both or terminals")
+	}
+	if *mode == config.ModeTerminals && *allowAdmin {
+		return errors.New("--allow-admin is for a Mac that offers its own SSH")
 	}
 	if _, err := config.Load(dir); err == nil {
 		return errors.New("this Mac is already in a fleet; run 'fleet-agent leave' first")
@@ -473,6 +488,11 @@ func enrollCmd(dir string, args []string) error {
 	if res.Status != "approved" {
 		emit(map[string]string{"event": "rejected"})
 		return errors.New("the request was rejected")
+	}
+	if !res.Agrees(*mode) {
+		err := errors.New("the relay added this Mac in another mode than it asked for")
+		emit(map[string]string{"event": "error", "message": err.Error()})
+		return err
 	}
 	if res.Compute != nil { // the VM's size is the Mac owner's choice, not the relay's
 		res.Compute.CPUs, res.Compute.MemoryGiB, res.Compute.DiskGiB = *vmCPUs, *vmMemory, *vmDisk

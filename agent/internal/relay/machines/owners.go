@@ -75,6 +75,8 @@ func (o *Owners) Allowed(person string, m *Machine) []string {
 	switch {
 	case e == nil || person == "":
 		return []string{}
+	case !WholeMac(m.ModeOf()) && !RunsVM(m.ModeOf()): // nothing here to allow, to its owner either
+		return []string{}
 	case e.Owner == person:
 		return slices.Clone(Uses)
 	}

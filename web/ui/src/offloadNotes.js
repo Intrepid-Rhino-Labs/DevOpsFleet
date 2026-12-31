@@ -99,6 +99,7 @@ export function busyWith(id, pairs, except = null) {
 // run at a time. The leader is the person's own, and the follower's owner lets them offload to it. other is the Mac chosen for the other role, if one is.
 export function whyNot(role, m, pairs, labelOf = id => id, other = '') {
   if (m.mode === 'container') return 'only runs containers';
+  if (m.mode === 'terminals') return 'only shares its terminals';
   if (!m.online) return 'offline';
   if (role === 'leader' && m.mine === false) return 'not yours';
   if (role === 'follower' && !may(m, 'offload')) return 'its owner hasn\'t allowed it';

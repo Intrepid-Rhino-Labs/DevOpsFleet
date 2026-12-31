@@ -206,6 +206,15 @@ func clip(s string) string {
 	return s
 }
 
+// Agrees says whether the approval is for the mode this Mac asked to join in: the relay can't choose another.
+func (r *Result) Agrees(mode string) bool {
+	got := r.Machine.Mode
+	if got == "" {
+		got = config.ModeNative
+	}
+	return got == mode
+}
+
 // Apply turns an approval into the agent's config.
 func Apply(dir string, r *Result) (*config.Config, error) {
 	if r.Status != "approved" || r.Machine.ID == "" || r.Relay.HostKey == "" || r.Machine.AgentKey == "" {
@@ -219,7 +228,7 @@ func Apply(dir string, r *Result) (*config.Config, error) {
 	if c.Mode == "" {
 		c.Mode = config.ModeNative
 	}
-	if c.Mode != config.ModeNative && (c.Compute == nil || c.Ports.VMSSH == 0) {
+	if c.HasVM() && (c.Compute == nil || c.Ports.VMSSH == 0) {
 		return nil, errors.New("approval for container mode is incomplete")
 	}
 	if c.Relay.Port == 0 {

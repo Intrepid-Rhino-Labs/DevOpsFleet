@@ -51,7 +51,8 @@ async function reject(e) {
         <div class="font-mono text-xs text-(--color-muted)">{{ e.model }} · {{ e.arch }} · {{ e.os }}</div>
         <div class="font-mono text-xs text-(--color-faint)">user {{ e.mac_user }} · from {{ e.ip }} · {{ duration(e.age) }} ago</div>
         <div class="font-mono text-[11px] text-(--color-faint)" :title="'Tunnel key ' + e.fingerprint">{{ e.fingerprint.slice(0, 22) }}…</div>
-        <div v-if="e.mode && e.mode !== 'native'" class="mt-1 max-w-80 text-xs text-(--color-warn)" data-test="mode">
+        <div v-if="e.mode === 'terminals'" class="mt-1 max-w-80 text-xs text-(--color-muted)" data-test="mode">Shares only its Fleet Terminal, and only with whoever adds it.</div>
+        <div v-else-if="e.mode && e.mode !== 'native'" class="mt-1 max-w-80 text-xs text-(--color-warn)" data-test="mode">
           {{ e.mode === 'both' ? 'Terminal and screen, and runs agents\' containers.' : 'Runs agents\' containers only (no terminal or screen).' }}
           Its owner can read everything those containers hold, so approve only a Mac whose owner the team trusts.
         </div>

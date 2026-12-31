@@ -64,10 +64,12 @@ func (s *Server) enrollPoll(w http.ResponseWriter, r *http.Request) {
 			"ports": machines.ModePorts(mode, m.Index), "agent_key": m.AgentKey},
 		"relay": map[string]any{"host": hostOnly(s.Host), "port": s.SSHPort, "user": machines.RelayUser(mode),
 			"host_key": s.HostKey},
-		"admin_pubkey": s.AdminPubkey,
-		"dashboard":    "https://" + s.Host + "/",
+		"dashboard": "https://" + s.Host + "/",
 	}
-	if mode != machines.ModeNative {
+	if machines.WholeMac(mode) {
+		reply["admin_pubkey"] = s.AdminPubkey
+	}
+	if machines.RunsVM(mode) {
 		reply["compute"] = map[string]any{"agents_pubkey": s.compute().AgentsPubkey, "api_port": machines.AgentsAPIPort}
 	}
 	httpx.Reply(w, 200, reply)
@@ -228,7 +230,7 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.P
 	if id := o.Owner(m); id != "" {
 		owner = map[string]string{"id": id, "name": s.nameOf(id)}
 	}
-	if len(may) == 0 {
+	if len(may) == 0 && !(owns && m.ModeOf() == machines.ModeTerminals) {
 		online := s.Gateway.Online(m.Ports().Web)
 		var st map[string]any
 		if online {
@@ -237,7 +239,7 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.P
 		view := map[string]any{"id": m.ID, "label": m.Label, "detail": "", "mode": m.ModeOf(), "owner": owner, "mine": false, "may": may,
 			"online": online, "checked": time.Now().Unix(), "compute": nil, "system": publicStats(st),
 			"sessions": []any{}, "screens": nil, "offload_jobs": []any{}}
-		if p.IsAdmin() {
+		if p.IsAdmin() && machines.Managed(m.ModeOf()) {
 			for k, v := range s.updateFields(m, st) {
 				view[k] = v
 			}
@@ -259,11 +261,11 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.P
 		sessions = []any{}
 	}
 	var compute any
-	if m.ModeOf() != machines.ModeNative {
+	if machines.RunsVM(m.ModeOf()) {
 		compute = get("compute")
 	}
 	var screens any
-	if m.ModeOf() != machines.ModeContainer {
+	if machines.WholeMac(m.ModeOf()) {
 		screens = s.screens(m, p, owns)
 	}
 	view := map[string]any{
@@ -272,11 +274,13 @@ func (s *Server) machineView(ctx context.Context, m *machines.Machine, p *auth.P
 		"screens": screens, "checked": time.Now().Unix(),
 		"offload_jobs": offloadJobs(st, "offload_jobs", offloadJobsMax),
 	}
-	if fterm := get("fterm"); owns && fterm != nil {
+	if fterm := get("fterm"); owns && fterm != nil && machines.HasFterm(m.ModeOf()) {
 		view["fterm"] = fterm // the Mac's Fleet Terminal lets its owner in
 	}
-	for k, v := range s.updateFields(m, st) {
-		view[k] = v
+	if machines.Managed(m.ModeOf()) {
+		for k, v := range s.updateFields(m, st) {
+			view[k] = v
+		}
 	}
 	return view
 }

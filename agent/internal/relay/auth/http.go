@@ -46,6 +46,8 @@ type Service struct {
 	Version string
 	// Origin is https://host, for the links mail carries.
 	Origin string
+	// Old is the name this relay had before, while it still answers to it; nil when it has only one.
+	Old *Site
 	// ClientIP is who a request came from, for rate limits; the connection's address when nil.
 	ClientIP func(r *http.Request) string
 
@@ -57,6 +59,7 @@ type Service struct {
 
 type ceremony struct {
 	kind     string // register | login | github
+	origin   string // the name it began at, where it has to finish
 	person   string
 	data     webauthn.SessionData
 	link     bool   // github, google: link to the signed-in person rather than sign in
@@ -89,7 +92,8 @@ func (s *Service) signIn(w http.ResponseWriter, p *Person) error {
 	return nil
 }
 
-func (s *Service) remember(w http.ResponseWriter, c ceremony) {
+func (s *Service) remember(w http.ResponseWriter, r *http.Request, c ceremony) {
+	c.origin = s.at(r).Origin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ceremonies == nil {
@@ -118,7 +122,7 @@ func (s *Service) recall(w http.ResponseWriter, r *http.Request, kind string) (c
 	c, ok := s.ceremonies[ck.Value]
 	delete(s.ceremonies, ck.Value)
 	s.setCookie(w, ceremonyCookie, "", -time.Second)
-	if !ok || c.kind != kind || time.Now().After(c.expires) {
+	if !ok || c.kind != kind || c.origin != s.at(r).Origin || time.Now().After(c.expires) {
 		return ceremony{}, false
 	}
 	return c, true
@@ -190,8 +194,9 @@ func (s *Service) state(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, err)
 		return
 	}
-	out := map[string]any{"setup": !has, "github": s.GitHub != nil, "passkeys": s.WebAuthn != nil,
-		"google": s.Google != nil, "email": s.Mail != nil, "passwords": true, "person": nil}
+	at := s.at(r)
+	out := map[string]any{"setup": !has, "github": at.GitHub != nil, "passkeys": at.WebAuthn != nil,
+		"google": at.Google != nil, "email": s.Mail != nil, "passwords": true, "person": nil}
 	if p := s.Person(r); p != nil {
 		v := viewOf(p)
 		out["person"], out["version"] = v, s.Version
@@ -242,7 +247,7 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) registerBegin(w http.ResponseWriter, r *http.Request) {
-	if s.noPasskeys(w) {
+	if s.noPasskeys(w, r) {
 		return
 	}
 	p := s.Person(r)
@@ -254,19 +259,19 @@ func (s *Service) registerBegin(w http.ResponseWriter, r *http.Request) {
 	for _, c := range p.Passkeys {
 		exclude = append(exclude, c.Descriptor())
 	}
-	opts, data, err := s.WebAuthn.BeginRegistration(p,
+	opts, data, err := s.at(r).WebAuthn.BeginRegistration(p,
 		webauthn.WithResidentKeyRequirement(protocol.ResidentKeyRequirementRequired),
 		webauthn.WithExclusions(exclude))
 	if err != nil {
 		httpx.Error(w, err)
 		return
 	}
-	s.remember(w, ceremony{kind: "register", person: p.ID, data: *data})
+	s.remember(w, r, ceremony{kind: "register", person: p.ID, data: *data})
 	httpx.Reply(w, 200, opts)
 }
 
 func (s *Service) registerFinish(w http.ResponseWriter, r *http.Request) {
-	if s.noPasskeys(w) {
+	if s.noPasskeys(w, r) {
 		return
 	}
 	p := s.Person(r)
@@ -276,7 +281,7 @@ func (s *Service) registerFinish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, httpx.MaxBody)
-	cred, err := s.WebAuthn.FinishRegistration(p, c.data, r)
+	cred, err := s.at(r).WebAuthn.FinishRegistration(p, c.data, r)
 	if err != nil {
 		httpx.Error(w, fail(400, "the passkey wasn't accepted: "+protocolDetail(err)))
 		return
@@ -290,20 +295,20 @@ func (s *Service) registerFinish(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) loginBegin(w http.ResponseWriter, r *http.Request) {
-	if s.noPasskeys(w) {
+	if s.noPasskeys(w, r) {
 		return
 	}
-	opts, data, err := s.WebAuthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationPreferred))
+	opts, data, err := s.at(r).WebAuthn.BeginDiscoverableLogin(webauthn.WithUserVerification(protocol.VerificationPreferred))
 	if err != nil {
 		httpx.Error(w, err)
 		return
 	}
-	s.remember(w, ceremony{kind: "login", data: *data})
+	s.remember(w, r, ceremony{kind: "login", data: *data})
 	httpx.Reply(w, 200, opts)
 }
 
 func (s *Service) loginFinish(w http.ResponseWriter, r *http.Request) {
-	if s.noPasskeys(w) {
+	if s.noPasskeys(w, r) {
 		return
 	}
 	c, ok := s.recall(w, r, "login")
@@ -313,7 +318,7 @@ func (s *Service) loginFinish(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, httpx.MaxBody)
 	var who *Person
-	_, cred, err := s.WebAuthn.FinishPasskeyLogin(func(_, handle []byte) (webauthn.User, error) {
+	_, cred, err := s.at(r).WebAuthn.FinishPasskeyLogin(func(_, handle []byte) (webauthn.User, error) {
 		p, err := s.People.ByHandle(handle)
 		if err != nil || p == nil {
 			return nil, fmt.Errorf("no such person")
@@ -359,8 +364,8 @@ func (s *Service) githubStart(w http.ResponseWriter, r *http.Request) {
 	}
 	state := secret()
 	c.data.Challenge = state
-	s.remember(w, c)
-	http.Redirect(w, r, s.GitHub.AuthCodeURL(state), http.StatusFound)
+	s.remember(w, r, c)
+	http.Redirect(w, r, s.at(r).GitHub.AuthCodeURL(state), http.StatusFound)
 }
 
 func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
@@ -374,7 +379,7 @@ func (s *Service) githubCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	tok, err := s.GitHub.Exchange(ctx, r.URL.Query().Get("code"))
+	tok, err := s.at(r).GitHub.Exchange(ctx, r.URL.Query().Get("code"))
 	if err != nil {
 		back("GitHub didn't confirm the sign-in")
 		return
@@ -556,9 +561,10 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request) {
 	httpx.Reply(w, 204, nil)
 }
 
-func (s *Service) noPasskeys(w http.ResponseWriter) bool {
-	if s.WebAuthn == nil {
+func (s *Service) noPasskeys(w http.ResponseWriter, r *http.Request) bool {
+	none := s.at(r).WebAuthn == nil
+	if none {
 		httpx.Error(w, fail(404, "passkeys need the relay reached by a DNS name, not an IP address"))
 	}
-	return s.WebAuthn == nil
+	return none
 }

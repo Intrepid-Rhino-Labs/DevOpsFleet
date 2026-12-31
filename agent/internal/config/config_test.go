@@ -25,6 +25,10 @@ func TestLoadChecksMode(t *testing.T) {
 		}, ""},
 		{"container without compute", func(c *Config) { c.Mode, c.Ports = ModeContainer, Ports{Web: 7681, VMSSH: 3222} }, "incomplete"},
 		{"both without vmssh", func(c *Config) { c.Mode, c.Compute = ModeBoth, &Compute{APIPort: 7700} }, "incomplete"},
+		{"terminals", func(c *Config) { c.Mode, c.Ports = ModeTerminals, Ports{Web: 7681} }, ""},
+		{"terminals with SSH", func(c *Config) { c.Mode, c.Ports = ModeTerminals, Ports{Web: 7681, SSH: 2222} }, "more of this Mac"},
+		{"terminals with a screen", func(c *Config) { c.Mode, c.Ports = ModeTerminals, Ports{Web: 7681, VNC: 5901} }, "more of this Mac"},
+		{"terminals with a VM", func(c *Config) { c.Mode, c.Ports, c.Compute = ModeTerminals, Ports{Web: 7681}, &Compute{APIPort: 7700} }, "more of this Mac"},
 		{"unknown mode", func(c *Config) { c.Mode = "vm" }, "unknown mode"},
 	}
 	for _, tc := range cases {

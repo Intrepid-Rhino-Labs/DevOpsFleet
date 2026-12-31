@@ -39,7 +39,23 @@ const (
 	ModeNative    = "native"
 	ModeContainer = "container"
 	ModeBoth      = "both"
+	ModeTerminals = "terminals" // Fleet Terminal's own terminals, for the Mac's owner, and nothing else of the Mac
 )
+
+// What a Mac of each mode can be used for. Each names the modes that have it, so a mode this relay doesn't know, or one
+// added later, has nothing until it's listed.
+
+// WholeMac: its own SSH, terminals and screen, and offload.
+func WholeMac(mode string) bool { return mode == ModeNative || mode == ModeBoth }
+
+// RunsVM: a VM for agents' containers.
+func RunsVM(mode string) bool { return mode == ModeContainer || mode == ModeBoth }
+
+// HasFterm: Fleet Terminal, when it's open there and lets its owner in.
+func HasFterm(mode string) bool { return WholeMac(mode) || mode == ModeTerminals }
+
+// Managed: its Fleet is updated from here, and may lend slots.
+func Managed(mode string) bool { return WholeMac(mode) || RunsVM(mode) }
 
 var (
 	MachineID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -72,18 +88,25 @@ func ModePorts(mode string, index int) map[string]int {
 		return map[string]int{"web": p.Web, "vmssh": p.VMSSH}
 	case ModeBoth:
 		return map[string]int{"ssh": p.SSH, "web": p.Web, "vnc": p.VNC, "vmssh": p.VMSSH}
-	default:
+	case ModeNative:
 		return map[string]int{"ssh": p.SSH, "web": p.Web, "vnc": p.VNC}
+	case ModeTerminals:
+		return map[string]int{"web": p.Web}
+	default:
+		return map[string]int{}
 	}
 }
 
 // RelayUser is the SSH login a Mac of this mode tunnels as. Container Macs log in as boxhost, which may also
 // open a forward to the agents API; native Macs as tunnel, which may not.
 func RelayUser(mode string) string {
-	if mode == ModeContainer || mode == ModeBoth {
+	switch mode {
+	case ModeContainer, ModeBoth:
 		return "boxhost"
+	case ModeNative, ModeTerminals:
+		return "tunnel"
 	}
-	return "tunnel"
+	return "" // no login: a mode this relay doesn't know
 }
 
 // Machine is one entry of machines.json.
@@ -105,11 +128,10 @@ type Machine struct {
 
 // ModeOf is the machine's mode; entries from before modes are native.
 func (m *Machine) ModeOf() string {
-	switch m.Mode {
-	case ModeContainer, ModeBoth:
-		return m.Mode
+	if m.Mode == "" {
+		return ModeNative
 	}
-	return ModeNative
+	return m.Mode
 }
 
 func (m *Machine) Ports() Ports { return PortsOf(m.Index) }
@@ -289,9 +311,9 @@ func (r *Registry) saveEnrollments(items []*Enrollment) error {
 // ModesOffered are the modes a Mac may join in: a container VM is only of use to an agents server.
 func (r *Registry) ModesOffered() []string {
 	if r.AgentsKeySet != nil && r.AgentsKeySet() {
-		return []string{ModeNative, ModeContainer, ModeBoth}
+		return []string{ModeNative, ModeContainer, ModeBoth, ModeTerminals}
 	}
-	return []string{ModeNative}
+	return []string{ModeNative, ModeTerminals}
 }
 
 // NetBucket counts an IPv6 address by its /64, which one machine usually holds whole.
@@ -355,8 +377,8 @@ func (r *Registry) Join(req JoinRequest, ip string) (*Started, error) {
 	if req.Mode == "" {
 		req.Mode = ModeNative // apps from before modes send none
 	}
-	if req.Mode != ModeNative && req.Mode != ModeContainer && req.Mode != ModeBoth {
-		return nil, fail(400, "mode must be native, container or both")
+	if req.Mode != ModeNative && req.Mode != ModeContainer && req.Mode != ModeBoth && req.Mode != ModeTerminals {
+		return nil, fail(400, "mode must be native, container, both or terminals")
 	}
 	if !slices.Contains(r.ModesOffered(), req.Mode) {
 		return nil, fail(400, "this fleet has no agents server, so Macs join for terminal and screen only")

@@ -2,7 +2,7 @@
 import { computed, reactive } from 'vue';
 import { jobLeader, leadersOf, offloadNotes } from './offloadNotes.js';
 import { sentBy } from './offloadJobs.js';
-import { askWhom, may, mayAny, ownerName } from './rights.js';
+import { askWhom, may, mayAny, onlyTerminals, ownerName, usable } from './rights.js';
 import { computeLine, duration, pct } from './format.js';
 import LoadCell from './LoadCell.vue';
 import UsageBar from './UsageBar.vue';
@@ -59,7 +59,7 @@ const COLS = 11;
                       @click="toggle(`${m.id}:details`)">{{ m.label }} <span class="font-normal text-(--color-muted)">{{ open.has(`${m.id}:details`) ? '▴' : '▾' }}</span></button>
               <div class="font-mono text-xs whitespace-nowrap text-(--color-muted)">{{ [m.id, m.detail].filter(Boolean).join(' · ') }}</div>
               <div v-if="m.owner !== undefined" class="text-xs text-(--color-muted)" data-test="owner">
-                {{ m.mine ? 'Yours' : m.owner ? `Owner: ${ownerName(m)}` : 'No owner' }}<template v-if="!mayAny(m)"> · you can't use it</template>
+                {{ m.mine ? 'Yours' : m.owner ? `Owner: ${ownerName(m)}` : 'No owner' }}<template v-if="!usable(m)"> · you can't use it</template>
               </div>
               <div v-if="m.mode && m.mode !== 'native'" class="font-mono text-xs whitespace-nowrap text-(--color-accent)" data-test="compute">
                 {{ computeLine(m) }}
@@ -97,7 +97,8 @@ const COLS = 11;
             <td class="px-2 py-3 font-mono text-xs whitespace-nowrap">{{ duration(m.system?.uptime) }}</td>
             <td class="py-3 pr-4 pl-2">
               <div class="flex justify-end gap-1.5">
-                <template v-if="m.mode !== 'container'">
+                <a v-if="onlyTerminals(m) && m.online && m.fterm" class="btn btn-primary whitespace-nowrap" :href="`/${m.id}/ft/`" data-test="open-fterm">Fleet Terminal</a>
+                <template v-if="m.mode !== 'container' && !onlyTerminals(m)">
                   <a class="btn btn-primary" :href="may(m, 'terminal') ? `/${m.id}/` : undefined" :aria-disabled="!m.online || !may(m, 'terminal') || undefined"
                      :title="may(m, 'terminal') ? 'Open a terminal on this Mac' : `You aren't allowed a terminal here. ${askWhom(m)}.`" data-test="open-terminal">Terminal</a>
                   <a v-if="m.online && m.fterm" class="btn whitespace-nowrap" :href="`/${m.id}/ft/`" title="The terminals open in Fleet Terminal on this Mac" data-test="open-fterm">Fleet Terminal</a>

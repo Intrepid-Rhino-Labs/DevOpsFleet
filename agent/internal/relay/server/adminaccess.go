@@ -95,7 +95,7 @@ func (s *Server) adminAccessBegin(w http.ResponseWriter, r *http.Request) {
 	}
 	ask.IP, ask.Label = a.String(), adminaccess.CleanLabel(ask.Label)
 	detail, _ := json.Marshal(ask)
-	opts, err := s.Auth.BeginConfirm(w, p, confirmAdminAccess, string(detail))
+	opts, err := s.Auth.BeginConfirm(w, r, p, confirmAdminAccess, string(detail))
 	if err != nil {
 		httpx.Error(w, err)
 		return

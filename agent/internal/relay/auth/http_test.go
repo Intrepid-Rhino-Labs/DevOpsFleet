@@ -31,7 +31,8 @@ type authenticator struct {
 	id     []byte
 	handle []byte
 	count  uint32
-	noUV   bool // answer without user verification: presence only
+	noUV   bool   // answer without user verification: presence only
+	at     string // the origin of the page asking; origin when empty
 }
 
 func b64(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -51,8 +52,11 @@ func authData(rpID string, flags byte, count uint32, attested []byte) []byte {
 	return append(out, attested...)
 }
 
-func clientData(typ, challenge string) []byte {
-	b, _ := json.Marshal(map[string]any{"type": typ, "challenge": challenge, "origin": origin, "crossOrigin": false})
+func clientData(typ, challenge, at string) []byte {
+	if at == "" {
+		at = origin
+	}
+	b, _ := json.Marshal(map[string]any{"type": typ, "challenge": challenge, "origin": at, "crossOrigin": false})
 	return b
 }
 
@@ -75,7 +79,7 @@ func (a *authenticator) create(t *testing.T, opts map[string]any) []byte {
 	attested = append(append(attested, a.id...), cose...)
 	ad := authData(rp, 0x01|0x04|0x40|0x08, 0, attested) // UP, UV, AT, BE
 	att, _ := cbor.Marshal(map[string]any{"fmt": "none", "attStmt": map[string]any{}, "authData": ad})
-	cd := clientData("webauthn.create", pk["challenge"].(string))
+	cd := clientData("webauthn.create", pk["challenge"].(string), a.at)
 	b, _ := json.Marshal(map[string]any{"id": b64(a.id), "rawId": b64(a.id), "type": "public-key",
 		"response": map[string]any{"clientDataJSON": b64(cd), "attestationObject": b64(att)}})
 	return b
@@ -91,7 +95,7 @@ func (a *authenticator) get(t *testing.T, opts map[string]any) []byte {
 		flags &^= 0x04
 	}
 	ad := authData(pk["rpId"].(string), flags, a.count, nil)
-	cd := clientData("webauthn.get", pk["challenge"].(string))
+	cd := clientData("webauthn.get", pk["challenge"].(string), a.at)
 	h := sha256.Sum256(cd)
 	digest := sha256.Sum256(append(append([]byte{}, ad...), h[:]...))
 	sig, err := ecdsa.SignASN1(rand.Reader, a.key, digest[:])
