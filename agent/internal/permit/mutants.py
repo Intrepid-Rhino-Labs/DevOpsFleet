@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Takes each check out of a Go package in turn, and expects its tests to fail: mutants.py FILE... [--run REGEX]
 
-A check is an `if` whose first line inside returns or refuses. Nothing in the repo is changed: each try is a build overlay.
+A check is an `if` whose first line inside returns an error, refuses or logs a refusal. Nothing in the repo is changed: each try is a build overlay.
 Exits 1 if the tests still pass without some check, unless that `if` line ends in `// backstop: why`.
 """
 import concurrent.futures as cf, json, os, re, subprocess, sys, tempfile
@@ -17,7 +17,7 @@ def mutants():
         lines = open(path).read().split("\n")
         for i, line in enumerate(lines[:-1]):
             m = IF.match(line)
-            if not m or not re.match(r"\s*(return\b.*(refuse\(|err\b)|(nc|r)\.Re)", lines[i + 1]):
+            if not m or not re.match(r"\s*(return\b.*(refuse\(|err\b)|\w+\.Reject\(|s\.logf\()", lines[i + 1]):
                 continue
             init, sep, cond = m.group(2).rpartition("; ")
             new = lines[:]

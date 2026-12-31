@@ -87,7 +87,8 @@ type Session struct {
 	onEnd   func(*Session)
 }
 
-func startSession(id string, onEnd func(*Session)) (*Session, error) {
+// LoginShell is the shell a terminal runs, not yet started.
+func LoginShell(id string) *exec.Cmd {
 	home, _ := os.UserHomeDir()
 	cmd := exec.Command(Shell)
 	cmd.Args = []string{"-" + filepath.Base(Shell)} // login shell
@@ -97,6 +98,11 @@ func startSession(id string, onEnd func(*Session)) (*Session, error) {
 		"PATH=/usr/bin:/bin:/usr/sbin:/sbin", "TERM=xterm-256color", "COLORTERM=truecolor",
 		"LANG=en_US.UTF-8", "FLEET_SESSION=" + id,
 	}
+	return cmd
+}
+
+func startSession(id string, onEnd func(*Session)) (*Session, error) {
+	cmd := LoginShell(id)
 	f, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 24, Cols: 80})
 	if err != nil {
 		return nil, err
