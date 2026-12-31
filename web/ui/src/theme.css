@@ -37,6 +37,14 @@ body {
 }
 
 @layer components {
+  .sheet {
+    @apply m-auto max-h-[calc(100dvh-2rem)] w-[min(30rem,calc(100vw-2rem))] overflow-auto overscroll-contain rounded-xl border border-(--color-border-strong) bg-(--color-panel) p-5 text-(--color-text);
+  }
+  .sheet::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(0 0 0 / 0.6);
+  }
   .btn {
     @apply inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-(--color-border-strong) bg-transparent px-2.5 py-1 text-xs whitespace-nowrap text-(--color-text) no-underline;
     @apply hover:border-(--color-muted) disabled:pointer-events-none disabled:opacity-45 aria-disabled:pointer-events-none aria-disabled:opacity-45;

@@ -44,6 +44,8 @@ type Service struct {
 	Mail Mailer
 	// Version is the relay's own, told to people who are signed in.
 	Version string
+	// Only is what a relay for one thing is for (relay.json's "only"), told to anyone.
+	Only string
 	// Origin is https://host, for the links mail carries.
 	Origin string
 	// Old is the name this relay had before, while it still answers to it; nil when it has only one.
@@ -197,6 +199,9 @@ func (s *Service) state(w http.ResponseWriter, r *http.Request) {
 	at := s.at(r)
 	out := map[string]any{"setup": !has, "github": at.GitHub != nil, "passkeys": at.WebAuthn != nil,
 		"google": at.Google != nil, "email": s.Mail != nil, "passwords": true, "person": nil}
+	if s.Only != "" {
+		out["only"] = s.Only // Fleet Terminal's page asks, to know where it is
+	}
 	if p := s.Person(r); p != nil {
 		v := viewOf(p)
 		out["person"], out["version"] = v, s.Version

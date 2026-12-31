@@ -77,6 +77,8 @@ export async function fetchEnrollments() {
   return res.ok ? res.json() : [];
 }
 
+// On a relay for Fleet Terminal only: the waiting Mac that shows a code.
+export const findEnrollment = code => adminPost('/api/enrollments/find', { code });
 export const approveEnrollment = (request, form) => adminPost(`/api/enrollments/${encodeURIComponent(request)}/approve`, form);
 export const rejectEnrollment = request => adminPost(`/api/enrollments/${encodeURIComponent(request)}/reject`);
 export const revokeMachine = id => adminPost(`/api/machines/${encodeURIComponent(id)}/revoke`);

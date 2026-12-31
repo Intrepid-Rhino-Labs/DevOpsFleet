@@ -19,7 +19,7 @@ import (
 // must never be able to serve a page there: its web port is reached only by real WebSocket upgrades and by
 // /display, whose replies are forced to JSON, sandboxed and cookie-free. Requests to the Mac carry its agent
 // key, replacing any the browser sent, and never the browser's cookies. Each needs the Mac owner's permission.
-// Fleet Terminal, under ft/, is the owner's alone.
+// Fleet Terminal, under ft/, is the owner's alone, unless the relay is for that only.
 func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machines.Machine, tail string, bare bool) {
 	if !machines.HasFterm(m.ModeOf()) {
 		http.NotFound(w, r) // a container-only Mac serves the dashboard nothing; the relay reads its /status
@@ -65,11 +65,16 @@ func (s *Server) machineRoute(w http.ResponseWriter, r *http.Request, m *machine
 // own copy, which its operator publishes into release/fterm; the Mac answers only with JSON and over sockets.
 func (s *Server) fterm(w http.ResponseWriter, r *http.Request, m *machines.Machine, tail string) {
 	p := s.person(r)
-	if !s.owners().Owns(p.ID, m) {
+	use := s.ftermUse()
+	if use == ownerOnly && !s.owners().Owns(p.ID, m) {
 		httpx.Error(w, httpx.Fail(403, "only this Mac's owner can use its Fleet Terminal"))
 		return
 	}
-	meta := sshgw.Meta{Kind: "web", From: s.clientIP(r), Person: p.ID, Use: ownerOnly}
+	if use != ownerOnly && !s.owners().May(p.ID, m, use) {
+		http.NotFound(w, r) // as for a Mac that isn't here: nobody is told of one that isn't shared with them
+		return
+	}
+	meta := sshgw.Meta{Kind: "web", From: s.clientIP(r), Person: p.ID, Use: use}
 	socket := tail == "ws" || tail == "events"
 	switch {
 	case tail == "ft" && r.Method == http.MethodGet: // the page's own addresses are under ft/

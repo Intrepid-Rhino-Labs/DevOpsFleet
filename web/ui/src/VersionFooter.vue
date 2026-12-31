@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { authState } from './auth.js';
 import { UI_VERSION } from './uiVersion.js';
+import { onlyTerminals } from './product.js';
 import { visible } from './visible.js';
 
 // Which Fleet this is: the version this page was built as, and the one the relay runs now. They're released together,
@@ -31,7 +32,7 @@ const reload = () => window.location.reload();
 
 <template>
   <footer class="mt-auto border-t border-(--color-border) px-4 py-1.5 font-mono text-xs text-(--color-muted) sm:px-7" data-test="versions">
-    Fleet · UI {{ UI_VERSION }} · Server {{ server ? visible(server) : 'not known' }}
+    {{ onlyTerminals() ? 'Fleet Terminal relay' : 'Fleet' }} · UI {{ UI_VERSION }} · Server {{ server ? visible(server) : 'not known' }}
     <button v-if="stale" type="button" class="ml-2 cursor-pointer border-0 bg-transparent p-0 font-semibold text-(--color-accent) underline"
             data-test="reload" @click="reload">New version: reload</button>
   </footer>

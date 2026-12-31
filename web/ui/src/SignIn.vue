@@ -2,13 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { acceptInvite, addPasskey, authState, claimSetup, emailLink, nextPath, passkeySignIn, passkeyUsed, passwordSignIn, useEmailLink } from './auth.js';
 import { navigate } from './nav.js';
+import { onlyTerminals } from './product.js';
 import { visible } from './visible.js';
+import BrandMark from './BrandMark.vue';
 
 // The pages before the dashboard: sign in, first-time setup (the owner, with the code from the relay's
 // install), accepting an invite, and the page an emailed link opens. After setup or an invite, the new
 // person adds a way to sign in again.
 const props = defineProps({ mode: { type: String, default: 'signin' } }); // signin | setup | invite | email
 
+const terminals = onlyTerminals();
+const group = terminals ? 'relay' : 'fleet'; // what people are in
 const state = ref(null);
 const query = new URLSearchParams(window.location.search);
 const error = ref(query.get('signin') || '');
@@ -52,7 +56,9 @@ onMounted(async () => {
 });
 onBeforeUnmount(stopAsking);
 
-const title = computed(() => ({ setup: 'Set up your fleet', invite: 'Join this fleet', email: 'Signing in' })[props.mode] || 'Sign in to your fleet');
+const title = computed(() => ({
+  setup: terminals ? 'Set up this relay' : 'Set up your fleet', invite: terminals ? 'Accept your invitation' : 'Join this fleet', email: 'Signing in',
+})[props.mode] || (terminals ? 'Sign in' : 'Sign in to your fleet'));
 
 // The passkey prompt the page opens by itself. Browsers refuse one in a page without focus (a restored or
 // background tab), so it waits for that. Any other way in takes over from it.
@@ -115,10 +121,7 @@ const newPasskey = () => run(async () => {
 <template>
   <div class="grid min-h-screen place-items-center bg-(--color-bg) px-4">
     <main class="w-full max-w-sm rounded-xl border border-(--color-border) bg-(--color-panel) p-6">
-      <p class="m-0 mb-4 flex items-center gap-2.5 font-mono text-base font-semibold tracking-wide">
-        <span class="grid size-6.5 place-items-center rounded-md bg-(--color-accent) text-xs font-extrabold text-(--color-accent-ink)">&gt;_</span>
-        fleet
-      </p>
+      <p class="m-0 mb-4"><BrandMark /></p>
       <h1 class="m-0 mb-4 text-xl font-semibold tracking-tight" data-test="title">{{ title }}</h1>
 
       <p v-if="error" role="alert" class="mb-4 rounded-lg border border-(--color-danger)/40 px-3 py-2 text-sm text-(--color-danger)" data-test="error">{{ visible(error) }}</p>
@@ -133,7 +136,7 @@ const newPasskey = () => run(async () => {
           <a v-if="state?.github" href="/auth/github/start?link=1" class="btn justify-center py-2" data-test="link-github">Sign in with GitHub from now on</a>
           <a v-if="state?.google" href="/auth/google/start?link=1" class="btn justify-center py-2" data-test="link-google">Sign in with Google from now on</a>
           <a href="/people" class="btn justify-center py-2" data-test="more-ways">Use an email address or password</a>
-          <a href="/" class="btn justify-center py-2" data-test="continue">Go to your machines</a>
+          <a href="/" class="btn justify-center py-2" data-test="continue">{{ terminals ? 'Go to your Macs' : 'Go to your machines' }}</a>
         </div>
       </template>
 
@@ -186,7 +189,7 @@ const newPasskey = () => run(async () => {
             <template v-if="state.email">
               <button type="button" class="btn justify-center py-2" :disabled="busy" data-test="send-link" @click="sendLink">Email me a sign-in link instead</button>
               <p v-if="linkSent" role="status" class="m-0 text-sm text-(--color-ok)" data-test="link-sent">
-                If that address is confirmed for someone in this fleet, a link is on its way. It works once, for 15 minutes.
+                If that address is confirmed for someone in this {{ group }}, a link is on its way. It works once, for 15 minutes.
               </p>
             </template>
           </form>
@@ -194,9 +197,9 @@ const newPasskey = () => run(async () => {
           <a v-if="state.github" :href="`/auth/github/start`" class="btn justify-center py-2" data-test="github">Sign in with GitHub</a>
         </div>
         <p v-if="state.setup" class="m-0 mt-2 text-sm text-(--color-muted)" data-test="needs-setup">
-          No one has set up this fleet yet. <a href="/setup" class="text-(--color-accent)">Set it up</a> with the code from the install.
+          No one has set up this {{ group }} yet. <a href="/setup" class="text-(--color-accent)">Set it up</a> with the code from the install.
         </p>
-        <p v-else class="m-0 mt-2 text-xs text-(--color-faint)">New here? Ask someone in this fleet for an invite link.</p>
+        <p v-else class="m-0 mt-2 text-xs text-(--color-faint)">New here? Ask {{ terminals ? 'whoever runs this relay' : 'someone in this fleet' }} for an invite link.</p>
       </div>
     </main>
   </div>

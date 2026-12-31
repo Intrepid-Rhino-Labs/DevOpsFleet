@@ -43,17 +43,19 @@ type Server struct {
 	// RedirectOld, its pages send a browser on to Host.
 	OldHost     string
 	RedirectOld bool
-	SSHPort     int    // where Macs tunnel to
-	HostKey     string // the SSH host key, authorized_keys form, given to joining Macs
-	AdminPubkey string // the key joining Macs trust for SSH logins through their tunnel
-	Registry    *machines.Registry
-	People      *auth.People
-	Auth        *auth.Service
-	AdminKeys   *AdminKeys
-	Updates     *Updates
-	Vaults      *Vaults
-	Slots       *Slots
-	Offload     *Offload
+	// OnlyTerminals: a relay for Fleet Terminal and nothing else (terminals.go). Its Registry has to say so too.
+	OnlyTerminals bool
+	SSHPort       int    // where Macs tunnel to
+	HostKey       string // the SSH host key, authorized_keys form, given to joining Macs
+	AdminPubkey   string // the key joining Macs trust for SSH logins through their tunnel
+	Registry      *machines.Registry
+	People        *auth.People
+	Auth          *auth.Service
+	AdminKeys     *AdminKeys
+	Updates       *Updates
+	Vaults        *Vaults
+	Slots         *Slots
+	Offload       *Offload
 	// AdminAccess is who may reach the host's own SSH; nil when the host has no /etc/fleet-relay/firewall.json.
 	AdminAccess *adminaccess.Store
 	// JobsOf, when set, stands in for reading a Mac's /jobs through its tunnel (tests).
@@ -80,6 +82,10 @@ func (s *Server) Handler() http.Handler {
 		s.Auth.ClientIP = s.clientIP
 	}
 	s.Auth.Routes(mux)
+	if s.OnlyTerminals {
+		s.terminalRoutes(mux)
+		return s.named(s.headers(s.gate(mux)))
+	}
 	mux.HandleFunc("GET /enroll", s.enrollModes)
 	mux.HandleFunc("POST /enroll", s.enrollCreate)
 	mux.HandleFunc("GET /enroll/{request}", s.enrollPoll)

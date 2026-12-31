@@ -2,6 +2,7 @@
 # Installs the Fleet relay from an unpacked release tarball onto a systemd Linux host, as root.
 #
 #   install.sh --host fleet.example.com [--ssh-port N] [--email you@example.com] [--listen ADDR]
+#   install.sh --only-terminals --host terminals.example.com [the same options]
 #   install.sh --from-tunnelkit
 #   add to either: --admin-ssh-port N --admin-allow IP [--admin-allow IP ...]
 #
@@ -10,6 +11,8 @@
 #   --email      for Let's Encrypt's expiry notices (optional)
 #   --listen     plain HTTP on this address instead of HTTPS on :443, for a relay behind a TLS proxy on
 #                this host that serves https://HOST and sets X-Forwarded-For
+#   --only-terminals  a relay for Fleet Terminal (a Mac app) and nothing else: people add Macs, use their
+#                terminals in a browser, and share them. No shells, screens, offload or updates of Fleet.
 #   --from-tunnelkit  replace the TunnelKit relay on this host (Caddy, oauth2-proxy, sshd's logins,
 #                fleet-api, fleet-helper, websockify) in place: its state, host key, GitHub app and
 #                allowlist come over, so no Mac joins again. Move the host's own sshd off port 22 first,
@@ -34,13 +37,14 @@
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 data=/var/lib/fleet-relay
-host="" ssh_port="" email="" listen="" from_tunnelkit="" admin_port="" admin_allow=""
+host="" ssh_port="" email="" listen="" from_tunnelkit="" admin_port="" admin_allow="" only=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --host) host="$2"; shift 2 ;;
     --ssh-port) ssh_port="$2"; shift 2 ;;
     --email) email="$2"; shift 2 ;;
     --listen) listen="$2"; shift 2 ;;
+    --only-terminals) only=terminals; shift ;;
     --from-tunnelkit) from_tunnelkit=1; shift ;;
     --admin-ssh-port) admin_port="$2"; shift 2 ;;
     --admin-allow) admin_allow="$admin_allow $2"; shift 2 ;;
@@ -79,7 +83,7 @@ relay_failed() {
 
 # A move checks everything it can before it changes anything.
 if [ -n "$from_tunnelkit" ]; then
-  [ -z "$host$ssh_port$email$listen" ] || { echo "install.sh: --from-tunnelkit takes its settings from the old relay" >&2; exit 2; }
+  [ -z "$host$ssh_port$email$listen$only" ] || { echo "install.sh: --from-tunnelkit takes its settings from the old relay" >&2; exit 2; }
   [ ! -e "$data/relay.json" ] || { echo "install.sh: $data already has a relay; the move is done" >&2; exit 1; }
   if ss -ltnH 'sport = :22' 2>/dev/null | grep -q .; then # sshd, or systemd's ssh.socket on newer Ubuntu
     echo "install.sh: something (the host's sshd?) still listens on 22, which the relay takes for its Macs." >&2
@@ -108,6 +112,10 @@ if [ -n "$from_tunnelkit" ]; then
   done
 fi
 
+if [ -n "$only" ] && [ -s "$data/relay.json" ] && ! grep -q '"only": *"terminals"' "$data/relay.json"; then
+  echo "install.sh: this host already has a relay for all of Fleet; one for Fleet Terminal only needs a host of its own" >&2
+  exit 1
+fi
 if [ ! -s "$data/relay.json" ]; then
   [ -n "$host" ] || { echo "install.sh: --host is needed the first time" >&2; exit 2; }
   case "$host" in *[!a-z0-9.-]* | .* | *. | *..*) echo "install.sh: --host must be a DNS name like fleet.example.com" >&2; exit 2 ;; esac
@@ -120,6 +128,7 @@ if [ ! -s "$data/relay.json" ]; then
   umask 077
   {
     printf '{\n "host": %s,\n "ssh_addr": %s,\n "https": %s' "$(json_str "$host")" "$(json_str ":$ssh_port")" "$https"
+    [ -z "$only" ] || printf ',\n "only": %s' "$(json_str "$only")"
     [ -z "$listen" ] || printf ',\n "listen": %s,\n "behind_tls": true' "$(json_str "$listen")"
     [ -z "$email" ] || printf ',\n "acme_email": %s' "$(json_str "$email")"
     if [ -n "${FLEET_GITHUB_CLIENT_ID:-}" ] && [ -n "${FLEET_GITHUB_CLIENT_SECRET:-}" ]; then

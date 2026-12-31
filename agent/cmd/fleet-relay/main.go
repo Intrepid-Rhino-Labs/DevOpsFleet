@@ -49,8 +49,10 @@ type Settings struct {
 	// RedirectOld sends people who open a page there on to Host.
 	OldHost     string `json:"old_host,omitempty"`
 	RedirectOld bool   `json:"redirect_old,omitempty"`
-	SSHAddr     string `json:"ssh_addr"` // where Macs tunnel to, e.g. ":22"
-	SSHPort     int    `json:"ssh_port"` // the port Macs are told; from ssh_addr unless set
+	// Only: "terminals" makes this a relay for Fleet Terminal (a Mac app) and nothing else of Fleet.
+	Only    string `json:"only,omitempty"`
+	SSHAddr string `json:"ssh_addr"` // where Macs tunnel to, e.g. ":22"
+	SSHPort int    `json:"ssh_port"` // the port Macs are told; from ssh_addr unless set
 	// HTTPS on :443 with Let's Encrypt, and :80 for its challenge and the redirect. Off: Listen, plain HTTP,
 	// for a relay behind another TLS proxy or a test.
 	HTTPS  bool   `json:"https"`
@@ -132,6 +134,8 @@ func loadSettings(dir store.Dir) (*Settings, error) {
 		return nil, errors.New("relay.json: without https, set listen")
 	case s.OldHost != "" && (!dnsName.MatchString(s.OldHost) || s.OldHost == auth.Hostname(s.Host)):
 		return nil, errors.New("relay.json: old_host must be another DNS name than host, in lowercase")
+	case s.Only != "" && s.Only != machines.ModeTerminals:
+		return nil, errors.New(`relay.json: only can be "terminals", or left out`)
 	case s.RedirectOld && s.OldHost == "":
 		return nil, errors.New("relay.json: redirect_old needs old_host")
 	}
@@ -155,7 +159,11 @@ func site(set *Settings, host string) (*auth.Site, error) {
 	}
 	if net.ParseIP(at.Host) == nil {
 		var err error
-		if at.WebAuthn, err = webauthn.New(&webauthn.Config{RPID: at.Host, RPDisplayName: "Fleet", RPOrigins: []string{at.Origin}}); err != nil {
+		name := "Fleet"
+		if set.Only == machines.ModeTerminals {
+			name = "Fleet Terminal"
+		}
+		if at.WebAuthn, err = webauthn.New(&webauthn.Config{RPID: at.Host, RPDisplayName: name, RPOrigins: []string{at.Origin}}); err != nil {
 			return nil, fmt.Errorf("passkeys: %w", err)
 		}
 	}
@@ -227,7 +235,7 @@ func serve(dir store.Dir) error {
 	}
 	people := &auth.People{Dir: dir}
 	svc := &auth.Service{People: people, WebAuthn: own.WebAuthn, GitHub: own.GitHub, Google: own.Google, Secure: public,
-		Origin: own.Origin, Version: version}
+		Origin: own.Origin, Version: version, Only: set.Only}
 	names := []string{set.Host}
 	if set.OldHost != "" {
 		if svc.Old, err = site(set, set.OldHost); err != nil {
@@ -245,12 +253,19 @@ func serve(dir store.Dir) error {
 		}
 		svc.Mail = &auth.SMTP{Host: set.SMTPHost, Port: port, User: set.SMTPUser, Password: set.SMTPPassword, From: set.SMTPFrom}
 	}
-	s := &server.Server{Dir: dir, Host: set.Host, OldHost: set.OldHost, RedirectOld: set.RedirectOld, SSHPort: set.SSHPort,
+	s := &server.Server{Dir: dir, Host: set.Host, OldHost: set.OldHost, RedirectOld: set.RedirectOld, OnlyTerminals: set.Only == machines.ModeTerminals, SSHPort: set.SSHPort,
 		HostKey:     strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key.PublicKey()))),
 		AdminPubkey: readText(dir.Path("admin_pubkey")), People: people, Auth: svc,
 		AdminKeys: &server.AdminKeys{Dir: dir}, Updates: &server.Updates{Dir: dir}, Vaults: &server.Vaults{Dir: dir}, Slots: &server.Slots{Dir: dir}, Offload: &server.Offload{Dir: dir}, Static: static, Plain: !public,
 		BehindProxy: set.BehindTLS && !set.HTTPS}
-	s.Registry = &machines.Registry{Dir: dir, AgentsKeySet: func() bool { return compute(dir) != "" }}
+	s.Registry = &machines.Registry{Dir: dir, OnlyTerminals: s.OnlyTerminals, AgentsKeySet: func() bool { return compute(dir) != "" }}
+	ms, err := s.Registry.Active()
+	if err != nil {
+		return fmt.Errorf("machines: %w", err)
+	}
+	if err := fits(set, ms); err != nil {
+		return err
+	}
 	// Who may reach this host's own SSH, when root has handed the relay that list.
 	if host, found, err := adminaccess.LoadHost(adminaccess.HostConfig); err != nil {
 		log.Printf("fleet-relay: admin access off: %v", err)
@@ -282,7 +297,9 @@ func serve(dir store.Dir) error {
 		}
 	}()
 
-	go s.RunRefresh(context.Background()) // leases and offload requests end unprompted
+	if !s.OnlyTerminals {
+		go s.RunRefresh(context.Background()) // leases and offload requests end unprompted
+	}
 
 	sshLn, err := net.Listen("tcp", set.SSHAddr)
 	if err != nil {
@@ -332,6 +349,16 @@ func compute(dir store.Dir) string {
 	return c.AgentsPubkey
 }
 
+// fits: a relay that had whole Macs doesn't become one for Fleet Terminal only. They would be in its list and unreachable.
+func fits(set *Settings, ms []*machines.Machine) error {
+	for _, m := range ms {
+		if set.Only == machines.ModeTerminals && m.ModeOf() != machines.ModeTerminals {
+			return fmt.Errorf("relay.json says only terminals, but %s joined this relay with more than that", m.ID)
+		}
+	}
+	return nil
+}
+
 // check loads what serve needs: the settings, the host key, the people and the registry.
 func check(dir store.Dir) error {
 	set, err := loadSettings(dir)
@@ -346,8 +373,12 @@ func check(dir store.Dir) error {
 	if _, err := (&auth.People{Dir: dir}).List(); err != nil {
 		return fmt.Errorf("people: %w", err)
 	}
-	if _, err := (&machines.Registry{Dir: dir}).Active(); err != nil {
+	ms, err := (&machines.Registry{Dir: dir}).Active()
+	if err != nil {
 		return fmt.Errorf("machines: %w", err)
+	}
+	if err := fits(set, ms); err != nil {
+		return err
 	}
 	if set.SMTPHost != "" && auth.CleanEmail(set.SMTPFrom) == "" {
 		return errors.New("relay.json: smtp_from must be a bare email address")

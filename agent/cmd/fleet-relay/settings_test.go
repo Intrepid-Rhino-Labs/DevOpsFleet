@@ -42,3 +42,26 @@ func TestEachNameHasItsOwnSignIn(t *testing.T) {
 		t.Errorf("by address: %+v", s)
 	}
 }
+
+func TestARelayForTerminalsOnly(t *testing.T) {
+	dir := store.Dir(t.TempDir())
+	for text, ok := range map[string]bool{`"only": "terminals"`: true, `"only": ""`: true, `"only": "screens"`: false} {
+		os.WriteFile(dir.Path("relay.json"), []byte(`{"host": "new.example", "https": true, `+text+`}`), 0o600)
+		if _, err := loadSettings(dir); (err == nil) != ok {
+			t.Errorf("%s: %v", text, err)
+		}
+	}
+	// One that has whole Macs doesn't start as that.
+	for mode, ok := range map[string]bool{"terminals": true, "native": false} {
+		os.WriteFile(dir.Path("relay.json"), []byte(`{"host": "new.example", "https": true, "only": "terminals"}`), 0o600)
+		os.WriteFile(dir.Path("machines.json"), []byte(`[{"id": "studio", "status": "active", "agent_key": "k", "mode": "`+mode+`"}, {"id": "old", "status": "revoked"}]`), 0o600)
+		if err := check(dir); (err == nil) != ok {
+			t.Errorf("with a %s Mac: %v", mode, err)
+		}
+	}
+	for only, name := range map[string]string{"": "Fleet", "terminals": "Fleet Terminal"} {
+		if s, err := site(&Settings{HTTPS: true, Only: only}, "new.example"); err != nil || s.WebAuthn.Config.RPDisplayName != name {
+			t.Errorf("passkeys are for %+v %v", s, err)
+		}
+	}
+}
