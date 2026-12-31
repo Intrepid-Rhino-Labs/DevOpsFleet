@@ -131,7 +131,7 @@ func ViewFrom(at, code string) (*View, error) {
 	if err := json.NewDecoder(io.LimitReader(r.Body, permit.MaxNews)).Decode(&a); err != nil {
 		return nil, err
 	}
-	trust, err := j.Accept(j.Company()) // for measuring only: a person compares it with the owner's
+	trust, err := j.Accept(j.Company(), time.Now()) // for measuring only: a person compares it with the owner's
 	if err != nil {
 		return nil, err
 	}

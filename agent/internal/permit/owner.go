@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -50,11 +49,12 @@ func readPaper(text string) (ssh.Signer, error) {
 // Owner is the owner's app. It makes one change at a time: it saves the complete new list first, then signs it, then says
 // that it's done. A list that was signed therefore never says less than what is saved.
 type Owner struct {
-	mu   sync.Mutex
-	key  ssh.Signer
-	path string
-	lock *os.File // so that a second copy of the app can't sign too
-	s    ownerState
+	mu      sync.Mutex
+	key     ssh.Signer
+	path    string
+	lock    *os.File // so that a second copy of the app can't sign too
+	s       ownerState
+	useless error // why this can't sign any more until it's opened again
 
 	// Clocks gives the time from elsewhere, to compare with this computer's before anything is signed. nil leaves it out.
 	Clocks func() []time.Time
@@ -89,11 +89,16 @@ func (s *Setup) Finish(typed string, key ssh.Signer, device ssh.PublicKey, path 
 	if g := strings.Split(s.Paper, "-"); !strings.EqualFold(strings.TrimSpace(typed), g[len(g)-1]) {
 		return nil, nil, refuse("that isn't the end of the recovery key: print it again")
 	}
-	o, err := name(s.recovery, key, path, uint64(now.Unix()), nil, "")
+	// The owner's device is kept from the first save on, so an interrupted start can't leave it out.
+	first := &Draft{body: newBody(), owner: keyText(key.PublicKey())}
+	if err := first.Keep(device); err != nil {
+		return nil, nil, err
+	}
+	o, err := name(s.recovery, key, path, uint64(now.Unix()), first.body, "")
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := o.Change(now, func(d *Draft) error { return d.Keep(device) })
+	raw, err := o.Renew(now)
 	if err != nil {
 		return nil, nil, errors.Join(err, os.Remove(path), o.Close()) // so that it can be tried again
 	}
@@ -109,28 +114,34 @@ func Recover(text string, key ssh.Signer, old News, path string, now time.Time) 
 		return nil, err
 	}
 	company, number := CompanyOf(recovery.PublicKey()), uint64(now.Unix())
+	b := newBody()
+	b.End = 1                // signing sets the dates; until then they only have to pass the check
+	was := map[string]bool{} // owners before this one, whose keys now count for nothing
 	if r, err := readRecord(old.Record, company); err == nil {
 		number = max(number, r.Number+1)
+		was[r.Owner] = true
 	}
-	b := newBody()
 	if l, err := readList(old.List, company); err == nil {
 		number = max(number, l.owner.Number+1)
 		b = l.body
-		if k, err := parseKey(l.owner.Owner); err == nil { // backstop: readList has read it
-			b.Removed = add(b.Removed, fingerprint(k)) // the old owner's key, for any job
-		}
-		if err := b.check(keyText(key.PublicKey()), company); err != nil {
-			return nil, err // the new owner's key had a job before: it has to be a new one
+		was[l.owner.Owner] = true
+	}
+	for o := range was {
+		if k, err := parseKey(o); err == nil { // backstop: it was read already
+			b.Removed = add(b.Removed, fingerprint(k))
 		}
 	}
-	return name(recovery, key, path, number, &b, "this list may be a thief's: check every admin and every removal")
+	if err := b.check(keyText(key.PublicKey()), company); len(was) > 0 && err != nil {
+		return nil, err // the new owner's key had a job before: it has to be a new one
+	}
+	return name(recovery, key, path, number, b, "this list may be a thief's: check every admin and every removal")
 }
 
 func newBody() body {
 	return body{Admins: []Named{}, Macs: []Named{}, Removed: []string{}, Kept: []string{}}
 }
 
-func name(recovery, key ssh.Signer, path string, number uint64, b *body, doubt string) (*Owner, error) {
+func name(recovery, key ssh.Signer, path string, number uint64, b body, doubt string) (*Owner, error) {
 	company := CompanyOf(recovery.PublicKey())
 	rec, err := recordKind.seal(record{company, number, keyText(key.PublicKey())}, recovery)
 	if err != nil { // backstop: a key in memory always signs
@@ -143,13 +154,9 @@ func name(recovery, key ssh.Signer, path string, number uint64, b *body, doubt s
 		return nil, refuse("%s is already there: open it instead", path)
 	}
 	o := &Owner{key: key, path: path, s: ownerState{Company: company, Record: rec, Doubt: doubt}}
-	if b == nil {
-		n := newBody()
-		b = &n
-	}
 	b.Record, b.Number = rec, 0
 	o.s.Body = marshal(b)
-	if err := o.hold(); err != nil {
+	if o.lock, err = hold(path); err != nil {
 		return nil, err
 	}
 	if err := write(path, marshal(o.s)); err != nil { // before the record leaves, so that a retry sends the same one
@@ -158,28 +165,27 @@ func name(recovery, key ssh.Signer, path string, number uint64, b *body, doubt s
 	return o, nil
 }
 
-// hold keeps a second copy of the app from signing.
-func (o *Owner) hold() (err error) {
-	if o.lock, err = os.OpenFile(o.path+".lock", os.O_CREATE|os.O_RDWR, 0o600); err != nil {
-		return err
+// Close lets another copy of the app open the file. This one signs nothing after it.
+func (o *Owner) Close() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.useless != nil && o.lock == nil {
+		return nil
 	}
-	if syscall.Flock(int(o.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
-		o.lock.Close()
-		return refuse("the owner's app is already open")
-	}
-	return nil
+	o.useless = refuse("the owner's app was closed")
+	lock := o.lock
+	o.lock = nil
+	return lock.Close()
 }
-
-// Close lets another copy of the app open it.
-func (o *Owner) Close() error { return o.lock.Close() }
 
 // OpenOwner opens what the app saved. newest is what the service and the Macs have. If that is newer than the file, the
 // file is an old copy, and the owner has to look through the list before anything is signed.
 func OpenOwner(path string, key ssh.Signer, newest News, now time.Time) (*Owner, error) {
-	o := &Owner{key: key, path: path}
-	if err := o.hold(); err != nil {
+	lock, err := hold(path)
+	if err != nil {
 		return nil, err
 	}
+	o := &Owner{key: key, path: path, lock: lock}
 	fail := func(err error) (*Owner, error) { return nil, errors.Join(err, o.Close()) }
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -214,11 +220,9 @@ func OpenOwner(path string, key ssh.Signer, newest News, now time.Time) (*Owner,
 	if mine.Number > 0 && doubt == "" && now.Sub(time.Unix(mine.Start, 0)) > stale {
 		doubt = "this list wasn't renewed for a week: check it"
 	}
-	if doubt != o.s.Doubt {
-		o.s.Doubt = doubt
-		if err := write(path, marshal(o.s)); err != nil {
-			return fail(err)
-		}
+	o.s.Doubt = doubt
+	if err := write(path, marshal(o.s)); err != nil { // always: what is there may not have reached the disk
+		return fail(err)
 	}
 	return o, nil
 }
@@ -296,6 +300,9 @@ func (o *Owner) Reviewed(now time.Time, f func(*Draft) error) ([]byte, error) {
 }
 
 func (o *Owner) change(now time.Time, f func(*Draft) error) ([]byte, error) {
+	if o.useless != nil {
+		return nil, o.useless
+	}
 	if o.Clocks != nil {
 		if err := clockRight(now, o.Clocks()); err != nil {
 			return nil, err
@@ -317,6 +324,7 @@ func (o *Owner) change(now time.Time, f func(*Draft) error) ([]byte, error) {
 		return nil, refuse("the owner's list is full: make a new company and move the Macs to it")
 	}
 	if err := write(o.path, marshal(next)); err != nil {
+		o.useless = refuse("the last change may be saved or not: open the owner's app again")
 		return nil, err
 	}
 	o.s = next
@@ -329,6 +337,9 @@ func (o *Owner) sign() ([]byte, error) { return listKind.sealBody(o.s.Body, o.ke
 func (o *Owner) Current() ([]byte, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.useless != nil {
+		return nil, o.useless
+	}
 	if o.s.Doubt != "" {
 		return nil, refuse("%s", o.s.Doubt)
 	}

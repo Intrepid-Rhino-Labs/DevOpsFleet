@@ -41,6 +41,8 @@ type Server struct {
 
 	room  room
 	posts line
+	work  chan struct{} // news being taken in and answered
+	once  sync.Once
 
 	mu        sync.Mutex
 	strangers []net.Conn // not signed in yet, oldest first
@@ -73,6 +75,7 @@ func (s *Server) Serve(ln net.Listener) error {
 // guest is one device's connection.
 type guest struct {
 	s      *Server
+	nc     net.Conn
 	pass   *permit.Pass
 	device string
 
@@ -80,7 +83,12 @@ type guest struct {
 	over bool
 	ends map[int]func() // cuts off each terminal and screen, without waiting
 	n    int
+
+	in map[*sync.Mutex]bool // one for each terminal and screen, held while a piece of input is checked and written
 }
+
+// handOver is how long the end of a connection waits for a piece of input that is just being written.
+const handOver = 100 * time.Millisecond
 
 // during has cut called when the connection ends, or at once if it has. Forget is for one that is over by itself.
 func (g *guest) during(cut func()) (forget func()) {
@@ -107,18 +115,82 @@ func (g *guest) end() {
 		cut()
 	}
 	g.ends = nil
+	// A piece that was checked just before this may not be written yet. One that takes longer is stuck in a write that
+	// began before, and what it was written to is cut off now.
+	until := time.Now().Add(handOver)
+	for gate := range g.in {
+		for !gate.TryLock() {
+			if time.Now().After(until) {
+				return
+			}
+			time.Sleep(50 * time.Microsecond)
+		}
+		gate.Unlock()
+	}
 }
 
-// passOn passes on what goes in to or comes out of a terminal or a screen, a piece at a time, and only while the
-// connection is permitted. What is still waiting when it ends is thrown away.
-func (g *guest) passOn(to io.Writer, from io.Reader, piece int) {
-	b := make([]byte, piece)
+var channelTime = 5 * time.Second
+
+// shut closes c and waits until the device has closed it too, which is when its memory is freed: gone is closed then. A
+// device that doesn't answer loses its connection.
+func (g *guest) shut(c ssh.Channel, gone <-chan struct{}) {
+	c.Close()
+	select {
+	case <-gone:
+	case <-time.After(channelTime):
+		g.s.logf("direct: ended a connection: the device doesn't close what is over")
+		go g.nc.Close()
+		<-gone
+	}
+}
+
+// discard answers no requests, and says when the channel is gone.
+func discard(reqs <-chan *ssh.Request) (gone chan struct{}) {
+	gone = make(chan struct{})
+	go func() { ssh.DiscardRequests(reqs); close(gone) }()
+	return gone
+}
+
+// passIn passes on what goes in to a terminal or a screen, a piece at a time, and only while the connection is
+// permitted. What is still waiting when it ends is thrown away.
+func (g *guest) passIn(to io.Writer, from io.Reader) {
+	gate := new(sync.Mutex)
+	g.mu.Lock()
+	if g.in == nil {
+		g.in = map[*sync.Mutex]bool{}
+	}
+	g.in[gate] = true
+	g.mu.Unlock()
+	defer func() { g.mu.Lock(); delete(g.in, gate); g.mu.Unlock() }()
+	g.pieces(from, pieceIn, func(b []byte) error {
+		gate.Lock()
+		defer gate.Unlock()
+		if !g.pass.Live() {
+			return errOver
+		}
+		_, err := to.Write(b)
+		return err
+	})
+}
+
+// passOut is the same for what comes out.
+func (g *guest) passOut(to io.Writer, from io.Reader) {
+	g.pieces(from, pieceOut, func(b []byte) error {
+		if !g.pass.Live() {
+			return errOver
+		}
+		_, err := to.Write(b)
+		return err
+	})
+}
+
+var errOver = errors.New("the permission has ended")
+
+func (g *guest) pieces(from io.Reader, size int, pass func([]byte) error) {
+	b := make([]byte, size)
 	for {
 		n, err := from.Read(b)
-		if !g.pass.Live() {
-			return
-		}
-		if _, werr := to.Write(b[:n]); err != nil || werr != nil {
+		if pass(b[:n]) != nil || err != nil {
 			return
 		}
 	}
@@ -147,7 +219,7 @@ func (s *Server) serve(nc net.Conn) {
 	defer sc.Close()
 	nc.SetDeadline(time.Time{})
 	key := sc.Permissions.ExtraData[shown{}].(ssh.PublicKey)
-	g := &guest{s: s, device: ssh.FingerprintSHA256(key.(*ssh.Certificate).Key)}
+	g := &guest{s: s, nc: nc, device: ssh.FingerprintSHA256(key.(*ssh.Certificate).Key)}
 	defer g.end()
 	every := s.Recheck
 	if every == 0 {
@@ -159,7 +231,7 @@ func (s *Server) serve(nc net.Conn) {
 		g.end()
 		go nc.Close() // it may wait for a relay that has stopped reading, and nothing else may wait for that
 	})
-	if err != nil { // it was good a moment ago, when the device signed in
+	if err != nil { // backstop: it was good a moment ago, when the device signed in
 		s.logf("direct: refused a device: %v", err)
 		return
 	}
@@ -190,7 +262,7 @@ func (s *Server) serve(nc net.Conn) {
 			}
 			go func() {
 				defer reading.Store(false)
-				s.hear(c)
+				g.hear(c)
 			}()
 		case screenChannel:
 			if leave := g.place(c, permit.Screen, screens, "the screen"); leave != nil {
@@ -249,7 +321,7 @@ func (z size) win() *pty.Winsize {
 // environment, no subsystems and no forwarding.
 func (g *guest) terminal(nc ssh.NewChannel) {
 	c, reqs, err := nc.Accept()
-	if err != nil {
+	if err != nil { // backstop: the connection is gone
 		return
 	}
 	defer c.Close()
@@ -267,7 +339,7 @@ func (g *guest) terminal(nc ssh.NewChannel) {
 			}
 		case "window-change":
 			var got size
-			if ssh.Unmarshal(r.Payload, &got) == nil && tty != nil {
+			if ssh.Unmarshal(r.Payload, &got) == nil && tty != nil && g.pass.Live() {
 				ok = pty.Setsize(tty, got.win()) == nil
 			}
 		case "shell":
@@ -292,7 +364,8 @@ func (g *guest) terminal(nc ssh.NewChannel) {
 			if err != nil {
 				g.s.logf("direct: no shell: %v", err)
 				r.Reply(false, nil)
-				return
+				c.Close() // and it goes on counting until the device closes it too
+				continue
 			}
 			ok = true
 			go g.run(c, cmd, tty, ended)
@@ -323,8 +396,8 @@ func ptySize(payload []byte) (size, error) {
 
 // run carries the shell's input and output until it ends, then says how it ended. A slow reader slows the shell down.
 func (g *guest) run(c ssh.Channel, cmd *exec.Cmd, tty *os.File, ended chan struct{}) {
-	go g.passOn(tty, c, pieceIn)
-	g.passOn(c, tty, pieceOut)
+	go g.passIn(tty, c)
+	g.passOut(c, tty)
 	cmd.Wait()
 	close(ended)
 	code := cmd.ProcessState.ExitCode()

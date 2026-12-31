@@ -77,9 +77,26 @@ func (s *Server) News() http.Handler {
 		select {
 		case in = <-got:
 		case <-out:
-			in.err = errors.New("others came after it, and it wasn't finished")
+			select {
+			case in = <-got: // both at the same moment
+			default:
+				in.err = errors.New("others came after it, and it wasn't finished")
+			}
 		case <-late.C:
 			in.err = errors.New("it took too long")
+		}
+		if in.err == nil {
+			s.once.Do(func() { s.work = make(chan struct{}, maxPosts) })
+			// It counts until its answer is sent, or a relay that reads no answers could have any number under way.
+			select {
+			case s.work <- struct{}{}:
+				defer func() { <-s.work }()
+				leave()
+			case <-out:
+				in.err = errors.New("others came after it, while too many were being taken in")
+			case <-late.C:
+				in.err = errors.New("too many are being taken in")
+			}
 		}
 		if in.err != nil {
 			s.logf("direct: news that wasn't read: %v", in.err)
@@ -146,22 +163,38 @@ func (u *upload) read(from io.Reader) (permit.News, error) {
 
 // hear takes in news that a person's device brings inside its own session, where a relay that keeps removals back can't
 // see that it does. The device gets the receipt.
-func (s *Server) hear(nc ssh.NewChannel) {
+func (g *guest) hear(nc ssh.NewChannel) {
 	c, reqs, err := nc.Accept()
 	if err != nil { // backstop: the connection is gone
 		return
 	}
-	defer c.Close()
-	go ssh.DiscardRequests(reqs)
-	late := time.AfterFunc(newsTime, func() { c.Close() })
-	n, err := new(upload).read(c)
-	if !late.Stop() || err != nil {
-		s.logf("direct: news that wasn't read: %v", err)
+	defer g.shut(c, discard(reqs))
+	var u upload
+	type read struct {
+		n   permit.News
+		err error
+	}
+	got := make(chan read, 1)
+	go func() {
+		n, err := u.read(c)
+		got <- read{n, err}
+	}()
+	late := time.NewTimer(newsTime)
+	defer late.Stop()
+	var in read
+	select {
+	case in = <-got:
+	case <-late.C:
+		in.err = errors.New("it took too long")
+	}
+	if in.err != nil {
+		g.s.logf("direct: news that wasn't read: %v", in.err)
+		u.drop()
 		return
 	}
-	receipt, err := s.TakeNews(n)
-	if err != nil {
-		s.logf("direct: no receipt: %v", err)
+	receipt, err := g.s.TakeNews(in.n)
+	if err != nil { // backstop: the device gets nothing either way
+		g.s.logf("direct: no receipt: %v", err)
 		return
 	}
 	c.Write(receipt)

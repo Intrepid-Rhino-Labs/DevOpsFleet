@@ -108,6 +108,7 @@ type Join struct {
 	For     Joiner
 	company string
 	secret  []byte
+	ends    time.Time
 	least   [2]uint64
 	key     ssh.Signer
 	name    string
@@ -132,7 +133,7 @@ func Answer(text string, key ssh.Signer, name string, now time.Time) (*Join, err
 	if !plainName(name) {
 		return nil, refuse("a name must be short printable text")
 	}
-	return &Join{Joiner(what), hex.EncodeToString(raw[:sha256.Size]), raw[sha256.Size : sha256.Size+secretSize],
+	return &Join{Joiner(what), hex.EncodeToString(raw[:sha256.Size]), raw[sha256.Size : sha256.Size+secretSize], time.Unix(int64(ends), 0),
 		[2]uint64{binary.BigEndian.Uint64(n[8:]), binary.BigEndian.Uint64(n[16:])}, key, name}, nil
 }
 
@@ -142,7 +143,10 @@ func (j *Join) Company() string { return CompanyCode(j.company) }
 
 // Accept starts trusting the company, once the person here has compared its code and passes the one they had. What it
 // gives back lets nobody in until the owner's list comes.
-func (j *Join) Accept(compared string) (*Trust, error) {
+func (j *Join) Accept(compared string, now time.Time) (*Trust, error) {
+	if !now.Before(j.ends) {
+		return nil, refuse("this invitation has ended")
+	}
 	if compared != j.Company() {
 		return nil, refuse("the codes are different: this isn't the company you mean")
 	}

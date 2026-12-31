@@ -21,6 +21,7 @@ type Pass struct {
 	left  atomic.Pointer[time.Time] // by elapsed time, which changing the clock doesn't alter
 	own   time.Time                 // the permission's part of left
 	seen  *ownersList
+	past  atomic.Int64 // when Live saw the end pass, by the clock: setting the clock back doesn't undo it
 	stop  chan struct{}
 }
 
@@ -80,7 +81,8 @@ func (p *Pass) see() error {
 		}
 		p.left.Store(&left)
 	}
-	if elapsed.After(*p.left.Load()) {
+	if elapsed.After(*p.left.Load()) { // though the clock doesn't say so
+		p.t.notBefore(time.Unix(0, p.until.Load()))
 		return refuse("the permission has ended")
 	}
 	p.until.Store(min(pm.Ends.UnixNano(), list.end().UnixNano()))
@@ -94,6 +96,10 @@ func (p *Pass) look() error {
 		return refuse("this connection has ended")
 	}
 	err := p.see()
+	if at := p.past.Load(); err == nil && at != 0 {
+		p.t.notBefore(time.Unix(0, at))
+		err = refuse("the permission has ended")
+	}
 	if err != nil {
 		p.leave()
 		p.end(err)
@@ -121,7 +127,11 @@ func (p *Pass) Start(start func(*Permission) error) error {
 
 // Live says whether what comes in may still be passed on. It's asked for every piece.
 func (p *Pass) Live() bool {
-	return !p.over.Load() && p.clock().UnixNano() < p.until.Load() && time.Now().Before(*p.left.Load())
+	if now := p.clock().UnixNano(); now >= p.until.Load() {
+		p.past.Store(now)
+	}
+	// Whether it's over comes last: it may have ended while the rest was looked at.
+	return p.past.Load() == 0 && time.Now().Before(*p.left.Load()) && !p.over.Load()
 }
 
 // Close is for a connection that ended by itself.

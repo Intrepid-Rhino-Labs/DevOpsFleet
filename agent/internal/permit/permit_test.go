@@ -90,7 +90,7 @@ func (c *company) joins(t testing.TB) *Trust {
 	t.Helper()
 	i := must[*Invite](t)(c.app.Invite(JoinMac, now))
 	i.least = [2]uint64{}
-	return must[*Trust](t)(must[*Join](t)(Answer(i.Code(), key(t), "x", now)).Accept(CompanyCode(c.app.Company())))
+	return must[*Trust](t)(must[*Join](t)(Answer(i.Code(), key(t), "x", now)).Accept(CompanyCode(c.app.Company()), now))
 }
 
 // change has the owner change the list, and the Mac hear of it.
@@ -245,7 +245,7 @@ func TestAMacThatHoldsASigningKey(t *testing.T) {
 	ok(t, c.Guard(nil))
 	ok(t, by(c.owner))
 	refused(t, by(c.bob), "only the owner lets people in")
-	c.Trust = must[*Trust](t)(Load(path))
+	c.Trust = restart(t, c.Trust, path)
 	refused(t, by(c.bob), "only the owner lets people in")
 	c.change(t, now, func(d *Draft) error { return nil }) // nothing that's sent changes it
 	refused(t, by(c.bob), "only the owner lets people in")

@@ -25,18 +25,22 @@ type Trust struct {
 	list    *ownersList
 	clash   bool                         // two different lists have this number
 	waiting map[string]map[string][]byte // removals by who signed them and the key's fingerprint
-	more    bool                         // some were left out, for want of room
+	more    map[string]bool              // whose were left out, for want of room
+	turn    int                          // which of them News sends next
 	floor   int64                        // a time that has passed, whatever the clock says
 	guarded bool                         // this Mac holds the owner's key, or an admin's
 	guard   string                       // that admin's
 
 	path    string // where it's kept, or "" for memory only
-	unsaved bool   // the last try to save failed: nobody gets in
+	lock    *os.File
+	unsaved bool  // the last try to save failed: nobody gets in
+	useless error // why this can't be used at all any more
+	judging bool  // connections are being looked at before a change is saved
 	passes  map[*Pass]bool
 }
 
 func newTrust(company string, least [2]uint64) *Trust {
-	return &Trust{company: company, least: least, waiting: map[string]map[string][]byte{}, passes: map[*Pass]bool{}}
+	return &Trust{company: company, least: least, waiting: map[string]map[string][]byte{}, more: map[string]bool{}, passes: map[*Pass]bool{}}
 }
 
 // Company is the company's id.
@@ -61,7 +65,7 @@ func (t *Trust) numbers() (owner, list uint64) {
 
 // current gives the time to go by, or why nobody gets in. t.mu is held.
 func (t *Trust) current(clock time.Time) (time.Time, error) {
-	if t.keep() != nil {
+	if !t.judging && t.keep() != nil {
 		return clock, refuse("what this Mac knows can't be saved, so nobody gets in")
 	}
 	if t.list == nil {
@@ -91,7 +95,9 @@ func (t *Trust) now(clock time.Time) time.Time {
 func (t *Trust) notBefore(x time.Time) {
 	if x.Unix() > t.floor {
 		t.floor, t.unsaved = x.Unix(), true
-		t.keep()
+		if !t.judging {
+			t.keep()
+		}
 	}
 }
 
@@ -141,11 +147,14 @@ func (t *Trust) takeList(l *ownersList, clock time.Time) (changed bool, err erro
 	t.floor = max(t.floor, l.Start)
 	for by, of := range t.waiting {
 		maps.DeleteFunc(of, func(k string, _ []byte) bool { return l.removed[k] })
+		if len(of) < MaxWaiting { // there's room, and the service sends what was left out again
+			delete(t.more, by)
+		}
 		if !has(l.Admins, by) || len(of) == 0 {
 			delete(t.waiting, by)
+			delete(t.more, by)
 		}
 	}
-	t.more = false
 	return true, nil
 }
 
@@ -167,8 +176,8 @@ func (t *Trust) takeRemoval(r *openRemoval) (changed bool, err error) {
 	if len(of) > MaxWaiting {
 		last := slices.Max(slices.Collect(maps.Keys(of)))
 		delete(of, last)
-		first := !t.more
-		t.more = true
+		first := !t.more[r.by]
+		t.more[r.by] = true
 		if last == r.Key {
 			return first, refuse("one admin has sent more removals than there is room for")
 		}
@@ -227,10 +236,18 @@ func (t *Trust) Take(n News, now time.Time) error {
 	return errors.Join(append(bad, t.keep())...)
 }
 
-// changed saves, and then ends whatever is no longer permitted. If it can't be saved, that is everything. t.mu is held.
+// changed ends whatever is no longer permitted, and then saves, since a disk can be slow. If it can't be saved, all the
+// rest ends too. t.mu is held.
 func (t *Trust) changed() {
-	t.unsaved = true
-	t.keep()
+	t.unsaved, t.judging = true, true
+	t.lookAtAll()
+	t.judging = false
+	if t.keep() != nil {
+		t.lookAtAll()
+	}
+}
+
+func (t *Trust) lookAtAll() {
 	for p := range t.passes {
 		p.look()
 	}
@@ -258,7 +275,7 @@ type kept struct {
 	List     []byte    `json:"list"`
 	Clash    bool      `json:"clash"`
 	Removals [][]byte  `json:"removals"`
-	More     bool      `json:"more"`
+	More     []string  `json:"more"`
 	Floor    int64     `json:"floor"`
 	Guarded  bool      `json:"guarded"`
 	Guard    string    `json:"guard"`
@@ -267,8 +284,11 @@ type kept struct {
 // keep saves everything as one file. Until that works nobody gets in, and every later call tries again. t.mu is held, so
 // an older state can't replace a newer one.
 func (t *Trust) keep() error {
+	if t.useless != nil {
+		return t.useless
+	}
 	if t.path != "" && t.unsaved {
-		k := kept{Company: t.company, Least: t.least, Clash: t.clash, Removals: t.removals(), More: t.more, Floor: t.floor, Guarded: t.guarded, Guard: t.guard}
+		k := kept{Company: t.company, Least: t.least, Clash: t.clash, Removals: t.removals(), More: slices.Sorted(maps.Keys(t.more)), Floor: t.floor, Guarded: t.guarded, Guard: t.guard}
 		if t.owner != nil {
 			k.Record = t.owner.raw
 		}
@@ -298,26 +318,69 @@ func (t *Trust) removals() [][]byte {
 func (t *Trust) KeepIn(path string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return refuse("%s is already there", path)
+	err := t.keepIn(path)
+	if t.useless = err; err != nil { // it was meant to be kept, so it isn't used from memory instead
+		t.lookAtAll()
 	}
-	t.path, t.unsaved = path, true
-	if err := t.keep(); err != nil {
-		t.path = ""
+	return err
+}
+
+func (t *Trust) keepIn(path string) error {
+	if t.path != "" {
+		return refuse("it's kept in %s already", t.path)
+	}
+	lock, err := hold(path)
+	if err != nil {
 		return err
 	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return errors.Join(refuse("%s is already there", path), lock.Close())
+	}
+	t.path, t.lock, t.unsaved, t.useless = path, lock, true, nil
+	if err := t.keep(); err != nil {
+		t.path = ""
+		return errors.Join(err, lock.Close())
+	}
 	return nil
+}
+
+// Close ends every connection and lets go of the file, for another to load. t can't be used after it.
+func (t *Trust) Close() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.useless = refuse("it was closed")
+	t.lookAtAll()
+	if t.lock == nil {
+		return nil
+	}
+	lock := t.lock
+	t.lock = nil
+	return lock.Close()
 }
 
 // Load reads what KeepIn saved, and writes it once more, which shows that saving works before anyone is let in. A file
 // that is missing or can't be read is an error, never an empty Trust.
 func Load(path string) (*Trust, error) {
+	lock, err := hold(path) // two at once could each save what the other doesn't know
+	if err != nil {
+		return nil, err
+	}
+	t, err := load(path)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	t.path, t.lock, t.unsaved = path, lock, true
+	t.keep()
+	return t, nil
+}
+
+func load(path string) (*Trust, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
 	var k kept
-	if err := strict(b, &k); err != nil {
+	if err := exact(b, &k); err != nil { // a part that is missing would count as empty
 		return nil, refuse("%s can't be read", path)
 	}
 	if k.Company == "" {
@@ -347,8 +410,9 @@ func Load(path string) (*Trust, error) {
 		}
 		t.waiting[r.by][r.Key] = raw
 	}
-	t.clash, t.more, t.floor, t.guarded, t.guard = k.Clash, k.More, k.Floor, k.Guarded, k.Guard
-	t.path, t.unsaved = path, true
-	t.keep()
+	for _, by := range k.More {
+		t.more[by] = true
+	}
+	t.clash, t.floor, t.guarded, t.guard = k.Clash, k.Floor, k.Guarded, k.Guard
 	return t, nil
 }

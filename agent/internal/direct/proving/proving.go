@@ -192,7 +192,7 @@ func (w *World) found() error {
 	if err != nil {
 		return err
 	}
-	if w.OnAdmin, err = j.Accept(permit.CompanyCode(w.App.Company())); err != nil {
+	if w.OnAdmin, err = j.Accept(permit.CompanyCode(w.App.Company()), time.Now()); err != nil {
 		return err
 	}
 	if err = w.OnAdmin.Take(w.Service.News(), time.Now()); err != nil {
@@ -263,7 +263,7 @@ func (w *World) Join(what permit.Joiner, key ssh.Signer, name string) (*permit.T
 			return nil, err
 		}
 	}
-	return j.Accept(permit.CompanyCode(w.OnAdmin.Company())) // the code that the owner gave out
+	return j.Accept(permit.CompanyCode(w.OnAdmin.Company()), time.Now()) // the code that the owner gave out
 }
 
 func (w *World) listen() (net.Listener, error) { return w.listenAt("") }

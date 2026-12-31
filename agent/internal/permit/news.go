@@ -2,8 +2,10 @@ package permit
 
 import (
 	"bytes"
-	"maps"
+	"crypto/sha256"
+	"encoding/base64"
 	"slices"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -53,8 +55,10 @@ func (t *Trust) News() (n News) {
 	if t.list != nil {
 		n.List = t.list.raw
 	}
-	if n.Removals = t.removals(); len(n.Removals) > maxRemovals {
-		n.Removals = n.Removals[:maxRemovals]
+	if n.Removals = t.removals(); len(n.Removals) > maxRemovals { // the next ones each time, and so in the end all
+		at := t.turn % len(n.Removals)
+		n.Removals = slices.Concat(n.Removals[at:], n.Removals[:at])[:maxRemovals]
+		t.turn = at + maxRemovals
 	}
 	return n
 }
@@ -66,14 +70,21 @@ type receipt struct {
 	List    uint64   `json:"list"`
 	Hashes  []string `json:"hashes"` // of the owner record and the list
 	Clash   bool     `json:"clash"`
-	Waiting []string `json:"waiting"` // keys removed by admins and not on the list yet
+	Waiting []string `json:"waiting"` // admins' removals that aren't on the list yet
 	More    bool     `json:"more"`    // an admin sent more than it could keep
 	Ask     []byte   `json:"ask"`
 	At      int64    `json:"at"`
 }
 
+// removalID names one admin's removal of a key. Another admin's removal of the same key is another one: it goes on
+// counting when the first admin leaves.
+func removalID(by, k string) string {
+	h := sha256.Sum256([]byte(by))
+	return k + " " + base64.RawStdEncoding.EncodeToString(h[:12])
+}
+
 func (t *Trust) receipt() receipt {
-	r := receipt{Company: t.company, Hashes: []string{"", ""}, Clash: t.clash, Waiting: []string{}, More: t.more, Ask: []byte{}}
+	r := receipt{Company: t.company, Hashes: []string{"", ""}, Clash: t.clash, Waiting: []string{}, More: len(t.more) > 0, Ask: []byte{}}
 	r.Owner, r.List = t.numbers()
 	if t.owner != nil {
 		r.Hashes[0] = t.owner.hash
@@ -81,13 +92,12 @@ func (t *Trust) receipt() receipt {
 	if t.list != nil {
 		r.Hashes[1] = t.list.hash
 	}
-	all := map[string]bool{}
-	for _, of := range t.waiting {
+	for by, of := range t.waiting {
 		for k := range of {
-			all[k] = true
+			r.Waiting = append(r.Waiting, removalID(by, k))
 		}
 	}
-	r.Waiting = append(r.Waiting, slices.Sorted(maps.Keys(all))...)
+	slices.Sort(r.Waiting)
 	return r
 }
 
@@ -114,7 +124,9 @@ type Receipt struct {
 }
 
 // Waiting says whether the Mac had an admin's removal of k that wasn't on its list.
-func (r *Receipt) Waiting(k ssh.PublicKey) bool { return slices.Contains(r.r.Waiting, fingerprint(k)) }
+func (r *Receipt) Waiting(k ssh.PublicKey) bool {
+	return slices.ContainsFunc(r.r.Waiting, func(id string) bool { return strings.HasPrefix(id, fingerprint(k)+" ") })
+}
 
 // Answers says whether the receipt was made after ask was.
 func (r *Receipt) Answers(ask []byte) bool { return len(ask) > 0 && bytes.Equal(ask, r.r.Ask) }
@@ -143,8 +155,12 @@ func (t *Trust) UpToDate(r *Receipt) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	mine := t.receipt()
-	for _, k := range mine.Waiting {
-		if !slices.Contains(r.r.Waiting, k) {
+	theirs := map[string]bool{}
+	for _, id := range r.r.Waiting {
+		theirs[id] = true
+	}
+	for _, id := range mine.Waiting {
+		if !theirs[id] {
 			return false
 		}
 	}
@@ -200,9 +216,14 @@ func (n News) Missing(raw []byte) News {
 	if b, ok := peek(n.Record, &rec); ok && rec.Number >= r.Owner && recordKind.hash(b) != r.Hashes[0] {
 		out.Record = n.Record
 	}
+	has := map[string]bool{}
+	for _, id := range r.Waiting {
+		has[id] = true
+	}
 	for _, x := range n.Removals {
 		var gone removal
-		if _, ok := peek(x, &gone); ok && !slices.Contains(r.Waiting, gone.Key) && len(out.Removals) < maxRemovals {
+		var s signed
+		if _, ok := peek(x, &gone); ok && strict(x, &s) == nil && !has[removalID(s.Key, gone.Key)] && len(out.Removals) < maxRemovals {
 			out.Removals = append(out.Removals, x)
 		}
 	}

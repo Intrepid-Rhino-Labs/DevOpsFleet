@@ -38,7 +38,7 @@ func TestAMacJoinsByInvitation(t *testing.T) {
 	}
 	must[*Newcomer](t)(x.inv.Receive(x.req, now)) // sent twice is still one answer
 	must[*Newcomer](t)(x.inv.Approve(x.j.Compare(), now))
-	tr := must[*Trust](t)(x.j.Accept(CompanyCode(x.Company())))
+	tr := must[*Trust](t)(x.j.Accept(CompanyCode(x.Company()), now))
 	p := must[*ssh.Certificate](t)(Grant(x.bob, x.Company(), x.dev.PublicKey(), x.new.PublicKey(), "ada", []Use{Terminal}, now, now.Add(time.Hour)))
 	_, err := tr.CheckPermission(p, x.new.PublicKey(), now)
 	refused(t, err, "hasn't come yet")
@@ -61,11 +61,13 @@ func TestAMacJoinsByInvitation(t *testing.T) {
 // Codex, third design, 6: which company a new Mac belongs to is compared too, and it's never moved to another.
 func TestANewMacJoinsOnlyTheCompanyItsPersonMeans(t *testing.T) {
 	x, evil := invited(t, JoinMac), invited(t, JoinMac)
-	_, err := evil.j.Accept(CompanyCode(x.Company())) // the code that the owner gave out
+	_, err := evil.j.Accept(CompanyCode(x.Company()), now) // the code that the owner gave out
 	refused(t, err, "isn't the company you mean")
 	path := filepath.Join(t.TempDir(), "trust")
-	ok(t, must[*Trust](t)(x.j.Accept(CompanyCode(x.Company()))).KeepIn(path))
-	refused(t, must[*Trust](t)(evil.j.Accept(CompanyCode(evil.Company()))).KeepIn(path), "already there")
+	mine := must[*Trust](t)(x.j.Accept(CompanyCode(x.Company()), now))
+	ok(t, mine.KeepIn(path))
+	ok(t, mine.Close())
+	refused(t, must[*Trust](t)(evil.j.Accept(CompanyCode(evil.Company()), now)).KeepIn(path), "already there")
 	if must[*Trust](t)(Load(path)).Company() != x.Company() {
 		t.Fatal("it changed companies")
 	}
@@ -74,7 +76,7 @@ func TestANewMacJoinsOnlyTheCompanyItsPersonMeans(t *testing.T) {
 // The invitation says how new the list is, so a relay can't start a newcomer off with an old one.
 func TestANewcomerRefusesAListFromBeforeItsInvitation(t *testing.T) {
 	x := invited(t, JoinMac)
-	tr := must[*Trust](t)(x.j.Accept(CompanyCode(x.Company())))
+	tr := must[*Trust](t)(x.j.Accept(CompanyCode(x.Company()), now))
 	refused(t, tr.Take(News{List: x.first}, now), "older than when")
 	old := must[[]byte](t)(recordKind.seal(record{x.Company(), 5, keyText(x.dev.PublicKey())}, must[ssh.Signer](t)(readPaper(x.paper))))
 	refused(t, tr.Take(News{Record: old}, now), "replaced before")

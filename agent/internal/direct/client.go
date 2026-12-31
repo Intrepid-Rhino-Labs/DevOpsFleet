@@ -4,6 +4,7 @@
 package direct
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -20,15 +21,32 @@ const recheck = 5 * time.Second
 
 // Through opens a stream to port through a relay's SSH gateway. What comes back is not trusted: Connect checks it.
 func Through(relay *ssh.Client, port int) (net.Conn, error) {
-	return relay.Dial("tcp", fmt.Sprintf("localhost:%d", port))
+	ctx, stop := context.WithTimeout(context.Background(), handshakeTime)
+	defer stop()
+	return relay.DialContext(ctx, "tcp", fmt.Sprintf("localhost:%d", port))
+}
+
+// local puts nc behind a pipe on this device. Closing a stream through a relay only asks the relay to close it; closing
+// the pipe ends it here at once, whatever the relay does.
+func local(nc net.Conn) net.Conn {
+	near, far := net.Pipe()
+	both := func(to, from net.Conn) {
+		io.Copy(to, from)
+		far.Close()
+		nc.Close()
+	}
+	go both(nc, far)
+	go both(far, nc)
+	return near
 }
 
 // Connect signs in to mac over nc, showing permission. The permission is checked here first, on the device: a false Mac
 // would accept any. The connection ends when the permission does, or when this device learns that the Mac was removed. nc
 // is closed if it fails.
 func Connect(nc net.Conn, trust *permit.Trust, mac permit.Choice, device ssh.Signer, permission *ssh.Certificate) (*ssh.Client, error) {
+	nc = local(nc)
 	fail := func(err error) (*ssh.Client, error) { nc.Close(); return nil, err }
-	pass, err := trust.Accompany(permission, device.PublicKey(), mac.Key, time.Now, recheck, func(error) { go nc.Close() })
+	pass, err := trust.Accompany(permission, device.PublicKey(), mac.Key, time.Now, recheck, func(error) { nc.Close() })
 	if err != nil {
 		return fail(err)
 	}
@@ -43,9 +61,12 @@ func Connect(nc net.Conn, trust *permit.Trust, mac permit.Choice, device ssh.Sig
 	// A stream through the relay has no deadlines of its own, and the relay could leave it hanging.
 	late := time.AfterFunc(handshakeTime, func() { nc.Close() })
 	conn, chans, reqs, err := ssh.NewClientConn(nc, "", cfg)
-	if !late.Stop() && err == nil {
+	if !late.Stop() && err == nil { // backstop: both at the same moment
 		conn.Close()
 		err = errors.New("the Mac took too long to answer")
+	}
+	if err == nil { // backstop: it may have ended while they were signing in, and then nc is closed, or soon will be
+		err = pass.Start(func(*permit.Permission) error { return nil })
 	}
 	if err != nil {
 		pass.Close()

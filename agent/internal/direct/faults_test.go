@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/permit"
@@ -78,7 +79,7 @@ func newFleet(t *testing.T, uses ...permit.Use) *fleet {
 		if err != nil {
 			t.Fatal(err)
 		}
-		tr, err := j.Accept(permit.CompanyCode(f.app.Company()))
+		tr, err := j.Accept(permit.CompanyCode(f.app.Company()), time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -367,7 +368,7 @@ func (b *endless) Close() error             { return nil }
 
 func TestUploadsThatNeverEndDontKeepOutARemoval(t *testing.T) {
 	defer func(was time.Duration) { newsTime = was }(newsTime)
-	newsTime = 300 * time.Millisecond
+	newsTime = 3 * time.Second
 	f := newFleet(t, permit.Terminal)
 	h, release := f.srv.News(), make(chan struct{})
 	defer close(release)
@@ -389,7 +390,14 @@ func TestUploadsThatNeverEndDontKeepOutARemoval(t *testing.T) {
 	if _, err := f.srv.Trust.CheckPermission(f.grant, f.srv.Key.PublicKey(), time.Now()); err == nil || r.Code != http.StatusOK {
 		t.Fatal("the removal wasn't heard:", r.Code)
 	}
+	time.Sleep(500 * time.Millisecond)
+	if n := answered.Load(); n < 2*maxPosts || n == 3*maxPosts { // the newest may take their time
+		t.Fatal(n, "were given up at once")
+	}
 	all.Wait() // each is given up in the end, too
+	if len(f.srv.posts.in) != 0 {
+		t.Fatal("they still count")
+	}
 	if answered.Load() != 3*maxPosts {
 		t.Fatal(answered.Load())
 	}
@@ -399,6 +407,115 @@ func TestUploadsThatNeverEndDontKeepOutARemoval(t *testing.T) {
 	if u.add([]byte("x")) == nil || u.b != nil {
 		t.Fatal("an upload that was given up still takes up memory")
 	}
+	for name, from := range map[string]io.Reader{"given up": zeros{}, "broken off": iotest.ErrReader(io.ErrUnexpectedEOF)} {
+		over := make(chan error, 1)
+		u := &u
+		if name == "broken off" {
+			u = new(upload)
+		}
+		go func() { _, err := u.read(from); over <- err }()
+		select {
+		case err := <-over:
+			if err == nil {
+				t.Fatal(name, "and yet it was read")
+			}
+		case <-time.After(time.Second):
+			t.Fatal(name, "and it's still being read")
+		}
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(b []byte) (int, error) { return len(b), nil }
+
+// Codex, third design, 13: each piece is checked by itself. Here nothing else notices that the permission's end has passed.
+func TestInputStopsAtThePermissionsEnd(t *testing.T) {
+	was := term.Shell
+	term.Shell = "/bin/sh"
+	defer func() { term.Shell = was }()
+	f := newFleet(t, permit.Terminal, permit.Screen)
+	var ahead atomic.Int64
+	f.srv.Now = func() time.Time { return time.Now().Add(time.Duration(ahead.Load())) }
+	near, far := net.Pipe()
+	defer far.Close()
+	f.srv.Screen = func() (net.Conn, error) { return near, nil }
+	c := f.connect(t)
+	screen, err := Screen(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan byte, 10)
+	go func() {
+		for b := make([]byte, 1); ; {
+			if _, err := far.Read(b); err != nil {
+				return
+			}
+			got <- b[0]
+		}
+	}()
+	screen.Write([]byte("a"))
+	if <-got != 'a' {
+		t.Fatal("it doesn't work before either")
+	}
+	_, in, until := terminal(t, c)
+	ran := filepath.Join(t.TempDir(), "ran")
+	io.WriteString(in, "echo rea''dy\n")
+	until("ready")
+	ahead.Store(int64(2 * time.Hour))
+	io.WriteString(in, "touch "+ran+"\n")
+	screen.Write([]byte("b"))
+	time.Sleep(500 * time.Millisecond)
+	if _, err := os.Stat(ran); err == nil || len(got) > 0 {
+		t.Fatal("input went in after the end")
+	}
+	if _, err := Bring(c, permit.News{}); err == nil {
+		t.Fatal("and so did news")
+	}
+}
+
+func TestSmallThingsThatGoWrong(t *testing.T) {
+	was := term.Shell
+	term.Shell = "/bin/sh"
+	defer func() { term.Shell = was }()
+	f := newFleet(t, permit.Terminal)
+	c := f.connect(t)
+	s, in, _ := terminal(t, c)
+	io.WriteString(in, "kill -9 $$\n")
+	if e, ok := s.Wait().(*ssh.ExitError); !ok || e.ExitStatus() != 255 {
+		t.Fatal("a shell that was killed:", e)
+	}
+	s, err := c.NewSession()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, _ := s.SendRequest("pty-req", true, []byte("x")); ok {
+		t.Fatal("took a pty-req it can't read")
+	}
+	if _, err := Bring(c, permit.News{Ask: make([]byte, 1000)}); err == nil {
+		t.Fatal("news that wasn't read has a receipt")
+	}
+	// The connection went while a screen was opening.
+	var g guest
+	g.end()
+	cut := false
+	g.during(func() { cut = true })
+	if !cut {
+		t.Fatal("what started after the end goes on")
+	}
+	// A Mac that can't save says so, and gives no receipt.
+	dir := t.TempDir()
+	if err := f.srv.Trust.KeepIn(filepath.Join(dir, "trust")); err != nil {
+		t.Fatal(err)
+	}
+	os.Chmod(dir, 0o500)
+	defer os.Chmod(dir, 0o700)
+	r := httptest.NewRecorder()
+	f.srv.News().ServeHTTP(r, httptest.NewRequest(http.MethodPost, "/", strings.NewReader(string(f.removal(t).Bytes()))))
+	if r.Code != http.StatusInternalServerError {
+		t.Fatal(r.Code, r.Body)
+	}
+	over(t, c)
 }
 
 // Codex, third design, 18.
@@ -444,5 +561,40 @@ func TestOthersCantUseUpTheRoomForTheOwnersDevice(t *testing.T) {
 	}
 	if _, err := mine.NewSession(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type stuck struct{ in, out chan struct{} }
+
+func (s stuck) Write(b []byte) (int, error) { close(s.in); <-s.out; return len(b), nil }
+
+// The end of a permission waits for a piece that is just being written, but not for one that is stuck.
+func TestAStuckPieceDoesntHoldUpTheEnd(t *testing.T) {
+	f := newFleet(t, permit.Terminal)
+	g := &guest{s: f.srv}
+	var err error
+	g.pass, err = f.srv.Trust.Admit(f.grant, f.srv.Key.PublicKey(), time.Now, time.Hour, func(error) { g.end() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer g.pass.Close()
+	w := stuck{make(chan struct{}), make(chan struct{})}
+	defer close(w.out)
+	go g.passIn(w, strings.NewReader("x"))
+	<-w.in
+	done := make(chan error, 1)
+	go func() { _, err := f.srv.TakeNews(f.removal(t)); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a removal waits for a stuck write")
+	}
+	var out strings.Builder
+	g.passOut(&out, strings.NewReader("what was on the screen"))
+	if out.Len() > 0 {
+		t.Fatal("it still shows what comes out after the end")
 	}
 }

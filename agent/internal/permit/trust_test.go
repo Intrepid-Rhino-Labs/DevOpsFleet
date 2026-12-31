@@ -78,7 +78,7 @@ func TestAClockThatIsSetBackRevivesNothing(t *testing.T) {
 	ok(t, c.ask(p, now.Add(day-time.Second)))
 	refused(t, c.ask(p, now.Add(day)), "the permission has ended")
 	refused(t, c.ask(p, now.Add(day-time.Second)), "the permission has ended")
-	c.Trust = must[*Trust](t)(Load(path))
+	c.Trust = restart(t, c.Trust, path)
 	refused(t, c.ask(p, now.Add(day-time.Second)), "the permission has ended")
 	refused(t, c.ask(c.grantBy(t, c.ann, now.Add(28*day), nil), now.Add(29*day)), "list has ended")
 	refused(t, c.ask(c.grantBy(t, c.ann, now.Add(28*day), nil), now.Add(28*day)), "list has ended")
@@ -110,7 +110,7 @@ func TestTwoListsWithOneNumberLetNobodyIn(t *testing.T) {
 		for _, l := range order {
 			ok(t, m.Take(News{List: l}, now))
 		}
-		for _, m := range []*Trust{m, must[*Trust](t)(Load(path))} {
+		for _, m := range []*Trust{m, must[*Trust](t)(Load(another(t, path)))} {
 			_, err := m.CheckPermission(p, c.mac.PublicKey(), now)
 			refused(t, err, "two different owner's lists")
 		}
@@ -280,13 +280,19 @@ func TestOneAdminsRemovalsHaveALimit(t *testing.T) {
 func TestWhatIsKnownSurvivesARestart(t *testing.T) {
 	c, path, phone := start(t), filepath.Join(t.TempDir(), "trust"), key(t)
 	ok(t, c.KeepIn(path))
-	refused(t, c.joins(t).KeepIn(path), "already there")
+	refused(t, c.joins(t).KeepIn(path), "already open")
+	_, err := Load(path)
+	refused(t, err, "already open")
 	c.change(t, now, func(d *Draft) error { return d.Remove(phone.PublicKey()) })
 	ok(t, c.Take(News{Removals: [][]byte{c.removalBy(t, c.ann, c.dev.PublicKey())}}, now))
-	again := must[*Trust](t)(Load(path))
+	again := restart(t, c.Trust, path)
 	if a, b := marshal(again.receipt()), marshal(c.receipt()); !bytes.Equal(a, b) {
 		t.Fatalf("%s\n%s", a, b)
 	}
+	ok(t, again.Close())
+	ok(t, again.Close())
+	refused(t, again.Take(News{}, now), "it was closed")
+	refused(t, c.joins(t).KeepIn(path), "already there")
 	good := must[[]byte](t)(os.ReadFile(path))
 	var k kept
 	ok(t, json.Unmarshal(good, &k))
@@ -308,7 +314,7 @@ func TestWhatIsKnownSurvivesARestart(t *testing.T) {
 		refused(t, err, x.why)
 	}
 	ok(t, os.WriteFile(path, good[:len(good)/2], 0o600))
-	_, err := Load(path)
+	_, err = Load(path)
 	refused(t, err, "can't be read")
 	_, err = Load(path + "x")
 	if !errors.Is(err, os.ErrNotExist) {
@@ -347,12 +353,16 @@ func TestAMacThatCantSaveLetsNobodyIn(t *testing.T) {
 		t.Fatal("it confirmed what it hadn't saved")
 	}
 	// Restarted now, it has forgotten, and still lets nobody in before it can save.
-	again := must[*Trust](t)(Load(path))
+	copied := another(t, path)
+	ok(t, os.WriteFile(copied+".lock", nil, 0o600))
+	ok(t, os.Chmod(filepath.Dir(copied), 0o500))
+	defer os.Chmod(filepath.Dir(copied), 0o700)
+	again := must[*Trust](t)(Load(copied))
 	_, err := again.CheckPermission(p, c.mac.PublicKey(), now)
 	refused(t, err, "can't be saved")
 	ok(t, os.Chmod(dir, 0o700))
 	ok(t, c.ask(p, now))
-	if r := must[*Trust](t)(Load(path)).receipt(); len(r.Waiting) != 1 {
+	if r := must[*Trust](t)(Load(another(t, path))).receipt(); len(r.Waiting) != 1 {
 		t.Fatal("it wasn't saved after all")
 	}
 	refused(t, c.joins(t).KeepIn(filepath.Join(dir, "no", "trust")), "no such file")
@@ -409,7 +419,7 @@ func TestNobodyTheOwnerRemovedGetsInAfterThirtyDays(t *testing.T) {
 				c.Take(sent[r.IntN(len(sent))], at)
 			}
 			if r.IntN(5) == 0 {
-				c.Trust = must[*Trust](t)(Load(path))
+				c.Trust = restart(t, c.Trust, path)
 			}
 			os.Chmod(dir, 0o700)
 			for who, p := range map[string]*ssh.Certificate{
@@ -434,3 +444,18 @@ func TestNobodyTheOwnerRemovedGetsInAfterThirtyDays(t *testing.T) {
 }
 
 func b64std(b []byte) string { return base64.StdEncoding.EncodeToString(b) }
+
+// restart is what a Mac's restart does to what it knows.
+func restart(t *testing.T, old *Trust, path string) *Trust {
+	t.Helper()
+	ok(t, old.Close())
+	return must[*Trust](t)(Load(path))
+}
+
+// another copies the file, to look at while the first is in use.
+func another(t *testing.T, path string) string {
+	t.Helper()
+	to := filepath.Join(t.TempDir(), "trust")
+	ok(t, os.WriteFile(to, must[[]byte](t)(os.ReadFile(path)), 0o600))
+	return to
+}

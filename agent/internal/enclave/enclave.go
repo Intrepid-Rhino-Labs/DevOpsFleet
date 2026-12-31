@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -78,7 +79,14 @@ func New(helper, path string) (ssh.Signer, error) {
 		return nil, err
 	}
 	_, err = f.Write(b)
-	if err := errors.Join(err, f.Close()); err != nil {
+	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+		return nil, err
+	}
+	d, err := os.Open(filepath.Dir(path)) // the file's name has to be on the disk too, before anyone relies on the key
+	if err != nil {
+		return nil, err
+	}
+	if err := errors.Join(d.Sync(), d.Close()); err != nil {
 		return nil, err
 	}
 	return Load(helper, path)
@@ -91,7 +99,7 @@ func Load(helper, path string) (ssh.Signer, error) {
 		return nil, err
 	}
 	var k kept
-	if err := json.Unmarshal(b, &k); err != nil {
+	if err := json.Unmarshal(b, &k); err != nil || k.Handle == "" {
 		return nil, fmt.Errorf("%s can't be read", path)
 	}
 	raw, err := base64.StdEncoding.DecodeString(k.Public)

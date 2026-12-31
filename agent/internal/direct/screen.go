@@ -20,6 +20,10 @@ func (g *guest) screen(nc ssh.NewChannel) {
 		nc.Reject(ssh.Prohibited, "this Mac doesn't offer its screen")
 		return
 	}
+	if !g.pass.Live() {
+		nc.Reject(ssh.Prohibited, errOver.Error())
+		return
+	}
 	local, err := g.s.Screen()
 	if err != nil {
 		g.s.logf("direct: no screen: %v", err)
@@ -38,10 +42,10 @@ func (g *guest) screen(nc ssh.NewChannel) {
 	if err != nil { // backstop: the connection is gone
 		return
 	}
-	defer c.Close()
-	go ssh.DiscardRequests(reqs)
+	defer g.shut(c, discard(reqs))
+	defer local.Close() // first
 	done := make(chan struct{}, 2)
-	go func() { g.passOn(local, c, pieceIn); done <- struct{}{} }()
-	go func() { g.passOn(c, local, pieceOut); done <- struct{}{} }()
+	go func() { g.passIn(local, c); done <- struct{}{} }()
+	go func() { g.passOut(c, local); done <- struct{}{} }()
 	<-done
 }

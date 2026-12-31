@@ -182,7 +182,7 @@ func TestAsMuchAsThereCanBe(t *testing.T) {
 		c.waiting[keyText(a.PublicKey())] = of
 	}
 	r := must[*Receipt](t)(c.CheckReceipt(must[[]byte](t)(c.Receipt(c.mac, nil, now)), c.mac.PublicKey()))
-	if !c.UpToDate(r) || len(r.r.Waiting) != MaxWaiting {
+	if !c.UpToDate(r) || len(r.r.Waiting) != 2*MaxWaiting { // each admin's, though they are for the same keys
 		t.Fatal(len(r.r.Waiting))
 	}
 	for range 5 {
@@ -192,7 +192,7 @@ func TestAsMuchAsThereCanBe(t *testing.T) {
 		t.Fatal(len(n.Removals))
 	}
 	from := time.Now()
-	must[*Trust](t)(Load(path))
+	restart(t, c.Trust, path)
 	t.Logf("the fullest list is %d KB, and reading it takes %v", len(raw)>>10, time.Since(from).Round(time.Millisecond))
 }
 
@@ -261,7 +261,7 @@ func FuzzNews(f *testing.F) {
 				t.Fatal("a list that the owner didn't sign", r)
 			}
 			for _, k := range r.Waiting {
-				if k != fingerprint(c.dev.PublicKey()) {
+				if !strings.HasPrefix(k, fingerprint(c.dev.PublicKey())+" ") {
 					t.Fatal("removed", k)
 				}
 			}

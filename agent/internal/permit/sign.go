@@ -19,6 +19,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"unicode"
 
 	"golang.org/x/crypto/ssh"
@@ -43,7 +44,7 @@ var (
 	listKind    = kind{"fleet owner's list v1\n", 2 << 20}
 	removalKind = kind{"fleet removal v2\n", 4 << 10}
 	newMacKind  = kind{"fleet new mac v1\n", 4 << 10}
-	receiptKind = kind{"fleet receipt v2\n", 4 << 20}
+	receiptKind = kind{"fleet receipt v3\n", 4 << 20}
 	requestKind = kind{"fleet join request v2\n", 4 << 10}
 )
 
@@ -168,6 +169,19 @@ func code(label string, b []byte) string {
 
 // flush waits until the disk has it. A test with thousands of saves leaves it out.
 var flush = (*os.File).Sync
+
+// hold keeps anyone else from writing path for as long as the file it gives back is open.
+func hold(path string) (*os.File, error) {
+	f, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+		f.Close()
+		return nil, refuse("%s is already open", path)
+	}
+	return f, nil
+}
 
 // write replaces path with b so that a crash leaves either the old file or the new one, whole.
 func write(path string, b []byte) error {
