@@ -85,6 +85,9 @@ func TestReviewRemovalLimitAcrossOwnerApproval(t *testing.T) {
 		t.Fatal("A's receipt hides what it left out")
 	}
 	ok(t, a.Take(News{List: newList, Removals: raws}.Missing(receipt), now))
+	if must[*Receipt](t)(b.CheckReceipt(receipt, c.mac.PublicKey())).More {
+		t.Fatal("A still says it has no room")
+	}
 	target := keys[len(keys)-1].PublicKey()
 	p := must[*ssh.Certificate](t)(Grant(c.bob, c.Company(), target, c.mac.PublicKey(),
 		"target", []Use{Terminal}, now, now.Add(day)))
@@ -447,6 +450,8 @@ func TestReviewE2LiveCannotReviveAfterObservedExpiry(t *testing.T) {
 	if p.Live() {
 		t.Fatal("an already observed expiration was revived by setting the clock back one second")
 	}
+	refused(t, p.Start(func(*Permission) error { return nil }), "has ended")
+	refused(t, c.ask(cert, now.Add(day-time.Second)), "has ended") // nor does it let a new connection in
 }
 
 func TestReviewE2ElapsedExpirationCannotBeReopened(t *testing.T) {

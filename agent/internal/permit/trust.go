@@ -65,7 +65,7 @@ func (t *Trust) numbers() (owner, list uint64) {
 
 // current gives the time to go by, or why nobody gets in. t.mu is held.
 func (t *Trust) current(clock time.Time) (time.Time, error) {
-	if !t.judging && t.keep() != nil {
+	if t.keep() != nil {
 		return clock, refuse("what this Mac knows can't be saved, so nobody gets in")
 	}
 	if t.list == nil {
@@ -95,9 +95,7 @@ func (t *Trust) now(clock time.Time) time.Time {
 func (t *Trust) notBefore(x time.Time) {
 	if x.Unix() > t.floor {
 		t.floor, t.unsaved = x.Unix(), true
-		if !t.judging {
-			t.keep()
-		}
+		t.keep()
 	}
 }
 
@@ -287,6 +285,9 @@ func (t *Trust) keep() error {
 	if t.useless != nil {
 		return t.useless
 	}
+	if t.judging {
+		return nil // changed saves when it's done
+	}
 	if t.path != "" && t.unsaved {
 		k := kept{Company: t.company, Least: t.least, Clash: t.clash, Removals: t.removals(), More: slices.Sorted(maps.Keys(t.more)), Floor: t.floor, Guarded: t.guarded, Guard: t.guard}
 		if t.owner != nil {
@@ -318,6 +319,9 @@ func (t *Trust) removals() [][]byte {
 func (t *Trust) KeepIn(path string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if t.path != "" {
+		return refuse("it's kept in %s already", t.path)
+	}
 	err := t.keepIn(path)
 	if t.useless = err; err != nil { // it was meant to be kept, so it isn't used from memory instead
 		t.lookAtAll()
@@ -326,9 +330,6 @@ func (t *Trust) KeepIn(path string) error {
 }
 
 func (t *Trust) keepIn(path string) error {
-	if t.path != "" {
-		return refuse("it's kept in %s already", t.path)
-	}
 	lock, err := hold(path)
 	if err != nil {
 		return err

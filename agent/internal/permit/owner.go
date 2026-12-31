@@ -169,7 +169,7 @@ func name(recovery, key ssh.Signer, path string, number uint64, b body, doubt st
 func (o *Owner) Close() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if o.useless != nil && o.lock == nil {
+	if o.lock == nil {
 		return nil
 	}
 	o.useless = refuse("the owner's app was closed")

@@ -21,7 +21,7 @@ type Pass struct {
 	left  atomic.Pointer[time.Time] // by elapsed time, which changing the clock doesn't alter
 	own   time.Time                 // the permission's part of left
 	seen  *ownersList
-	past  atomic.Int64 // when Live saw the end pass, by the clock: setting the clock back doesn't undo it
+	past  atomic.Int64 // the end that Live saw pass, by the clock: setting the clock back doesn't undo it
 	stop  chan struct{}
 }
 
@@ -127,8 +127,8 @@ func (p *Pass) Start(start func(*Permission) error) error {
 
 // Live says whether what comes in may still be passed on. It's asked for every piece.
 func (p *Pass) Live() bool {
-	if now := p.clock().UnixNano(); now >= p.until.Load() {
-		p.past.Store(now)
+	if end := p.until.Load(); p.clock().UnixNano() >= end {
+		p.past.Store(end) // not the clock's time, which could be years off
 	}
 	// Whether it's over comes last: it may have ended while the rest was looked at.
 	return p.past.Load() == 0 && time.Now().Before(*p.left.Load()) && !p.over.Load()
