@@ -5,6 +5,7 @@ import {
   removePerson, setEmail, setInviteRole, setPassword, setRole, signOut, unlink,
 } from './auth.js';
 import AdminAccess from './AdminAccess.vue';
+import ListKeys from './ListKeys.vue';
 import ConfirmButton from './ConfirmButton.vue';
 import VersionFooter from './VersionFooter.vue';
 import { navigate } from './nav.js';
@@ -244,6 +245,8 @@ const canRemove = p => p.id !== me.value?.id && p.role !== 'owner' && (me.value?
           </div>
         </form>
       </section>
+
+      <ListKeys v-if="terminals" />
 
       <AdminAccess v-if="isAdmin(me) && !terminals" />
 

@@ -13,6 +13,8 @@
 #                this host that serves https://HOST and sets X-Forwarded-For
 #   --only-terminals  a relay for Fleet Terminal (a Mac app) and nothing else: people add Macs, use their
 #                terminals in a browser, and share them. No shells, screens, offload or updates of Fleet.
+#                Fleet Terminal's page comes from its makers' releases on GitHub, signed, and the relay looks
+#                there for a newer one every day.
 #   --from-tunnelkit  replace the TunnelKit relay on this host (Caddy, oauth2-proxy, sshd's logins,
 #                fleet-api, fleet-helper, websockify) in place: its state, host key, GitHub app and
 #                allowlist come over, so no Mac joins again. Move the host's own sshd off port 22 first,
@@ -205,6 +207,11 @@ fi
 h="$(sed -n 's/^ *"host": *"\(.*\)",*$/\1/p' "$data/relay.json")"
 p="$(sed -n 's/^ *"ssh_addr": *":\([0-9]*\)",*$/\1/p' "$data/relay.json")"
 echo "The Fleet relay is running: https://$h/ (Macs tunnel to SSH port $p; open it and 80, 443 in the firewall)."
+if grep -q '"only": *"terminals"' "$data/relay.json" && [ ! -e "$data/release/fterm/index.html" ]; then
+  # Not a reason to stop: the relay runs, and only the page of the terminals is missing.
+  runuser -u fleet-relay -- /usr/local/bin/fleet-relay -data "$data" fterm-page ||
+    echo "Without that page no terminal opens. Try again later: sudo -u fleet-relay fleet-relay fterm-page" >&2
+fi
 if [ -n "$from_tunnelkit" ]; then
   echo "It replaced the TunnelKit relay, whose units are stopped and disabled. To go back:"
   echo "  systemctl disable --now fleet-relay; systemctl enable --now $old_units $(tr '\n' ' ' <"$data/.tunnelkit-websockify")"
