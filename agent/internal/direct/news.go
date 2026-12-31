@@ -88,12 +88,17 @@ func (s *Server) News() http.Handler {
 		if in.err == nil {
 			s.once.Do(func() { s.work, s.answers = make(chan struct{}, maxPosts), make(chan struct{}, maxPosts) })
 			select {
-			case s.work <- struct{}{}:
+			case s.work <- struct{}{}: // tried first, or one that is finished could be left out by chance
 				leave()
-			case <-out:
-				in.err = errors.New("others came after it, while too many were being taken in")
-			case <-late.C:
-				in.err = errors.New("too many are being taken in")
+			default:
+				select {
+				case s.work <- struct{}{}:
+					leave()
+				case <-out:
+					in.err = errors.New("others came after it, while too many were being taken in")
+				case <-late.C:
+					in.err = errors.New("too many are being taken in")
+				}
 			}
 		}
 		if in.err != nil {

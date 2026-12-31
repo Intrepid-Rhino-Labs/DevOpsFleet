@@ -4,11 +4,13 @@
 package direct
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"time"
 
 	"github.com/Intrepid-Rhino-Labs/DevOpsFleet/agent/internal/permit"
@@ -100,6 +102,22 @@ func Bring(c *ssh.Client, n permit.News) (receipt []byte, err error) {
 		err = errors.New("the Mac gave no receipt")
 	}
 	return receipt, err
+}
+
+// Tell brings the Mac all that t knows and the Mac doesn't, in as many parts as it takes.
+func Tell(c *ssh.Client, t *permit.Trust) (receipt []byte, err error) {
+	n := t.NewsFor(nil)
+	for range 10 { // more than the fullest Trust needs
+		if receipt, err = Bring(c, n); err != nil {
+			return nil, err
+		}
+		next := t.NewsFor(receipt)
+		if len(next.Removals) == 0 || slices.EqualFunc(next.Removals, n.Removals, bytes.Equal) { // backstop: the Mac won't take them, and asking again changes nothing
+			break
+		}
+		n = next
+	}
+	return receipt, nil
 }
 
 // Screen opens the Mac's screen inside c.

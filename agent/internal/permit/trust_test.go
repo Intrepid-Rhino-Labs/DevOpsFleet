@@ -140,7 +140,7 @@ func TestListsThatAreRefused(t *testing.T) {
 	eves := must[[]byte](t)(recordKind.seal(record{c.Company(), 1 << 60, keyText(eve.PublicKey())}, eve))
 	other := start(t)
 	n := func(k ssh.PublicKey) Named { return Named{keyText(k), "x"} }
-	many := make([]string, MaxRemoved+1)
+	many := make([]string, MaxRemoved+spare+1)
 	for i := range many {
 		many[i] = fmt.Sprint(i)
 	}
@@ -158,6 +158,7 @@ func TestListsThatAreRefused(t *testing.T) {
 		"too many removed":             {sign(c.owner, func(b *body) { b.Removed = many }), "too much"},
 		"the owner as an admin":        {sign(c.owner, func(b *body) { b.Admins = []Named{n(c.owner.PublicKey())} }), "one job"},
 		"an admin who is a Mac":        {sign(c.owner, func(b *body) { b.Macs = []Named{n(c.ann.PublicKey())} }), "one job"},
+		"a removed owner":              {sign(c.owner, func(b *body) { b.Removed = []string{fingerprint(c.owner.PublicKey())} }), "the owner needs a new one"},
 		"a removed admin":              {sign(c.owner, func(b *body) { b.Removed = []string{fingerprint(c.ann.PublicKey())} }), "can't have a job"},
 		"a fingerprint that isn't":     {sign(c.owner, func(b *body) { b.Removed = []string{"SHA256:x"} }), "fingerprint"},
 		"a kept one that isn't":        {sign(c.owner, func(b *body) { b.Kept = []string{"x"} }), "fingerprint"},

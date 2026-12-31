@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -46,6 +47,7 @@ func ReadNews(raw []byte) (n News, err error) {
 func (n News) Bytes() []byte { return marshal(n) }
 
 // News is what t knows, for a device to bring to a Mac inside its own session, where the relay can't see it.
+// It can be more than a Mac reads at once: see NewsFor.
 func (t *Trust) News() (n News) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -55,13 +57,13 @@ func (t *Trust) News() (n News) {
 	if t.list != nil {
 		n.List = t.list.raw
 	}
-	if n.Removals = t.removals(); len(n.Removals) > maxRemovals { // the next ones each time, and so in the end all
-		at := t.turn % len(n.Removals)
-		n.Removals = slices.Concat(n.Removals[at:], n.Removals[:at])[:maxRemovals]
-		t.turn = at + maxRemovals
-	}
+	n.Removals = t.removals()
 	return n
 }
+
+// NewsFor is the part of News that a Mac which signed receipt doesn't have, or with none the first part. A device goes by
+// the receipt that each part brings until nothing is missing.
+func (t *Trust) NewsFor(receipt []byte) News { return t.News().Missing(receipt) }
 
 // receipt is what a Mac says it knows and has saved.
 type receipt struct {
@@ -104,12 +106,11 @@ func (t *Trust) receipt() receipt {
 // Receipt says what this Mac knows, all of it read at one moment, and signed with the Mac's key. The service can't make one
 // up. There is none for what isn't saved.
 func (t *Trust) Receipt(mac ssh.Signer, ask []byte, now time.Time) ([]byte, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if err := t.keep(); err != nil {
+	var r receipt
+	err := t.decide(func() error { r = t.receipt(); return t.useless })
+	if err != nil {
 		return nil, err
 	}
-	r := t.receipt()
 	r.At = now.Unix()
 	r.Ask = append(r.Ask, ask...)
 	return receiptKind.seal(r, mac)
@@ -167,7 +168,8 @@ func (t *Trust) UpToDate(r *Receipt) bool {
 	return !r.Clash && slices.Equal(mine.Hashes, r.r.Hashes)
 }
 
-// What follows is the service's. It can't tell whether anything is genuine and needn't: it only decides what to send.
+// What follows is the service's. No Mac relies on it: it only decides what to send. It checks signatures all the same, or
+// junk could keep a genuine removal from being sent.
 
 func recordNumber(raw []byte) uint64 { var r record; peek(raw, &r); return r.Number }
 
@@ -177,54 +179,118 @@ func listNumbers(raw []byte) (owner, list uint64) {
 	return recordNumber(b.Record), b.Number
 }
 
-// Merge adds what someone published to what the service keeps: the newest record and list, and removals until they're
-// on it.
+// company is whose news it is. The first record or list that the service takes settles it.
+func (n News) company() string {
+	var r record
+	var b body
+	if _, ok := peek(n.Record, &r); !ok {
+		peek(n.List, &b)
+		peek(b.Record, &r)
+	}
+	return r.Company
+}
+
+// Merge adds what someone published to what the service keeps, n, if it's genuine: the newest record and list, and the
+// removals by admins on that list until the list has them. A removal that comes before the list which names its admin is
+// left out, so that admin's app publishes it again. The service keeps all of an admin's removals, more than a Mac does.
 func (n News) Merge(more News) News {
 	out := News{Record: n.Record, List: n.List, Macs: slices.Concat(n.Macs, more.Macs)}
-	if len(more.Record) > 0 && (len(n.Record) == 0 || recordNumber(more.Record) > recordNumber(n.Record)) {
+	company := n.company()
+	if company == "" {
+		company = more.company()
+	}
+	if _, err := readRecord(more.Record, company); err == nil && (len(n.Record) == 0 || recordNumber(more.Record) > recordNumber(n.Record)) {
 		out.Record = more.Record
 	}
-	if len(more.List) > 0 {
+	if _, err := readList(more.List, company); err == nil {
 		o1, l1 := listNumbers(n.List)
 		o2, l2 := listNumbers(more.List)
 		if len(n.List) == 0 || o2 > o1 || (o2 == o1 && l2 > l1) {
 			out.List = more.List
 		}
 	}
-	var b body
-	peek(out.List, &b)
-	for _, raw := range slices.Concat(n.Removals, more.Removals) {
-		var r removal
-		if _, ok := peek(raw, &r); !ok || slices.Contains(b.Removed, r.Key) || slices.ContainsFunc(out.Removals, func(x []byte) bool { return bytes.Equal(x, raw) }) {
-			continue
+	wanted, had := out.wanted(), map[string]bool{}
+	take := func(raw []byte, checked bool) {
+		by, k, ok := removalOf(raw)
+		id := removalID(by, k)
+		if !ok || had[id] || !wanted(by, k) {
+			return
 		}
+		if _, err := readRemoval(raw, company); !checked && err != nil {
+			return
+		}
+		had[id] = true
 		out.Removals = append(out.Removals, raw)
+	}
+	for _, raw := range n.Removals {
+		take(raw, true)
+	}
+	for _, raw := range more.Removals {
+		take(raw, false)
 	}
 	return out
 }
 
-// Missing is the part of n that a Mac which signed raw doesn't have. The list goes along with any removal. With no receipt
-// it's all of n.
+func removalOf(raw []byte) (by, k string, ok bool) {
+	var r removal
+	var s signed
+	if _, ok = peek(raw, &r); ok {
+		ok = strict(raw, &s) == nil
+	}
+	return s.Key, r.Key, ok
+}
+
+// wanted says whether a Mac with n's list keeps an admin's removal.
+func (n News) wanted() func(by, k string) bool {
+	var b body
+	peek(n.List, &b)
+	removed := map[string]bool{}
+	for _, k := range b.Removed {
+		removed[k] = true
+	}
+	return func(by, k string) bool { return has(b.Admins, by) && !removed[k] }
+}
+
+// Missing is the part of n that a Mac which signed raw doesn't have, or the first part if raw isn't a receipt. Of each
+// admin's removals it's only those that a Mac keeps: what it won't keep would be sent for good, in place of another
+// admin's. The list goes along with any removal.
 func (n News) Missing(raw []byte) News {
-	n.Macs = nil
 	var r receipt
 	if _, ok := peek(raw, &r); !ok || len(r.Hashes) != 2 {
-		return n
+		r = receipt{Hashes: []string{"", ""}}
 	}
 	out := News{}
 	var rec record
 	if b, ok := peek(n.Record, &rec); ok && rec.Number >= r.Owner && recordKind.hash(b) != r.Hashes[0] {
 		out.Record = n.Record
 	}
-	has := map[string]bool{}
+	wanted, of := n.wanted(), map[string]map[string][]byte{}
+	for _, x := range n.Removals {
+		if by, k, ok := removalOf(x); ok && wanted(by, k) {
+			if of[by] == nil {
+				of[by] = map[string][]byte{}
+			}
+			of[by][k] = x
+		}
+	}
+	has, count, last := map[string]bool{}, map[string]int{}, map[string]string{} // the last two by who signed
 	for _, id := range r.Waiting {
 		has[id] = true
+		k, by, _ := strings.Cut(id, " ")
+		count[by]++
+		last[by] = max(last[by], k)
 	}
-	for _, x := range n.Removals {
-		var gone removal
-		var s signed
-		if _, ok := peek(x, &gone); ok && strict(x, &s) == nil && !has[removalID(s.Key, gone.Key)] && len(out.Removals) < maxRemovals {
-			out.Removals = append(out.Removals, x)
+	for _, by := range slices.Sorted(maps.Keys(of)) {
+		keys := slices.Sorted(maps.Keys(of[by]))
+		// A Mac can have heard of others straight from a device. When it has no room left it takes only what comes before
+		// the last that it keeps.
+		if _, me, _ := strings.Cut(removalID(by, ""), " "); count[me] >= MaxWaiting {
+			keys = slices.DeleteFunc(keys, func(k string) bool { return k > last[me] })
+		}
+		for _, k := range keys[:min(len(keys), MaxWaiting)] {
+			if !has[removalID(by, k)] && len(out.Removals) < maxRemovals {
+				out.Removals = append(out.Removals, of[by][k])
+			}
 		}
 	}
 	var l body

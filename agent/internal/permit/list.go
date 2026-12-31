@@ -21,8 +21,10 @@ const (
 	maxAdmins = 32
 	// MaxRemoved is the most keys an owner's list can hold as removed.
 	MaxRemoved = 20000
-	maxMacs    = 2000
-	maxKept    = 2000
+	// spare is room beyond that for the keys of owners who were replaced, so that a full list can't stop a recovery.
+	spare   = 100
+	maxMacs = 2000
+	maxKept = 2000
 )
 
 // record is the recovery key's word on who the owner is. The highest number counts.
@@ -158,7 +160,7 @@ func (b *body) check(owner, company string) error {
 	if b.Start < 0 || b.End <= b.Start || b.End-b.Start > int64(MaxLife/time.Second) {
 		return refuse("an owner's list lasts at most %d days", int(MaxLife.Hours()/24))
 	}
-	if len(b.Admins) > maxAdmins || len(b.Macs) > maxMacs || len(b.Removed) > MaxRemoved || len(b.Kept) > maxKept {
+	if len(b.Admins) > maxAdmins || len(b.Macs) > maxMacs || len(b.Removed) > MaxRemoved+spare || len(b.Kept) > maxKept {
 		return refuse("there is too much on that list")
 	}
 	if !inOrder(b.Admins, byKey) || !inOrder(b.Macs, byKey) || !inOrder(b.Removed, strings.Compare) || !inOrder(b.Kept, strings.Compare) {
@@ -188,6 +190,13 @@ func (b *body) check(owner, company string) error {
 		}
 	}
 	return nil
+}
+
+// retire ends a key's use, whatever it was for.
+func (b *body) retire(p string) {
+	is := func(n Named) bool { return fingerprint(n.Public()) == p }
+	b.Admins, b.Macs = slices.DeleteFunc(slices.Clone(b.Admins), is), slices.DeleteFunc(slices.Clone(b.Macs), is)
+	b.Removed, b.Kept = add(b.Removed, p), drop(b.Kept, p)
 }
 
 // removal is one admin's word that a device's access is over.

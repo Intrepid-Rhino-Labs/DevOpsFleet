@@ -137,12 +137,13 @@ func TestAnInvitationWorksOnceAndNotForLong(t *testing.T) {
 	refused(t, err, "has ended")
 	_, err = x.inv.Approve(x.j.Compare(), now)
 	refused(t, err, "nobody has answered")
-	_, err = x.inv.Receive(x.req, now.Add(inviteLife))
+	late := invited(t, JoinMac)
+	_, err = late.inv.Receive(late.req, now.Add(inviteLife))
+	refused(t, err, "has ended")
+	_, err = late.inv.Receive(late.req, now) // for good
 	refused(t, err, "has ended")
 	must[*Newcomer](t)(x.inv.Receive(x.req, now))
-	_, err = x.inv.Approve(x.j.Compare(), now.Add(inviteLife))
-	refused(t, err, "has ended")
-	must[*Newcomer](t)(x.inv.Approve(x.j.Compare(), now)) // none of those used it up
+	must[*Newcomer](t)(x.inv.Approve(x.j.Compare(), now)) // what was refused before didn't use it up
 	_, err = x.inv.Receive(x.req, now)
 	refused(t, err, "was used")
 	_, err = x.inv.Approve(x.j.Compare(), now)

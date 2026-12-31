@@ -73,10 +73,12 @@ func tag(secret, signed []byte) []byte {
 
 // Invite starts an invitation. Code is what the admin takes to the newcomer.
 func (t *Trust) Invite(what Joiner, now time.Time) (*Invite, error) {
-	t.mu.Lock()
-	_, err := t.current(now)
-	owner, list := t.numbers()
-	t.mu.Unlock()
+	var owner, list uint64
+	err := t.decide(func() (err error) {
+		owner, list = t.numbers()
+		_, err = t.current(now)
+		return err
+	})
 	if err != nil { // the newcomer would learn too little from it
 		return nil, err
 	}
@@ -222,6 +224,7 @@ func (i *Invite) open(now time.Time) error {
 		return refuse("this invitation was used")
 	}
 	if !now.Before(i.ends) {
+		i.ends = time.Time{} // for good, even if the clock is set back
 		return refuse("this invitation has ended")
 	}
 	return nil

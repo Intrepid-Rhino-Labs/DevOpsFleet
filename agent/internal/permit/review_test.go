@@ -332,7 +332,7 @@ func TestReviewDeviceNewsEventuallyCarriesEveryRemoval(t *testing.T) {
 	ok(t, c.Take(News{Removals: [][]byte{c.removalBy(t, admins[4], c.dev.PublicKey())}}, now))
 	mac := c.joins(t)
 	for range 3 {
-		n := must[News](t)(ReadNews(c.News().Bytes()))
+		n := must[News](t)(ReadNews(c.NewsFor(must[[]byte](t)(mac.Receipt(c.mac, nil, now))).Bytes()))
 		ok(t, mac.Take(n, now))
 	}
 	p := c.grantBy(t, c.owner, now, nil)

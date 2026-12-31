@@ -185,12 +185,6 @@ func TestAsMuchAsThereCanBe(t *testing.T) {
 	if !c.UpToDate(r) || len(r.r.Waiting) != 2*MaxWaiting { // each admin's, though they are for the same keys
 		t.Fatal(len(r.r.Waiting))
 	}
-	for range 5 {
-		c.waiting[keyText(key(t).PublicKey())] = c.waiting[keyText(c.ann.PublicKey())]
-	}
-	if n := must[News](t)(ReadNews(c.News().Bytes())); len(n.Removals) != maxRemovals { // the rest comes another time
-		t.Fatal(len(n.Removals))
-	}
 	from := time.Now()
 	restart(t, c.Trust, path)
 	t.Logf("the fullest list is %d KB, and reading it takes %v", len(raw)>>10, time.Since(from).Round(time.Millisecond))
@@ -200,6 +194,7 @@ func TestAsMuchAsThereCanBe(t *testing.T) {
 func TestNewsInAnyOrder(t *testing.T) {
 	c := start(t)
 	var parts []News
+	all := c.News()
 	for i := range 12 {
 		by := []ssh.Signer{c.ann, c.bob}[i%2]
 		r := c.removalBy(t, by, key(t).PublicKey())
@@ -208,7 +203,6 @@ func TestNewsInAnyOrder(t *testing.T) {
 			parts = append(parts, News{List: must[[]byte](t)(c.app.Change(now, func(d *Draft) error { return d.ApproveRemoval(r) }))})
 		}
 	}
-	all := News{Record: c.app.Record()}
 	for _, p := range parts {
 		all = all.Merge(p)
 	}

@@ -80,7 +80,7 @@ func New(helper, path string) (ssh.Signer, error) {
 	}
 	_, err = f.Write(b)
 	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
-		return nil, err
+		return nil, errors.Join(err, os.Remove(path)) // or the next try would find it in the way
 	}
 	d, err := os.Open(filepath.Dir(path)) // the file's name has to be on the disk too, before anyone relies on the key
 	if err != nil {

@@ -2,6 +2,8 @@ package permit
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +35,8 @@ type Permission struct {
 	Uses   []Use
 	Ends   time.Time
 	Kept   bool // the owner keeps this device: no admin can remove it, and it has room set aside for it
+
+	by, id string // to remember that it ended
 }
 
 // May says whether the permission allows use.
@@ -156,15 +160,24 @@ func (t *Trust) permission(key, mac ssh.PublicKey, clock time.Time) (*Permission
 	if err := check.CheckCert(MacName(mac), c); err != nil {
 		return nil, nil, refuse("%s", strings.TrimPrefix(err.Error(), "ssh: "))
 	}
-	ends := time.Unix(int64(c.ValidBefore), 0)
+	ends, id := time.Unix(int64(c.ValidBefore), 0), certID(c)
 	if now.Before(time.Unix(int64(c.ValidAfter), 0)) {
 		return nil, nil, refuse("the permission hasn't started")
 	}
-	if !now.Before(ends) {
-		t.notBefore(ends)
+	if _, over := t.ended[signer][id]; over || !now.Before(ends) {
+		t.permissionOver(signer, id, ends.Unix())
 		return nil, nil, refuse("the permission has ended")
 	}
-	return &Permission{Device: c.Key, Person: c.KeyId, Uses: uses, Ends: ends, Kept: kept}, c, nil
+	return &Permission{Device: c.Key, Person: c.KeyId, Uses: uses, Ends: ends, Kept: kept, by: signer, id: id}, c, nil
+}
+
+// certID names a permission by all that was signed. The signature isn't part of it, since it can be written in more ways
+// than one.
+func certID(c *ssh.Certificate) string {
+	bare := *c
+	bare.Signature = nil
+	h := sha256.Sum256(bare.Marshal())
+	return base64.RawStdEncoding.EncodeToString(h[:])
 }
 
 // onMac is permission as a Mac asks it, with the Mac's own rule about whose permissions it takes. t.mu is held.
@@ -190,9 +203,9 @@ func (t *Trust) onDevice(p *ssh.Certificate, device, mac ssh.PublicKey, clock ti
 
 // CheckPermission is the Mac's check of the key a device signs in with. It lets nothing start: see Admit.
 func (t *Trust) CheckPermission(key, mac ssh.PublicKey, now time.Time) (*Permission, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.onMac(key, mac, now)
+	var p *Permission
+	err := t.decide(func() (err error) { p, err = t.onMac(key, mac, now); return err })
+	return p, err
 }
 
 // Choice is the Mac that a person means to reach.

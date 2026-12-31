@@ -3,6 +3,7 @@
 package direct
 
 import (
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -596,5 +597,52 @@ func TestAStuckPieceDoesntHoldUpTheEnd(t *testing.T) {
 	g.passOut(&out, strings.NewReader("what was on the screen"))
 	if out.Len() > 0 {
 		t.Fatal("it still shows what comes out after the end")
+	}
+}
+
+// More removals than one message holds all reach the Mac in one visit.
+func TestADeviceTellsTheMacEverything(t *testing.T) {
+	f := newFleet(t, permit.Terminal)
+	admins := []ssh.Signer{f.admin}
+	list, err := f.app.Change(time.Now(), func(d *permit.Draft) error {
+		for i := range 4 {
+			k := testKey(t)
+			admins = append(admins, k)
+			if err := d.AddAdmin(k.PublicKey(), fmt.Sprint("admin ", i)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	take(t, f.srv.Trust, permit.News{List: list})
+	take(t, f.onDevice, permit.News{List: list})
+	var last ssh.PublicKey
+	for _, a := range admins {
+		var n permit.News
+		for range 810 {
+			last = testKey(t).PublicKey()
+			raw, err := f.onDevice.SignRemoval(last, a, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			n.Removals = append(n.Removals, raw)
+		}
+		take(t, f.onDevice, n)
+	}
+	conn := f.connect(t)
+	raw, err := Tell(conn, f.onDevice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Close()
+	if _, err := Tell(conn, f.onDevice); err == nil {
+		t.Fatal("it says that it told a Mac it couldn't reach")
+	}
+	r, err := f.onDevice.CheckReceipt(raw, f.srv.Key.PublicKey())
+	if err != nil || !f.onDevice.UpToDate(r) || !r.Waiting(last) {
+		t.Fatal("the Mac doesn't have it all:", err)
 	}
 }

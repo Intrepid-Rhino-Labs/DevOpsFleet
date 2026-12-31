@@ -115,7 +115,6 @@ func Recover(text string, key ssh.Signer, old News, path string, now time.Time) 
 	}
 	company, number := CompanyOf(recovery.PublicKey()), uint64(now.Unix())
 	b := newBody()
-	b.End = 1                // signing sets the dates; until then they only have to pass the check
 	was := map[string]bool{} // owners before this one, whose keys now count for nothing
 	if r, err := readRecord(old.Record, company); err == nil {
 		number = max(number, r.Number+1)
@@ -126,13 +125,17 @@ func Recover(text string, key ssh.Signer, old News, path string, now time.Time) 
 		b = l.body
 		was[l.owner.Owner] = true
 	}
-	for o := range was {
-		if k, err := parseKey(o); err == nil { // backstop: it was read already
-			b.Removed = add(b.Removed, fingerprint(k))
-		}
+	for o := range was { // whatever job a thief's list gives them
+		b.retire(fingerprint(Named{Key: o}.Public()))
 	}
-	if err := b.check(keyText(key.PublicKey()), company); len(was) > 0 && err != nil {
-		return nil, err // the new owner's key had a job before: it has to be a new one
+	// Only the new key can be refused here. What else is wrong with an old list must not stop a recovery: the owner puts it
+	// right before anything is signed.
+	k := keyText(key.PublicKey())
+	if slices.Contains(b.Removed, fingerprint(key.PublicKey())) {
+		return nil, refuse("that key was removed: the owner needs a new one")
+	}
+	if has(b.Admins, k) || has(b.Macs, k) || slices.Contains(b.Kept, fingerprint(key.PublicKey())) {
+		return nil, refuse("each key has one job: the owner needs a new one")
 	}
 	return name(recovery, key, path, number, b, "this list may be a thief's: check every admin and every removal")
 }
@@ -150,15 +153,16 @@ func name(recovery, key ssh.Signer, path string, number uint64, b body, doubt st
 	if _, err := readRecord(rec, company); err != nil { // such as another kind of key
 		return nil, err
 	}
-	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-		return nil, refuse("%s is already there: open it instead", path)
-	}
-	o := &Owner{key: key, path: path, s: ownerState{Company: company, Record: rec, Doubt: doubt}}
-	b.Record, b.Number = rec, 0
-	o.s.Body = marshal(b)
-	if o.lock, err = hold(path); err != nil {
+	lock, err := hold(path)
+	if err != nil {
 		return nil, err
 	}
+	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+		return nil, errors.Join(refuse("%s is already there: open it instead", path), lock.Close())
+	}
+	o := &Owner{key: key, path: path, lock: lock, s: ownerState{Company: company, Record: rec, Doubt: doubt}}
+	b.Record, b.Number = rec, 0
+	o.s.Body = marshal(b)
 	if err := write(path, marshal(o.s)); err != nil { // before the record leaves, so that a retry sends the same one
 		return nil, errors.Join(err, o.Close())
 	}
@@ -205,22 +209,45 @@ func OpenOwner(path string, key ssh.Signer, newest News, now time.Time) (*Owner,
 	if r, err := readRecord(newest.Record, o.s.Company); err == nil && r.compare(rec) > 0 {
 		return fail(refuse("the recovery key has named another owner"))
 	}
-	doubt := o.s.Doubt
+	doubt, next := o.s.Doubt, mine
+	var before []string // owners before this one
+	if r, err := readRecord(newest.Record, o.s.Company); err == nil && r.compare(rec) < 0 {
+		before = append(before, r.Owner)
+	}
 	if l, err := readList(newest.List, o.s.Company); err == nil {
+		if l.owner.compare(rec) < 0 {
+			before = append(before, l.owner.Owner)
+		}
 		if l.owner.compare(rec) > 0 {
 			return fail(refuse("the recovery key has named another owner"))
 		}
 		if l.owner.compare(rec) == 0 && l.Number > mine.Number {
-			o.s.Body, doubt = marshal(l.body), "this computer had an old copy of the list: check it"
+			// What was removed here stays removed, until the owner has looked.
+			next, doubt = l.body, "this computer had an old copy of the list: check it, and the removals that were made here"
+			for _, k := range mine.Removed {
+				next.retire(k)
+			}
 		}
 		if l.owner.compare(rec) == 0 && l.Number == mine.Number && l.hash != listKind.hash(o.s.Body) {
-			doubt = "another copy of this app signed a different list with the same number: check it"
+			doubt = "another copy of this app signed a different list with the same number: check it, and the removals from both"
+			for _, k := range l.Removed {
+				next.retire(k)
+			}
 		}
 	}
 	if mine.Number > 0 && doubt == "" && now.Sub(time.Unix(mine.Start, 0)) > stale {
 		doubt = "this list wasn't renewed for a week: check it"
 	}
-	o.s.Doubt = doubt
+	for _, k := range before {
+		if k == rec.Owner { // named twice, the first time without an old list
+			continue
+		}
+		if p := fingerprint(Named{Key: k}.Public()); !slices.Contains(next.Removed, p) {
+			next.retire(p)
+			doubt = "an owner before this one wasn't on the list as removed: check it"
+		}
+	}
+	o.s.Body, o.s.Doubt = marshal(next), doubt
 	if err := write(path, marshal(o.s)); err != nil { // always: what is there may not have reached the disk
 		return fail(err)
 	}
@@ -315,6 +342,9 @@ func (o *Owner) change(now time.Time, f func(*Draft) error) ([]byte, error) {
 	d.Number = max(d.Number+1, uint64(now.Unix())) // up from the last, and never one that an old copy of this file could use again
 	d.Start = now.Add(-Backdate).Unix()
 	d.End = d.Start + int64(MaxLife/time.Second)
+	if n := len(d.Removed); n > MaxRemoved && n > len(o.draft().Removed) {
+		return nil, refuse("there is too much on that list")
+	}
 	if err := d.check(d.owner, d.company); err != nil {
 		return nil, err
 	}
@@ -332,6 +362,18 @@ func (o *Owner) change(now time.Time, f func(*Draft) error) ([]byte, error) {
 }
 
 func (o *Owner) sign() ([]byte, error) { return listKind.sealBody(o.s.Body, o.key) }
+
+// Unlisted are the removals in n, by admins on the list, that the list doesn't have. The owner approves them as usual,
+// and has to look at them after a recovery above all: the list it started from can be older than an approval.
+func (o *Owner) Unlisted(n News) [][]byte {
+	d, out := o.List(), [][]byte{}
+	for _, raw := range n.Removals {
+		if r, err := readRemoval(raw, d.company); err == nil && has(d.Admins, r.by) && !slices.Contains(d.Removed, r.Key) {
+			out = append(out, raw)
+		}
+	}
+	return out
+}
 
 // Current signs what is saved once more, for when the app stopped before it went out. It's the same list, not a new one.
 func (o *Owner) Current() ([]byte, error) {
@@ -407,9 +449,7 @@ func (d *Draft) Remove(k ssh.PublicKey) error {
 	if keyText(k) == d.owner {
 		return refuse("only the recovery key replaces the owner")
 	}
-	is := func(n Named) bool { return n.Key == keyText(k) }
-	d.Admins, d.Macs = slices.DeleteFunc(d.Admins, is), slices.DeleteFunc(d.Macs, is)
-	d.remove(fingerprint(k))
+	d.retire(fingerprint(k))
 	return nil
 }
 

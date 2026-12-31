@@ -298,10 +298,12 @@ func TestRecovery(t *testing.T) {
 	o := must[*Owner](t)(Recover(c.paper, next, c.News(), path, now))
 	defer func() { o.Close() }()
 	_, err = Recover(c.paper, next, c.News(), path, now)
-	refused(t, err, "already there")
+	refused(t, err, "already open")
 	// Interrupted here, it goes on with the same record.
 	rec := o.Record()
 	ok(t, o.Close())
+	_, err = Recover(c.paper, next, c.News(), path, now)
+	refused(t, err, "already there")
 	o = must[*Owner](t)(OpenOwner(path, next, c.News(), now))
 	if !bytes.Equal(rec, o.Record()) {
 		t.Fatal("another record")

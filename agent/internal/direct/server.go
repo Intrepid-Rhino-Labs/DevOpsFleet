@@ -83,12 +83,7 @@ type guest struct {
 	over bool
 	ends map[int]func() // cuts off each terminal and screen, without waiting
 	n    int
-
-	in map[*sync.Mutex]bool // one for each terminal and screen, held while a piece of input is checked and written
 }
-
-// handOver is how long the end of a connection waits for a piece of input that is just being written.
-const handOver = 100 * time.Millisecond
 
 // during has cut called when the connection ends, or at once if it has. Forget is for one that is over by itself.
 func (g *guest) during(cut func()) (forget func()) {
@@ -115,18 +110,6 @@ func (g *guest) end() {
 		cut()
 	}
 	g.ends = nil
-	// A piece that was checked just before this may not be written yet. One that takes longer is stuck in a write that
-	// began before, and what it was written to is cut off now.
-	until := time.Now().Add(handOver)
-	for gate := range g.in {
-		for !gate.TryLock() {
-			if time.Now().After(until) {
-				return
-			}
-			time.Sleep(50 * time.Microsecond)
-		}
-		gate.Unlock()
-	}
 }
 
 var channelTime = 5 * time.Second
@@ -154,22 +137,10 @@ func discard(reqs <-chan *ssh.Request) (gone chan struct{}) {
 // passIn passes on what goes in to a terminal or a screen, a piece at a time, and only while the connection is
 // permitted. What is still waiting when it ends is thrown away.
 func (g *guest) passIn(to io.Writer, from io.Reader) {
-	gate := new(sync.Mutex)
-	g.mu.Lock()
-	if g.in == nil {
-		g.in = map[*sync.Mutex]bool{}
-	}
-	g.in[gate] = true
-	g.mu.Unlock()
-	defer func() { g.mu.Lock(); delete(g.in, gate); g.mu.Unlock() }()
+	pass, done := g.pass.Input()
+	defer done()
 	g.pieces(from, pieceIn, func(b []byte) error {
-		gate.Lock()
-		defer gate.Unlock()
-		if !g.pass.Live() {
-			return errOver
-		}
-		_, err := to.Write(b)
-		return err
+		return pass(func() error { _, err := to.Write(b); return err })
 	})
 }
 
@@ -197,6 +168,9 @@ func (g *guest) pieces(from io.Reader, size int, pass func([]byte) error) {
 }
 
 func (s *Server) serve(nc net.Conn) {
+	if _, ok := nc.(*net.TCPConn); !ok {
+		nc = local(nc) // a stream of the tunnel has no deadlines, and closing it only asks the relay
+	}
 	defer nc.Close()
 	mac := s.Key.PublicKey()
 	type shown struct{}

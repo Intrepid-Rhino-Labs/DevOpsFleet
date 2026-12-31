@@ -3,7 +3,6 @@ package permit
 
 import (
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -130,13 +129,12 @@ func TestFollowupCanonicalTrustDamageRevivesExpiry(t *testing.T) {
 	ok(t, c.Close())
 	var k kept
 	ok(t, exact(must[[]byte](t)(read(path)), &k))
-	if k.Floor != now.Unix()+1 {
-		t.Fatal("control: expiry floor was not saved")
+	id := certID(cert)
+	if k.Ended[keyText(c.ann.PublicKey())][id] == 0 {
+		t.Fatal("control: the end was not saved")
 	}
 	raw := string(must[[]byte](t)(os.ReadFile(path)))
-	was := fmt.Sprintf(`"floor":%d`, k.Floor)
-	k.Floor-- // still canonical JSON
-	damaged := strings.Replace(raw, was, fmt.Sprintf(`"floor":%d`, k.Floor), 1)
+	damaged := strings.Replace(raw, id[:4], "AAAA", 1) // still canonical JSON
 	if damaged == raw {
 		t.Fatal("control: nothing was damaged")
 	}
